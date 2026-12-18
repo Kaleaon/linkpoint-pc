@@ -615,6 +615,8 @@ class LoginWindow(
     // Whether a login attempt is in flight (setBusy's state, kept so
     // the ToS gate and the busy state share one login-button rule).
     private var loginWorking = false
+    private val lanHandoffCoordinator = PcLanHandoffCoordinator()
+    private val offlineHubButton = JButton(PcStrings.desktop("Offline Hub"))
 
     fun show() {
         usernameField.text = config.username
@@ -860,6 +862,32 @@ class LoginWindow(
                 PcCrashPromptDialog.showManualDialog(frame, config)
             }
         }
+        val offlineHubMenuItem = JMenuItem(PcStrings.desktop("Offline Companion Hub"))
+        val openOfflineHub = {
+            PcOfflineCompanionHubPanel.showDialog(frame, { config }) { req ->
+                usernameField.text = req.accountName
+                val gridIdx = PICKER_GRIDS.indexOfFirst { it.key.equals(req.gridKey, ignoreCase = true) }
+                if (gridIdx >= 0) gridCombo.selectedIndex = gridIdx
+                if (!req.destination.isNullOrBlank()) {
+                    applyExternalSlurl(req.destination)
+                }
+                statusLabel.text = PcStrings.desktopFmt(
+                    "Prepared {0} for Connect & Teleport. Click Log in to continue.",
+                    req.accountName,
+                )
+                val pwd = passwordField.password
+                val hasPwd = pwd.isNotEmpty()
+                pwd.fill('\u0000')
+                if (hasPwd && config.tosAccepted(currentGrid().key)) {
+                    startLogin()
+                } else {
+                    passwordField.requestFocusInWindow()
+                }
+            }
+        }
+        offlineHubMenuItem.addActionListener { openOfflineHub() }
+        offlineHubButton.addActionListener { openOfflineHub() }
+        utilityMenu.add(offlineHubMenuItem)
         utilityMenu.add(updateMenuItem)
         utilityMenu.add(appearanceMenuItem)
         utilityMenu.addSeparator()
@@ -867,7 +895,7 @@ class LoginWindow(
         val utilityMenuButton = JButton(if (crashCount > 0) "More ($crashCount) ▾" else "More ▾")
         utilityMenuButton.accessibleContext.accessibleName = "More options"
         utilityMenuButton.accessibleContext.accessibleDescription =
-            "Check for Updates, Appearance, and Send bug report"
+            "Offline Companion Hub, Check for Updates, Appearance, and Send bug report"
         utilityMenuButton.addActionListener {
             PcTheme.applyTo(utilityMenu)
             utilityMenu.show(utilityMenuButton, 0, utilityMenuButton.height)
@@ -884,8 +912,9 @@ class LoginWindow(
         )
         statusLabel.minimumSize = Dimension(0, statusLabel.preferredSize.height)
         south.add(statusLabel, BorderLayout.NORTH)
-        val loginActionRow = JPanel(FlowLayout(FlowLayout.RIGHT, 0, 0))
+        val loginActionRow = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0))
         loginActionRow.isOpaque = false
+        loginActionRow.add(offlineHubButton)
         loginActionRow.add(loginButton)
         south.add(loginActionRow, BorderLayout.SOUTH)
 
@@ -1659,6 +1688,14 @@ class LoginWindow(
         AppLog.info("login submitted (grid=${grid.key}, user=$username)")
         appScope.launch {
             try {
+                // LAN session release handoff (compatible with Android LocalHandoffCoordinator):
+                // degrades safely to normal login on NoPeerFound or timeout.
+                when (val handoff = lanHandoffCoordinator.tryReleaseActivePeer(grid.key, username, start)) {
+                    is PcHandoffOutcome.Released -> AppLog.info("LAN handoff released peer ${handoff.peer.deviceName}: ${handoff.message}")
+                    is PcHandoffOutcome.TimedOut -> AppLog.info("LAN handoff timed out (${handoff.reason}); continuing normal login")
+                    is PcHandoffOutcome.Rejected -> AppLog.info("LAN handoff rejected (${handoff.reason}); continuing normal login")
+                    PcHandoffOutcome.NoPeerFound -> Unit
+                }
                 val storedMfaHash = PcMfaTokenStore.loadToken(grid.key, grid.loginUrl, username)
                 var mfaToken = ""
                 var attempts = 0
@@ -2329,6 +2366,13 @@ class SessionWindow(
     // arrival + marker refresh and is stopped on logout / window close.
     private var minimapPanel: MinimapPanel? = null
     private var minimapTimer: javax.swing.Timer? = null
+    private var worldMapPanel: PcWorldMapPanel? = null
+
+    // Wave 2 Notification Center: persistent 200-item per-agent notification
+    // coordinator + Swing drawer + debit caution deduplication.
+    private val notificationCenter = PcNotificationCenterCoordinator()
+    private var notificationCenterPanel: PcNotificationCenterPanel? = null
+    private val promptedCautionOfferIds = HashSet<Uuid>()
 
     // Macro settings (U-59): the core's MacroSettings, persisted per
     // account in MacroStore and applied to the session at login. The
@@ -2854,7 +2898,33 @@ class SessionWindow(
         minimapPanel = minimap
         minimap.cameraYawProvider = { view3d?.camera?.yaw }
 
-        // ---- Offers tab ---------------------------------------------------------
+        val loginMapServerUrl = PcWorldMapPolicy.extractLoginMapServerUrl(loginResult.raw)
+        val worldMap = PcWorldMapPanel(
+            mapServerUrlProvider = { loginMapServerUrl },
+            onTeleport = { regionName, x, y, z ->
+                val loc = TeleportLocation(regionName, x.toInt(), y.toInt(), z.toInt())
+                if (navCoordinator.teleportTo(loc)) {
+                    statusLabel.text = "Teleporting to ${loc.toDisplayLabel()}…"
+                } else {
+                    statusLabel.text = "Could not start teleport to ${loc.toDisplayLabel()}."
+                }
+            },
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+        worldMapPanel = worldMap
+        val mapTabContainer = JTabbedPane().apply {
+            addTab(PcStrings.desktop("Minimap"), minimap)
+            addTab(PcStrings.desktop("World Map"), worldMap)
+        }
+
+        // ---- Offers & Persistent Notification Center tab ------------------------
+        notificationCenter.restoreForAgent(loginResult.agentId)
+        val notifPanel = PcNotificationCenterPanel(
+            coordinator = notificationCenter,
+            parentFrame = frame,
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+        notificationCenterPanel = notifPanel
         offersList.selectionMode = ListSelectionModel.SINGLE_SELECTION
         offersList.cellRenderer = object : DefaultListCellRenderer() {
             override fun getListCellRendererComponent(
@@ -2880,9 +2950,13 @@ class SessionWindow(
         offerButtons.add(offerCounterLabel)
         val offersSplit = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, JScrollPane(offersList), JScrollPane(offerDetailArea))
         offersSplit.dividerLocation = 280
-        val offersTab = JPanel(BorderLayout())
-        offersTab.add(offersSplit, BorderLayout.CENTER)
-        offersTab.add(offerButtons, BorderLayout.SOUTH)
+        val activeOffersPanel = JPanel(BorderLayout())
+        activeOffersPanel.add(offersSplit, BorderLayout.CENTER)
+        activeOffersPanel.add(offerButtons, BorderLayout.SOUTH)
+        val offersTab = JTabbedPane().apply {
+            addTab(PcStrings.desktop("Active Offers"), activeOffersPanel)
+            addTab(PcStrings.desktop("Notification Center"), notifPanel)
+        }
 
         // ---- Groups tab -----------------------------------------------------------
         groupsList.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -4532,13 +4606,21 @@ class SessionWindow(
             val names = inv.items.values.flatten().associate { it.id to it.name }
             outfitsPanelLines(session.ownAppearance.wearables.value, inv, names)
         }
-        val offlineGridPanel = PcInfoPanel {
-            offlineGridLines(
-                gridKey,
-                session.region.value?.name ?: "",
-                session.state.value == app.linkpoint.core.model.ConnectionState.CONNECTED,
-            )
-        }
+        val offlineGridPanel = PcOfflineCompanionHubPanel(
+            configProvider = { AppConfig.load() },
+            onConnectAndTeleport = { req ->
+                val dest = req.destination
+                if (!dest.isNullOrBlank()) {
+                    when (val res = navCoordinator.teleportToInput(dest)) {
+                        is TeleportResolution.Target ->
+                            statusLabel.text = "Teleporting to ${res.location.toDisplayLabel()}…"
+                        is TeleportResolution.Unavailable ->
+                            statusLabel.text = res.reason
+                    }
+                }
+            },
+            onStatus = { msg -> statusLabel.text = msg },
+        )
         val gridConsolePanel = PcInfoPanel {
             val cfg = AppConfig.load()
             gridConsoleLines(
@@ -4588,7 +4670,7 @@ class SessionWindow(
                 "chat_logs" to { chatLogs },
                 "friends" to { friendsTab },
                 "radar" to { nearbyTab },
-                "map" to { minimap },
+                "map" to { mapTabContainer },
                 "offers" to { offersTab },
                 "groups" to { groupsTab },
                 "transactions" to { transactionsTab },
@@ -4653,7 +4735,7 @@ class SessionWindow(
             val tabbedComponents = mapOf<String, javax.swing.JComponent>(
                 "world_3d" to panel3dFallback(),
                 "radar" to nearbyTab,
-                "map" to minimap,
+                "map" to mapTabContainer,
                 "teleport" to teleportPanelComp,
                 "parcel" to parcelPanel,
                 "objects" to objectsPanel,
@@ -5090,6 +5172,11 @@ class SessionWindow(
                         when (val v = ScriptDialogs.validateTextReply(field.text)) {
                             is ScriptDialogs.TextReplyValidation.Valid -> runSessionAction("Dialog answered") {
                                 session.respondToScriptDialog(ScriptDialogs.textReplyOffer(offer, field.text), 0)
+                                notificationCenter.resolveByReference(
+                                    offerNotificationReferenceId(offer),
+                                    PcNotificationStatus.RESOLVED,
+                                    "Replied",
+                                )
                             }
                             is ScriptDialogs.TextReplyValidation.Empty ->
                                 statusLabel.text = "Type a reply first — empty text is not an answer."
@@ -5109,18 +5196,74 @@ class SessionWindow(
                         val wireIndex = ScriptDialogs.wireIndex(offer.buttons, choice)
                         runSessionAction("Dialog answered: ${visible[choice]}") {
                             session.respondToScriptDialog(offer, wireIndex)
+                            notificationCenter.resolveByReference(
+                                offerNotificationReferenceId(offer),
+                                PcNotificationStatus.RESOLVED,
+                                "Selected: ${visible[choice]}",
+                            )
                         }
                     }
                 }
-            } else if (offer is PendingOffer.LoadUrl) {
-                // No wire reply exists for a page offer: accepting means
-                // the shell opens the page (the core clears the offer).
-                guarded("open offered web page") {
-                    java.awt.Desktop.getDesktop().browse(java.net.URI(offer.url))
+            } else if (offer is PendingOffer.ScriptPermissions) {
+                val granted = if (offerRequiresCaution(offer)) {
+                    PcNotificationCenterDialogs.showScriptDebitCautionModal(frame, offer)
+                } else {
+                    true
                 }
-                runSessionAction("Web page offer accepted") { session.acceptOffer(offer) }
+                val audit = PcNotificationPolicy.permissionAuditLine(
+                    grant = granted,
+                    questions = offer.questions,
+                    objectName = offer.fromName,
+                    objectOwner = offer.fromId.toString(),
+                )
+                AppLog.info(audit)
+                if (granted) {
+                    runSessionAction("Script permissions granted") {
+                        session.acceptOffer(offer)
+                        notificationCenter.resolveByReference(
+                            offerNotificationReferenceId(offer),
+                            PcNotificationStatus.RESOLVED,
+                            "Granted",
+                        )
+                    }
+                } else {
+                    runSessionAction("Script permissions denied") {
+                        session.declineOffer(offer)
+                        notificationCenter.resolveByReference(
+                            offerNotificationReferenceId(offer),
+                            PcNotificationStatus.DISMISSED,
+                            "Denied",
+                        )
+                    }
+                }
+            } else if (offer is PendingOffer.LoadUrl) {
+                // No wire reply exists for a page offer: validate URL and
+                // require explicit host confirmation before browser launch.
+                val opened = PcNotificationCenterDialogs.confirmAndOpenWebLink(
+                    parent = frame,
+                    rawUrl = offer.url,
+                    senderName = offer.fromName,
+                    onBlocked = { reason -> statusLabel.text = "Blocked web link: $reason" },
+                )
+                if (opened) {
+                    runSessionAction("Web page offer accepted") {
+                        session.acceptOffer(offer)
+                        notificationCenter.resolveByReference(
+                            offerNotificationReferenceId(offer),
+                            PcNotificationStatus.RESOLVED,
+                            "Opened",
+                        )
+                    }
+                }
             } else {
-                runSessionAction("${offerKindLabel(offer)} accepted") { session.acceptOffer(offer) }
+                runSessionAction("${offerKindLabel(offer)} accepted") {
+                    session.acceptOffer(offer)
+                    notificationCenter.resolveByReference(
+                        offerNotificationReferenceId(offer),
+                        PcNotificationStatus.RESOLVED,
+                        "Accepted",
+                    )
+                }
             }
         }
         declineOfferButton.addActionListener {
@@ -5128,7 +5271,14 @@ class SessionWindow(
             if (offer == null) {
                 statusLabel.text = "Pick an offer first."
             } else {
-                runSessionAction("${offerKindLabel(offer)} declined") { session.declineOffer(offer) }
+                runSessionAction("${offerKindLabel(offer)} declined") {
+                    session.declineOffer(offer)
+                    notificationCenter.resolveByReference(
+                        offerNotificationReferenceId(offer),
+                        PcNotificationStatus.DISMISSED,
+                        if (offer is PendingOffer.ScriptDialog) "Dismissed" else "Declined",
+                    )
+                }
             }
         }
         // Mirror cycle 82 (PR #5 offer cards): Block declines the offer
@@ -5502,6 +5652,9 @@ class SessionWindow(
         profilePanel?.stop()
         areaSearchPanel?.stop()
         teleportPanel?.stop()
+        worldMapPanel?.stop()
+        notificationCenterPanel?.stop()
+        notificationCenter.expireAndClearOnLogout()
         chatAnnouncer.stop()
         imChatAnnouncer?.stop()
         imChatAnnouncer = null
@@ -5525,6 +5678,18 @@ class SessionWindow(
         runCatching {
             val account = AppConfig.load()
             ChatHistoryArchiveStore.saveAll(session, loginResult.fullName, account.gridKey, account.username)
+            PcOfflineLandmarkStore().saveFromSession(
+                gridKey = account.gridKey,
+                accountName = account.username,
+                inventoryLandmarks = runCatching { session.landmarks() }.getOrNull().orEmpty(),
+                favorites = TeleportFavoritesStore.load(account.gridKey, account.username),
+            )
+            PcOfflineOutfitStore().saveFromSession(
+                gridKey = account.gridKey,
+                accountName = account.username,
+                wearables = session.ownAppearance.wearables.value,
+                inventory = session.inventory.value,
+            )
         }
         sessionScope.cancel()
         runCatching { pcChatLogHost?.close() }
@@ -5833,6 +5998,13 @@ class SessionWindow(
                 }
                 updateHeader()
                 minimapPanel?.updateRegion(region)
+                if (region != null) {
+                    worldMapPanel?.updateCurrentRegion(
+                        handle = region.handle,
+                        regionName = region.name,
+                        nearbyCount = session.nearby.value.size,
+                    )
+                }
             }
         } }
         sessionScope.launch { session.teleportSession.collect { tpState ->
@@ -7585,11 +7757,49 @@ class SessionWindow(
             val idx = (0 until offersModel.size()).firstOrNull { offersModel.getElementAt(it) == selected }
             if (idx != null) offersList.selectedIndex = idx
         }
-        val offersTitle = if (offers.isEmpty()) "Offers" else "Offers (${offers.size})"
+        notificationCenter.ingestPendingOffers(offers, session.groups.value)
+        val badge = PcNotificationPolicy.badgeLabel(maxOf(offers.size, notificationCenter.unreadCount))
+        val offersTitle = if (badge == null) "Offers" else "Offers ($badge)"
         categorizedTabs?.setPanelTitle("offers", offersTitle)
         // O2: the Offers title also updates its floating dialog.
         dockedWindow?.floatingHandle("offers")?.setTitle(offersTitle)
         updateOfferDetail()
+
+        // Requirement 4: ALWAYS prompt with a modal warning for script L$ debit
+        // permission bits (0x0002 and 0x80000), even when Do Not Disturb is active.
+        val pendingCaution = offers.filterIsInstance<PendingOffer.ScriptPermissions>()
+            .firstOrNull { offerRequiresCaution(it) && promptedCautionOfferIds.add(it.id) }
+        if (pendingCaution != null) {
+            SwingUtilities.invokeLater {
+                val granted = PcNotificationCenterDialogs.showScriptDebitCautionModal(frame, pendingCaution)
+                val audit = PcNotificationPolicy.permissionAuditLine(
+                    grant = granted,
+                    questions = pendingCaution.questions,
+                    objectName = pendingCaution.fromName,
+                    objectOwner = pendingCaution.fromId.toString(),
+                )
+                AppLog.info(audit)
+                if (granted) {
+                    runSessionAction("Script permissions granted") {
+                        session.acceptOffer(pendingCaution)
+                        notificationCenter.resolveByReference(
+                            offerNotificationReferenceId(pendingCaution),
+                            PcNotificationStatus.RESOLVED,
+                            "Granted",
+                        )
+                    }
+                } else {
+                    runSessionAction("Script permissions denied") {
+                        session.declineOffer(pendingCaution)
+                        notificationCenter.resolveByReference(
+                            offerNotificationReferenceId(pendingCaution),
+                            PcNotificationStatus.DISMISSED,
+                            "Denied",
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private fun updateOfferDetail() {
