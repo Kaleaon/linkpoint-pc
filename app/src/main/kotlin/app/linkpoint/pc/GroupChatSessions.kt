@@ -49,6 +49,8 @@ data class PcGroupConversation(
     val isActive: Boolean,
     /** Pushed full notices waiting in this group (the trunk's notice-count chip). */
     val noticeCount: Int,
+    /** Unread non-snoozed messages waiting in this group. */
+    val unreadCount: Int = 0,
 )
 
 /**
@@ -63,6 +65,7 @@ fun mergeGroupConversations(
     openGroups: Set<Uuid>,
     notices: Map<Uuid, GroupNotice>,
     invites: List<GroupChatInvite>,
+    unreadCounts: Map<Uuid, Int> = emptyMap(),
 ): List<PcGroupConversation> {
     val byId = LinkedHashMap<Uuid, GroupInfo>(groups.size + openGroups.size + invites.size)
     for (group in groups) {
@@ -118,6 +121,7 @@ fun mergeGroupConversations(
             lastTimestampMs = last?.timestampMs ?: 0L,
             isActive = active,
             noticeCount = noticeCounts[g.id] ?: 0,
+            unreadCount = (unreadCounts[g.id] ?: 0).coerceAtLeast(0),
         )
     }
 }
