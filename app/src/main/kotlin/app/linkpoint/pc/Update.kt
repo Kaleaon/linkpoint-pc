@@ -804,7 +804,10 @@ class PcUpdateController(
     private val getConfig: () -> AppConfig,
     private val saveConfig: (AppConfig) -> Unit,
     private val launchApplyScript: (File, String) -> Boolean = ::defaultLaunchApplyScript,
-    private val exitApp: (Int) -> Unit = { kotlin.system.exitProcess(it) },
+    private val exitApp: (Int) -> Unit = {
+        AppConfig.flush()
+        kotlin.system.exitProcess(it)
+    },
     private val logoutTimeoutMs: Long = UPDATE_LOGOUT_TIMEOUT_MS,
 ) {
     @Volatile
@@ -1213,6 +1216,7 @@ class PcUpdateController(
         val launched = launchRollbackScript(dir, backupDir)
         if (launched) {
             AppLog.info("rollback to the kept previous version launched; exiting so it can restore the files")
+            AppConfig.flush()
             kotlin.system.exitProcess(0)
         } else {
             JOptionPane.showMessageDialog(
