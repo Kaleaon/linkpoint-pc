@@ -82,7 +82,7 @@ class PcUnifiedAoPanel(
     private val clientRadio: JRadioButton
     private val firestormRadio: JRadioButton
     private val noteLabel = JLabel(
-        "Only one AO engine runs at a time; switching parks the other.",
+        PcStrings.desktop("Only one AO engine runs at a time; switching parks the other."),
     )
     private var syncing = false
 
@@ -114,7 +114,7 @@ class PcUnifiedAoPanel(
         val selectorBar = JPanel(BorderLayout()).apply {
             border = BorderFactory.createEmptyBorder(6, 8, 6, 8)
             val row = JPanel(FlowLayout(FlowLayout.LEFT, 8, 2))
-            row.add(JLabel("AO Engine:"))
+            row.add(JLabel(PcStrings.desktop("AO Engine:")))
             row.add(clientRadio)
             row.add(firestormRadio)
             add(row, BorderLayout.NORTH)

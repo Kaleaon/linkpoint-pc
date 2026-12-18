@@ -480,7 +480,7 @@ class PcMoreHubPanel(
                 alignmentX = Component.LEFT_ALIGNMENT
             }
             if (onCheckUpdates != null) {
-                val btn = JButton("Check for Updates").apply {
+                val btn = JButton(PcStrings.desktop("Check for Updates")).apply {
                     name = "more_action_check_updates"
                     isFocusable = true
                     addActionListener {
@@ -493,7 +493,7 @@ class PcMoreHubPanel(
                 renderedTags += btn.name
             }
             if (onSendBugReport != null) {
-                val btn = JButton("Send Bug Report").apply {
+                val btn = JButton(PcStrings.desktop("Send Bug Report")).apply {
                     name = "more_action_send_bug_report"
                     isFocusable = true
                     addActionListener {
@@ -506,7 +506,7 @@ class PcMoreHubPanel(
                 renderedTags += btn.name
             }
             if (onOpenDiagnostics != null) {
-                val btn = JButton("Diagnostics").apply {
+                val btn = JButton(PcStrings.desktop("Diagnostics")).apply {
                     name = "more_action_diagnostics"
                     isFocusable = true
                     addActionListener {
