@@ -17645,7 +17645,7 @@ object SelfTest {
         // Active-group badge rendering and Group Info formatting.
         check("groups-social-1: formatGroupListRow prepends [Active] for active group with or without conversation row",
             formatGroupListRow(groups[0], rows[0], isActiveGroup = true, isSnoozed = false).startsWith("[Active] [Live] Builders") &&
-                formatGroupListRow(groups[1], null, isActiveGroup = true, isSnoozed = true).startsWith("[Active] Explorers [snoozed]") &&
+                formatGroupListRow(groups[1], null, isActiveGroup = true, isSnoozed = true).startsWith("[Active] Dancers [snoozed]") &&
                 !formatGroupListRow(groups[1], rows[1], isActiveGroup = false, isSnoozed = false).contains("[Active]"))
         val sampleProfile = GroupProfile(
             id = groupA,
