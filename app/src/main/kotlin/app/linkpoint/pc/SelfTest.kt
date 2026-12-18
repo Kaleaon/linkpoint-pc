@@ -18327,8 +18327,10 @@ object SelfTest {
         panelScope.cancel()
         check("session scope: cancelling a panel scope leaves the session scope active",
             scope.isActive && !panelScope.isActive)
-        // (5) A per-session window scope cancels its flow collectors and
-        // periodic loops cleanly on logout while leaving appScope active.
+        // (5) A per-session window scope cancels its flow collectors,
+        // periodic loops, and in-flight connect/UI-action coroutines cleanly
+        // on logout (without triggering error handlers on cancellation) while
+        // leaving appScope active, and repeated cancel() calls are idempotent.
         val windowSessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val collectorJob = windowSessionScope.launch { first.state.collect { } }
         val tickerJob = windowSessionScope.launch {
@@ -18336,13 +18338,29 @@ object SelfTest {
                 kotlinx.coroutines.delay(120)
             }
         }
+        val connectStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var spuriousConnectError = false
+        val connectJob = windowSessionScope.launch {
+            try {
+                connectStarted.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                spuriousConnectError = true
+            }
+        }
+        kotlinx.coroutines.runBlocking { connectStarted.await() }
         windowSessionScope.cancel()
+        val repeatedCancelSafe = runCatching { windowSessionScope.cancel() }.isSuccess
         kotlinx.coroutines.runBlocking {
             collectorJob.join()
             tickerJob.join()
+            connectJob.join()
         }
-        check("session scope: cancelling per-session scope stops collectors and loops while appScope stays active",
-            !windowSessionScope.isActive && collectorJob.isCancelled && tickerJob.isCancelled && scope.isActive)
+        check("session scope: cancelling per-session scope stops collectors, loops, and in-flight actions while appScope stays active",
+            !windowSessionScope.isActive && collectorJob.isCancelled && tickerJob.isCancelled &&
+                connectJob.isCancelled && !spuriousConnectError && repeatedCancelSafe && scope.isActive)
         // (6) PcChatLogHost implements Closeable, shuts down its pc-chat-log
         // executor thread, and safely ignores late noteChatEntries() calls.
         val chatLogTempDir = java.nio.file.Files.createTempDirectory("lp-chatlog-close-test").toFile()
