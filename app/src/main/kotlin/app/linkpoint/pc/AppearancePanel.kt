@@ -116,7 +116,7 @@ class AppearancePanel(
     private val layoutSectionLabel = JLabel()
     private val layoutModel = DefaultListModel<PcLayoutPack>()
     private val layoutList = JList(layoutModel)
-    private val familyCombo = JComboBox(PcPaletteFamily.entries.toTypedArray())
+    private val familyCombo = PcAccessibleControls.accessibleComboBox("Family", PcPaletteFamily.entries.toTypedArray())
 
     // Live Design Preview Card widgets
     private val livePreviewCardPanel = JPanel(BorderLayout(10, 4))
@@ -210,7 +210,7 @@ class AppearancePanel(
         val header = JPanel(BorderLayout())
         header.add(summaryLabel, BorderLayout.WEST)
         val familyRow = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 2))
-        familyRow.add(JLabel(PcStrings.desktop("Family")))
+        familyRow.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Family"), familyCombo))
         familyRow.add(familyCombo)
         header.add(familyRow, BorderLayout.EAST)
         topStack.add(header)

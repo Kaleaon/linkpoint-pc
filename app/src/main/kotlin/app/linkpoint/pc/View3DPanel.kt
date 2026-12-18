@@ -193,7 +193,10 @@ class View3DPanel(
     private var cameraTurnPulseActive: Boolean = false
     private var lastCameraMoveDispatchMs: Long = 0L
     private val cameraModeButton = JButton("Cam: ${PcCameraMode.ORBIT.label}")
-    private val cameraPresetCombo = JComboBox(PcCameraSnapPreset.entries.map { it.label }.toTypedArray())
+    private val cameraPresetCombo = PcAccessibleControls.accessibleComboBox(
+        "Camera snap preset",
+        PcCameraSnapPreset.entries.map { it.label }.toTypedArray(),
+    )
     private val cameraPresetApplyButton = JButton(PcStrings.desktop("Snap"))
 
     // Predictive texture preloader (PcPredictiveTexturePreloader.kt): runs
