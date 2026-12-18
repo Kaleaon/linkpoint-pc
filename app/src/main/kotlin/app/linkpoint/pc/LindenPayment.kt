@@ -749,52 +749,27 @@ class LindenPaymentDialog(
         }
         scope.launch {
             try {
-                coroutineScope {
-                    val propsDeferred = async {
-                        runCatching { session.requestObjectProperties(listOf(objTarget.id)) }.getOrNull()
+                // linkpoint-base does not yet expose ViewerSession.requestObjectPayPrice /
+                // PayPriceReply (Low 162) delivery; fetch authoritative object properties
+                // now and fall back to the unavailable state when no initialPayPrice was provided.
+                val props = runCatching { session.requestObjectProperties(listOf(objTarget.id)) }.getOrNull()
+                val p = props?.get(objTarget.id)
+                SwingUtilities.invokeLater {
+                    if (p != null) {
+                        recipientLabel.text = p.name.ifBlank { objTarget.initialName }
+                        objectGroupId = p.groupId.takeIf { it != Uuid.ZERO }
+                        ownerLabel.text = PcObjectOwnerName.ownerLineText(
+                            p.ownerId,
+                            p.groupId,
+                            session::nameOf,
+                        ) { gid -> session.groups.value.firstOrNull { it.id == gid }?.name }
                     }
-                    val priceDeferred = if (needPayPrice) {
-                        async {
-                            runCatching { session.requestObjectPayPrice(objTarget.id, forceRefresh = forceRefresh) }
-                        }
-                    } else {
-                        null
+                    propertiesLoaded = true
+                    if (needPayPrice && payPrice == null) {
+                        payPriceTimedOut = true
                     }
-                    val props = propsDeferred.await()
-                    val p = props?.get(objTarget.id)
-                    val priceResult = priceDeferred?.await()
-                    SwingUtilities.invokeLater {
-                        if (p != null) {
-                            recipientLabel.text = p.name.ifBlank { objTarget.initialName }
-                            objectGroupId = p.groupId.takeIf { it != Uuid.ZERO }
-                            ownerLabel.text = PcObjectOwnerName.ownerLineText(
-                                p.ownerId,
-                                p.groupId,
-                                session::nameOf,
-                            ) { gid -> session.groups.value.firstOrNull { it.id == gid }?.name }
-                        }
-                        propertiesLoaded = true
-                        if (priceResult != null) {
-                            val fetched = priceResult.getOrNull()
-                            if (fetched != null) {
-                                payPrice = PcObjectPayPrice(
-                                    objectId = fetched.objectId,
-                                    defaultPayPrice = fetched.defaultPayPrice,
-                                    rawButtons = fetched.rawButtons,
-                                )
-                                payPriceTimedOut = false
-                                submitError = null
-                            } else {
-                                payPriceTimedOut = true
-                                val err = priceResult.exceptionOrNull()
-                                if (err != null) {
-                                    submitError = "Could not load this object's pay price: ${err.message ?: err.javaClass.simpleName}"
-                                }
-                            }
-                        }
-                        loadingPayPrice = false
-                        rebuildCards()
-                    }
+                    loadingPayPrice = false
+                    rebuildCards()
                 }
             } catch (e: Exception) {
                 SwingUtilities.invokeLater {
@@ -874,11 +849,11 @@ class LindenPaymentDialog(
         p.add(who)
         if (!target.isResident) {
             val owner = ownerName() ?: "—"
-            p.add(locLabel("pc.tpl.owner_colon", owner))
+            p.add(JLabel(PcStrings.shell("settings_parcel_admin_owner_uuid", owner)))
         }
         refreshBalanceLabel()
         p.add(balanceLabel)
-        val refresh = locButton("pc.ui.refresh_balance")
+        val refresh = JButton(PcStrings.desktop("Refresh balance"))
         refresh.addActionListener {
             runCatching { session.refreshBalance() }
             refreshBalanceLabel()
@@ -898,19 +873,19 @@ class LindenPaymentDialog(
         body.border = BorderFactory.createEmptyBorder(4, 10, 4, 10)
         when {
             !target.isResident && loadingPayPrice -> {
-                body.add(locLabel("pc.ui.loading_this_object_s_pay_price"))
+                body.add(JLabel(PcStrings.desktop("Loading this object's pay price…")))
             }
             !target.isResident && payPrice == null -> {
-                body.add(locLabel("pc.ui.timed_out_waiting_for_this_object_s_pay_price"))
-                body.add(locLabel("pc.ui.preset_buttons_and_custom_input_stay_hidden"))
+                body.add(JLabel(PcStrings.desktop("Timed out waiting for this object's pay price from the simulator.")))
+                body.add(JLabel(PcStrings.desktop("Preset buttons and custom input stay hidden until PayPriceReply arrives.")))
                 val retryRow = JPanel(FlowLayout(FlowLayout.LEFT, 0, 4))
-                val retryButton = locButton("pc.ui.retry")
+                val retryButton = JButton(PcStrings.base("common.retry"))
                 retryButton.addActionListener { loadObjectDetails(forceRefresh = true) }
                 retryRow.add(retryButton)
                 body.add(retryRow)
             }
             !target.isResident && payPrice?.isPayable == false -> {
-                body.add(locLabel("pc.ui.this_object_has_hidden_all_l_payment_buttons_and"))
+                body.add(JLabel(PcStrings.shell("commerce_linden_payment_modal_this_object_has_hidden_all")))
             }
             else -> {
                 val presets = PcLindenPayment.visiblePresetAmounts(target.isResident, payPrice)
@@ -934,7 +909,7 @@ class LindenPaymentDialog(
                 }
                 if (PcLindenPayment.isCustomInputVisible(target.isResident, payPrice)) {
                     val customRow = JPanel(FlowLayout(FlowLayout.LEFT))
-                    customRow.add(locLabel("pc.ui.custom_l_amount"))
+                    customRow.add(JLabel(PcStrings.shell("commerce_linden_payment_modal_custom_l_amount") + ":"))
                     if (customField.text.isEmpty() && !target.isResident) {
                         customField.text = PcLindenPayment.initialCustomInput(target.isResident, payPrice)
                     }
@@ -943,7 +918,7 @@ class LindenPaymentDialog(
                 }
                 if (target.isResident) {
                     val noteRow = JPanel(FlowLayout(FlowLayout.LEFT))
-                    noteRow.add(locLabel("pc.ui.note_optional"))
+                    noteRow.add(JLabel(PcStrings.desktop("Note (optional):")))
                     noteRow.add(noteField)
                     body.add(noteRow)
                 }
@@ -959,7 +934,7 @@ class LindenPaymentDialog(
         }
         if (draft.validation is PcPaymentValidationResult.InsufficientBalance) {
             val buyRow = JPanel(FlowLayout(FlowLayout.LEFT, 0, 4))
-            val buyButton = locButton("pc.ui.buy_l")
+            val buyButton = JButton(PcStrings.desktop("Buy L$"))
             buyButton.addActionListener { triggerBuyLinden() }
             buyRow.add(buyButton)
             body.add(buyRow)
@@ -969,7 +944,7 @@ class LindenPaymentDialog(
         }
         panel.add(body, BorderLayout.CENTER)
         val buttons = JPanel(FlowLayout(FlowLayout.RIGHT))
-        val cancel = locButton("pc.ui.cancel")
+        val cancel = JButton(PcStrings.base("chrome.cancel_radial"))
         cancel.addActionListener { dispose() }
         buttons.add(cancel)
         val validAmt = (draft.validation as? PcPaymentValidationResult.Valid)?.amount
@@ -996,15 +971,15 @@ class LindenPaymentDialog(
         body.border = BorderFactory.createEmptyBorder(4, 10, 4, 10)
         val draft = currentDraft()
         val amount = draft.effectiveAmount ?: 0
-        body.add(locLabel("pc.ui.please_confirm_the_exact_payment_details"))
-        body.add(locLabel("pc.tpl.recipient_colon", recipientName()))
-        ownerName()?.let { body.add(locLabel("pc.tpl.owner_colon", it)) }
-        body.add(locLabel("pc.tpl.exact_amount", amount))
+        body.add(JLabel(PcStrings.desktop("Please confirm the exact payment details.")))
+        body.add(JLabel(PcStrings.desktopFmt("Recipient: {0}", recipientName())))
+        ownerName()?.let { body.add(JLabel(PcStrings.shell("settings_parcel_admin_owner_uuid", it))) }
+        body.add(JLabel(PcStrings.desktopFmt("Exact amount: L$ {0}", amount)))
         val bal = session.balance.value
         body.add(JLabel(if (bal == null) "Balance after: L$ —" else "Balance after: L$ ${bal - amount}"))
         if (target.isResident) {
             val clean = PcPaymentValidator.sanitizeDescription(noteField.text ?: "")
-            if (clean.isNotEmpty()) body.add(locLabel("pc.tpl.note_colon", clean))
+            if (clean.isNotEmpty()) body.add(JLabel("Note: $clean"))
         }
         val issue = submitError ?: PcLindenPayment.validationMessage(draft.validation)
         if (issue != null) {
@@ -1015,7 +990,7 @@ class LindenPaymentDialog(
         }
         if (draft.validation is PcPaymentValidationResult.InsufficientBalance) {
             val buyRow = JPanel(FlowLayout(FlowLayout.LEFT, 0, 4))
-            val buyButton = locButton("pc.ui.buy_l")
+            val buyButton = JButton(PcStrings.desktop("Buy L$"))
             buyButton.addActionListener { triggerBuyLinden() }
             buyRow.add(buyButton)
             body.add(buyRow)
@@ -1025,7 +1000,7 @@ class LindenPaymentDialog(
         }
         panel.add(body, BorderLayout.CENTER)
         val buttons = JPanel(FlowLayout(FlowLayout.RIGHT))
-        val back = locButton("pc.ui.back")
+        val back = JButton(PcStrings.base("common.back"))
         back.addActionListener {
             submitError = null
             step = PcPaymentStep.ENTRY
@@ -1035,7 +1010,7 @@ class LindenPaymentDialog(
         // Fresh button per rebuild: a shared instance would accumulate
         // one ActionListener per rebuildCards() call, and Confirm would
         // then transmit once per listener.
-        val confirmButton = locButton("pc.tpl.confirm_pay_l", amount)
+        val confirmButton = JButton(PcStrings.shell("commerce_linden_payment_modal_confirm_pay_l", amount))
         confirmButton.isEnabled = PcLindenPayment.canTransmitMoneyTransfer(step, draft.validation)
         confirmButton.addActionListener {
             val result = submitPcPayment(
@@ -1105,14 +1080,14 @@ class BalanceAndPaymentsDialog(
         val top = JPanel(FlowLayout(FlowLayout.LEFT))
         refreshBalanceLabel()
         top.add(balanceLabel)
-        val refresh = locButton("pc.ui.refresh")
+        val refresh = JButton(PcStrings.shell("commerce_linden_payment_modal_refresh"))
         refresh.addActionListener {
             runCatching { session.refreshBalance() }
             refreshBalanceLabel()
             refreshLists()
         }
         top.add(refresh)
-        val buyButton = locButton("pc.ui.buy_l")
+        val buyButton = JButton(PcStrings.desktop("Buy L$"))
         buyButton.addActionListener {
             val outcome = PcBuyLinden.launch(gridKey)
             actionStatusLabel.text = outcome.statusMessage
@@ -1163,7 +1138,7 @@ class BalanceAndPaymentsDialog(
         }
         val sentPane = JPanel(BorderLayout())
         val sentHeader = JPanel(BorderLayout())
-        sentHeader.add(locLabel("pc.ui.payments_sent_this_session_double_click_to_pay_a"), BorderLayout.WEST)
+        sentHeader.add(JLabel(PcStrings.desktop("Payments sent this session (Enter, Pay again, or double-click):")), BorderLayout.WEST)
         sentHeader.add(payAgainButton, BorderLayout.EAST)
         sentPane.add(sentHeader, BorderLayout.NORTH)
         sentPane.add(JScrollPane(sentList), BorderLayout.CENTER)
@@ -1173,16 +1148,16 @@ class BalanceAndPaymentsDialog(
         val historyTop = JPanel()
         historyTop.layout = BoxLayout(historyTop, BoxLayout.Y_AXIS)
         val historyHeader = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
-        historyHeader.add(locLabel("pc.ui.transaction_ledger_local_archive_current_session"))
+        historyHeader.add(JLabel(PcStrings.desktop("Transaction ledger (local archive + current session):")))
         historyTop.add(historyHeader)
         val filterBar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
-        filterBar.add(locLabel("pc.ui.search_2"))
+        filterBar.add(JLabel(PcStrings.desktop("Search:")))
         filterBar.add(searchField)
-        filterBar.add(locLabel("pc.ui.direction"))
+        filterBar.add(JLabel(PcStrings.desktop("Direction:")))
         filterBar.add(directionCombo)
-        filterBar.add(locLabel("pc.ui.status_colon"))
+        filterBar.add(JLabel(PcStrings.desktop("Status:")))
         filterBar.add(statusCombo)
-        val exportCsvButton = locButton("pc.ui.export_csv")
+        val exportCsvButton = JButton(PcStrings.desktop("Export CSV"))
         exportCsvButton.addActionListener { exportFilteredCsv() }
         filterBar.add(exportCsvButton)
         historyTop.add(filterBar)
@@ -1191,7 +1166,8 @@ class BalanceAndPaymentsDialog(
         historyPane.add(totalsLabel, BorderLayout.SOUTH)
         lists.add(historyPane)
         root.add(lists, BorderLayout.CENTER)
-        val close = locButton("pc.ui.close_2")
+
+        val close = JButton(PcStrings.base("common.close"))
         close.addActionListener { dispose() }
         val bottom = JPanel(FlowLayout(FlowLayout.RIGHT))
         bottom.add(close)

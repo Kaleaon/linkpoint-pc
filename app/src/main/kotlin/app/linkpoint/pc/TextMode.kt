@@ -180,6 +180,7 @@ class TextModePanel(
     private val session: ViewerSession,
     private val scope: CoroutineScope,
     private val onStatus: (String) -> Unit,
+    private val rlvaEngine: PcRlvaEngine = PcRlvaEngine(),
 ) : JPanel(BorderLayout()) {
     private val objectModel = DefaultListModel<SimObject>()
     private val objectList = JList(objectModel)
@@ -189,7 +190,7 @@ class TextModePanel(
 
     private val landmarkNameField = JTextField(20)
     private val landmarkDescField = JTextField(20)
-    private val createLandmarkButton = locButton("pc.ui.create_landmark_here")
+    private val createLandmarkButton = JButton(PcStrings.desktop("Create landmark here"))
     private val landmarkHintLabel = JLabel(" ")
     private val gestureItemField = JTextField(36)
     private val animationIdField = JTextField(36)
@@ -210,14 +211,14 @@ class TextModePanel(
             }
         }
         val objectButtons = JPanel(FlowLayout(FlowLayout.LEFT))
-        val refreshObjectsButton = locButton("pc.ui.refresh_objects")
-        val touchButton = locButton("pc.ui.touch")
-        val grabButton = locButton("pc.ui.grab")
-        val releaseButton = locButton("pc.ui.release")
-        val nudgeXPlus = locButton("pc.ui.move_x")
-        val nudgeXMinus = locButton("pc.ui.move_x_2")
-        val nudgeYPlus = locButton("pc.ui.move_y")
-        val nudgeYMinus = locButton("pc.ui.move_y_2")
+        val refreshObjectsButton = JButton(PcStrings.desktop("Refresh objects"))
+        val touchButton = JButton(PcStrings.desktop("Touch"))
+        val grabButton = JButton(PcStrings.desktop("Grab"))
+        val releaseButton = JButton(PcStrings.desktop("Release"))
+        val nudgeXPlus = JButton(PcStrings.desktop("Move +X"))
+        val nudgeXMinus = JButton(PcStrings.desktop("Move −X"))
+        val nudgeYPlus = JButton(PcStrings.desktop("Move +Y"))
+        val nudgeYMinus = JButton(PcStrings.desktop("Move −Y"))
         objectButtons.add(refreshObjectsButton)
         objectButtons.add(touchButton)
         objectButtons.add(grabButton)
@@ -226,7 +227,7 @@ class TextModePanel(
         objectButtons.add(nudgeXMinus)
         objectButtons.add(nudgeYPlus)
         objectButtons.add(nudgeYMinus)
-        objectsPane.add(locLabel("pc.ui.nearby_objects_from_the_scene_live_even_with_no"), BorderLayout.NORTH)
+        objectsPane.add(JLabel(PcStrings.desktop("Nearby objects (from the scene — live even with no-asset-fetch on):")), BorderLayout.NORTH)
         objectsPane.add(JScrollPane(objectList), BorderLayout.CENTER)
         objectsPane.add(objectButtons, BorderLayout.SOUTH)
         add(objectsPane)
@@ -253,17 +254,17 @@ class TextModePanel(
             }
         }
         val landmarkForm = JPanel(FlowLayout(FlowLayout.LEFT))
-        landmarkForm.add(locLabel("pc.ui.name_2"))
+        landmarkForm.add(JLabel(PcStrings.desktop("Name:")))
         landmarkForm.add(landmarkNameField)
-        landmarkForm.add(locLabel("pc.ui.description"))
+        landmarkForm.add(JLabel(PcStrings.desktop("Description:")))
         landmarkForm.add(landmarkDescField)
         landmarkForm.add(createLandmarkButton)
         val landmarkButtons = JPanel(FlowLayout(FlowLayout.LEFT))
-        val refreshLandmarksButton = locButton("pc.ui.refresh_landmarks")
-        val teleportLandmarkButton = locButton("pc.ui.teleport_to_landmark")
+        val refreshLandmarksButton = JButton(PcStrings.desktop("Refresh landmarks"))
+        val teleportLandmarkButton = JButton(PcStrings.desktop("Teleport to landmark"))
         landmarkButtons.add(refreshLandmarksButton)
         landmarkButtons.add(teleportLandmarkButton)
-        landmarkPane.add(locLabel("pc.ui.landmarks_created_at_your_current_position"), BorderLayout.NORTH)
+        landmarkPane.add(JLabel(PcStrings.desktop("Landmarks (created at your current position):")), BorderLayout.NORTH)
         landmarkPane.add(JScrollPane(landmarkList), BorderLayout.CENTER)
         val landmarkSouth = JPanel(BorderLayout())
         landmarkSouth.add(landmarkForm, BorderLayout.NORTH)
@@ -289,15 +290,15 @@ class TextModePanel(
 
         // ---- Gestures + animations ----
         val gesturePane = JPanel(FlowLayout(FlowLayout.LEFT))
-        gesturePane.add(locLabel("pc.ui.gesture_item_uuid"))
+        gesturePane.add(JLabel(PcStrings.desktop("Gesture item UUID:")))
         gesturePane.add(gestureItemField)
-        val playGestureButton = locButton("pc.ui.play_gesture")
+        val playGestureButton = JButton(PcStrings.desktop("Play gesture"))
         gesturePane.add(playGestureButton)
-        gesturePane.add(locLabel("pc.ui.animation_uuid"))
+        gesturePane.add(JLabel(PcStrings.desktop("Animation UUID:")))
         gesturePane.add(animationIdField)
-        val startAnimButton = locButton("pc.ui.start_animation")
-        val stopAnimButton = locButton("pc.ui.stop_animation")
-        val stopAllButton = locButton("pc.ui.stop_all_animations")
+        val startAnimButton = JButton(PcStrings.desktop("Start animation"))
+        val stopAnimButton = JButton(PcStrings.desktop("Stop animation"))
+        val stopAllButton = JButton(PcStrings.desktop("Stop all animations"))
         gesturePane.add(startAnimButton)
         gesturePane.add(stopAnimButton)
         gesturePane.add(stopAllButton)
@@ -356,6 +357,21 @@ class TextModePanel(
     }
 
     private fun touch(obj: SimObject) {
+        // RLVa @fartouch pre-check: HUD points 31..38 and self-attached
+        // objects are exempt; unknown positions are not blocked.
+        val maxTouch = rlvaEngine.maxTouchDistanceMeters()
+        if (maxTouch != null) {
+            val selfObj = session.selfId?.let { session.scene.findByFullId(it) }
+            val selfAttached = selfObj != null && obj.parentId != 0L && obj.parentId == selfObj.localId
+            val hudOrSelf = selfAttached ||
+                (obj.pcode == app.linkpoint.core.scene.PCode.PRIM && PcRlvaEngine.isHudPoint(obj.state))
+            val positionsKnown = selfObj != null
+            val dist = if (selfObj != null) (obj.position - selfObj.position).length() else 0f
+            if (PcRlvaEngine.touchBlockedByFartouch(maxTouch, dist, hudOrSelf, positionsKnown)) {
+                onStatus(PcRlvaEngine.tooFarToTouchNotice(maxTouch))
+                return
+            }
+        }
         // Text mode has no pick: the surface is always ZERO, never
         // invented UV data (spec §13). touchObject sends the grab
         // and, 50 ms later, the matching de-grab (the ClickObject

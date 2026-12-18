@@ -61,8 +61,8 @@ class MaterialEditorPanel(
 
     private val objectField = JTextField(36)
     private val faceSpinner = JSpinner(SpinnerNumberModel(0, 0, 44, 1))
-    private val loadButton = locButton("pc.ui.load_face")
-    private val stateLabel = locLabel("pc.ui.no_face_loaded_type_an_object_uuid_and_face_inde")
+    private val loadButton = JButton(PcStrings.desktop("Load face"))
+    private val stateLabel = JLabel(PcStrings.desktop("No face loaded — type an object UUID and face index, then Load face."))
 
     private val baseR = JSpinner(SpinnerNumberModel(100, 0, 100, 1))
     private val baseG = JSpinner(SpinnerNumberModel(100, 0, 100, 1))
@@ -75,7 +75,7 @@ class MaterialEditorPanel(
     private val emissiveB = JSpinner(SpinnerNumberModel(0, 0, 100, 1))
     private val alphaModeBox = JComboBox(arrayOf("OPAQUE", "BLEND", "MASK"))
     private val alphaCutoffSlider = JSlider(0, 100, 50)
-    private val doubleSidedBox = locCheckBox("pc.ui.double_sided")
+    private val doubleSidedBox = JCheckBox(PcStrings.desktop("Double sided"))
     private val baseColorTexField = JTextField(36)
     private val metallicRoughnessTexField = JTextField(36)
     private val emissiveTexField = JTextField(36)
@@ -96,9 +96,9 @@ class MaterialEditorPanel(
 
     init {
         val top = JPanel(FlowLayout(FlowLayout.LEFT))
-        top.add(locLabel("pc.ui.object_uuid"))
+        top.add(JLabel(PcStrings.desktop("Object UUID:")))
         top.add(objectField)
-        top.add(locLabel("pc.ui.face"))
+        top.add(JLabel(PcStrings.desktop("Face:")))
         top.add(faceSpinner)
         top.add(loadButton)
         loadButton.addActionListener { loadFace() }
@@ -179,14 +179,14 @@ class MaterialEditorPanel(
         }
         val id = parseUuid(objectField.text)
         if (id == null) {
-            stateLabel.text = pcStr("pc.ui.object_uuid_is_not_a_uuid_nothing_loaded")
+            stateLabel.text = "Object UUID is not a UUID — nothing loaded."
             onStatus("Material editor: object UUID is not a UUID.")
             return
         }
         val face = (faceSpinner.value as Int)
         val obj = session.scene.findByFullId(id)
         if (obj == null) {
-            stateLabel.text = pcFmt("pc.tpl.object_not_in_scene", id)
+            stateLabel.text = "Object $id is not in the scene yet — no material ids known."
             onStatus("Material editor: object is not in the scene yet.")
             return
         }
@@ -194,7 +194,7 @@ class MaterialEditorPanel(
         val base = materialId?.let { session.materialFetcher.peek(it) }
         if (materialId != null && materialId != BLANK_MATERIAL_ASSET_ID && base == null) {
             session.requestFaceMaterial(obj.localId, face)
-            stateLabel.text = pcFmt("pc.tpl.material_fetching", materialId)
+            stateLabel.text = "Base material $materialId is still fetching — Load face again when it arrives."
             onStatus("Material editor: base material still fetching; load the face again.")
             return
         }
@@ -272,12 +272,12 @@ class MaterialEditorPanel(
             val ok = committer.commitFaceMaterialEdit(id, side, doc)
             SwingUtilities.invokeLater {
                 if (ok) {
-                    stateLabel.text = pcFmt("pc.tpl.material_sent", side, edit.field)
+                    stateLabel.text = "Face $side: ${edit.field} sent (live commit)."
                     onStatus("Material editor: ${edit.field} sent for face $side.")
                 } else if (committer.inFlight) {
                     onStatus("Material editor: commit refused — one already in flight.")
                 } else {
-                    stateLabel.text = pcFmt("pc.tpl.material_commit_failed", side)
+                    stateLabel.text = "Face $side: commit failed (cap missing or region refused) — edit kept locally, move the control to retry."
                     onStatus("Material editor: commit failed for face $side.")
                 }
             }

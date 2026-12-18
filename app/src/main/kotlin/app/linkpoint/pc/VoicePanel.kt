@@ -385,23 +385,23 @@ class VoicePanel(
     @Volatile
     private var engineUnavailableNote: String? = null
     private val engineNoteLabel = PcAccessibleControls.accessibleStatusLabel("")
-    private val statusArea = PcAccessibleControls.accessibleStatusArea(pcStr("pc.ui.reading_this_region_s_voice_state"))
-    private val joinButton = locButton("pc.ui.join_voice_channel")
-    private val checkButton = locButton("pc.ui.check_voice_availability")
+    private val statusArea = PcAccessibleControls.accessibleStatusArea("Reading this region's voice state…")
+    private val joinButton = JButton(PcStrings.desktop("Join voice channel"))
+    private val checkButton = JButton(PcStrings.desktop("Check voice availability"))
     private val participantsModel = DefaultListModel<Uuid>()
     private val participantsList = JList(participantsModel)
-    private val peerMuteBox = locCheckBox("pc.ui.mute_them")
+    private val peerMuteBox = JCheckBox(PcStrings.desktop("Mute them"))
     private val peerVolumeSlider = JSlider(0, 100, 100)
     private val micCombo = JComboBox<String>()
     private val speakerCombo = JComboBox<String>()
     private val levelBar = JProgressBar(0, 100)
-    private val micTestButton = locToggleButton("pc.ui.test_microphone")
-    private val micMuteBox = locCheckBox("pc.ui.mute_microphone")
-    private val pttModeBox = locCheckBox("pc.ui.push_to_talk")
-    private val pttButton = locButton("pc.ui.hold_to_talk")
+    private val micTestButton = JToggleButton(PcStrings.desktop("Test microphone"))
+    private val micMuteBox = JCheckBox(PcStrings.desktop("Mute microphone"))
+    private val pttModeBox = JCheckBox(PcStrings.desktop("Push-to-talk"))
+    private val pttButton = JButton(PcStrings.desktop("Hold to talk"))
     private val channelField = JTextField()
     private val credentialsField = JTextField()
-    private val joinCallButton = locButton("pc.ui.join_call")
+    private val joinCallButton = JButton(PcStrings.desktop("Join call"))
     private val mic = MicCapture { micCombo.selectedItem?.toString()?.takeIf { it != DEFAULT_DEVICE } }
     @Volatile private var participantsSnapshot: Map<Uuid, VoiceParticipant> = emptyMap()
 
@@ -412,7 +412,7 @@ class VoicePanel(
         levelBar.value = min(100, (level * 140).toInt())
         if (!mic.running && micTestButton.isSelected) micTestButton.isSelected = false
         mic.takeError()?.let {
-            statusArea.text = pcFmt("pc.tpl.mic_check_failed", voiceThrowableMessage(it))
+            statusArea.text = "Microphone check failed. ${voiceThrowableMessage(it)}"
             micTestButton.isSelected = false
         }
         refreshJoinButton()
@@ -420,7 +420,6 @@ class VoicePanel(
     }
 
     init {
-
         micCombo.addItem(DEFAULT_DEVICE)
         listCaptureDevices().forEach { micCombo.addItem(it) }
         speakerCombo.addItem(DEFAULT_DEVICE)
@@ -464,7 +463,7 @@ class VoicePanel(
         // panel's participants list: the bridge has no CHAT · 2010
         // LOCAL-mode participant list, and the spec's §12 names this
         // list as the bridge parity piece.
-        peerMuteBox.locToolTip("pc.ui.mute_for_me_only_personal_mute_moderators_cannot")
+        peerMuteBox.toolTipText = PcStrings.desktop("Mute for me only — personal mute; moderators cannot see this.")
         val popupListener = object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) {
                 if (e.isPopupTrigger) showModerationMenu(e.point)
@@ -513,7 +512,7 @@ class VoicePanel(
         }
         pttButton.isEnabled = false
         pttButton.text = "Hold to talk / test"
-        pttButton.toolTipText = "Hold Space, press Enter to toggle, or press with mouse to transmit. Focus loss mutes."
+        pttButton.toolTipText = PcStrings.desktop("Hold Space, press Enter to toggle, or press with mouse to transmit. Focus loss mutes.")
         PcAccessibleControls.styleControlRow(
             control = pttButton,
             accessibleName = "Push to talk",
@@ -542,7 +541,6 @@ class VoicePanel(
                 endPttTransmit()
             }
         })
-        pttButton.text = pcStr("pc.ui.hold_to_talk_test")
         PcAccessibleControls.bindHoldAndToggleButton(
             button = pttButton,
             actionPrefix = "voice-ptt",
@@ -565,7 +563,7 @@ class VoicePanel(
         row(1, "Participants", participantsPane)
         val peerRow = JPanel()
         peerRow.add(peerMuteBox)
-        peerRow.add(locLabel("pc.ui.volume"))
+        peerRow.add(JLabel(PcStrings.desktop("Volume")))
         peerVolumeSlider.preferredSize = Dimension(140, 24)
         peerRow.add(peerVolumeSlider)
         row(2, "Participant", peerRow)
@@ -581,11 +579,11 @@ class VoicePanel(
         val callRow = JPanel(BorderLayout(4, 0))
         val callFields = JPanel(GridBagLayout())
         val cc = GridBagConstraints().apply { insets = Insets(0, 2, 0, 2); anchor = GridBagConstraints.WEST }
-        cc.gridx = 0; cc.gridy = 0; callFields.add(locLabel("pc.ui.channel"), cc)
+        cc.gridx = 0; cc.gridy = 0; callFields.add(JLabel(PcStrings.desktop("Channel")), cc)
         cc.gridx = 1; cc.fill = GridBagConstraints.HORIZONTAL; cc.weightx = 1.0
         channelField.columns = 18
         callFields.add(channelField, cc)
-        cc.gridx = 2; cc.fill = GridBagConstraints.NONE; cc.weightx = 0.0; callFields.add(locLabel("pc.ui.credentials"), cc)
+        cc.gridx = 2; cc.fill = GridBagConstraints.NONE; cc.weightx = 0.0; callFields.add(JLabel(PcStrings.desktop("Credentials")), cc)
         cc.gridx = 3; cc.fill = GridBagConstraints.HORIZONTAL; cc.weightx = 1.0
         credentialsField.columns = 18
         callFields.add(credentialsField, cc)
@@ -609,6 +607,26 @@ class VoicePanel(
             "Voice engine: WebRTC (webrtc-java) — mic and speakers above drive it. The mic check is local only."
         else ->
             "No voice engine is installed in this build — joins are refused, never faked."
+    }
+
+    private var pttKeyboardOpen: Boolean = false
+
+    /**
+     * Toggle microphone mute from keyboard (`TOGGLE_VOICE_MUTE` / Alt+V).
+     * In push-to-talk mode this toggles PTT transmission; in open-mic mode
+     * it toggles [micMuteBox] and pushes the mute state to the session.
+     */
+    fun toggleVoiceMute() {
+        SwingUtilities.invokeLater {
+            if (pttModeBox.isSelected) {
+                pttKeyboardOpen = !pttKeyboardOpen
+                session.voice.setMicrophoneMuted(!pttKeyboardOpen)
+            } else {
+                pttKeyboardOpen = false
+                micMuteBox.isSelected = !micMuteBox.isSelected
+                session.voice.setMicrophoneMuted(micMuteBox.isSelected)
+            }
+        }
     }
 
     /** Install the media engine after login (called by the session window). */
@@ -755,19 +773,19 @@ class VoicePanel(
         val gate = evaluateJoin(session.voice.availability.value, session.capabilities.value, state, engine != null)
         when (state) {
             VoiceSessionState.CONNECTED -> {
-                joinButton.text = pcStr("pc.ui.leave_voice_channel")
+                joinButton.text = "Leave voice channel"
                 joinButton.isEnabled = true
             }
             VoiceSessionState.CONNECTING -> {
-                joinButton.text = pcStr("pc.ui.joining")
+                joinButton.text = "Joining…"
                 joinButton.isEnabled = false
             }
             VoiceSessionState.CLOSING -> {
-                joinButton.text = pcStr("pc.ui.leaving")
+                joinButton.text = "Leaving…"
                 joinButton.isEnabled = false
             }
             else -> {
-                joinButton.text = pcStr("pc.ui.join_voice_channel")
+                joinButton.text = "Join voice channel"
                 joinButton.isEnabled = gate.canJoin
             }
         }
@@ -829,7 +847,7 @@ class VoicePanel(
                 // land here (and in the log), not in the void.
                 AppLog.error("voice join failed", t)
                 SwingUtilities.invokeLater {
-                    statusArea.text = pcFmt("pc.tpl.join_failed", voiceThrowableMessage(t))
+                    statusArea.text = "Join failed. ${voiceThrowableMessage(t)}"
                 }
             }
         }
@@ -840,7 +858,7 @@ class VoicePanel(
         if (state == VoiceSessionState.CONNECTED || state == VoiceSessionState.CONNECTING ||
             state == VoiceSessionState.CLOSING
         ) {
-            statusArea.text = pcFmt("pc.tpl.voice_busy", state.name.lowercase())
+            statusArea.text = "Voice is busy right now (${state.name.lowercase()}). Leave the current channel or wait for it to finish, then join the call."
             return
         }
         if (engine == null || session.voice.availability.value is VoiceAvailability.Unavailable) {
@@ -850,7 +868,7 @@ class VoicePanel(
         val channel = channelField.text.trim()
         val credentials = credentialsField.text.trim()
         if (channel.isEmpty() || credentials.isEmpty()) {
-            statusArea.text = pcStr("pc.ui.a_group_p2p_call_needs_both_the_channel_and_its")
+            statusArea.text = "A group/P2P call needs both the channel and its credentials — they come from the call's invite."
             return
         }
         AppLog.info("voice: join requested (group/P2P call)")
@@ -862,7 +880,7 @@ class VoicePanel(
                 if (t is kotlinx.coroutines.CancellationException) throw t
                 AppLog.error("voice call join failed", t)
                 SwingUtilities.invokeLater {
-                    statusArea.text = pcFmt("pc.tpl.call_join_failed", voiceThrowableMessage(t))
+                    statusArea.text = "Call join failed. ${voiceThrowableMessage(t)}"
                 }
             }
         }

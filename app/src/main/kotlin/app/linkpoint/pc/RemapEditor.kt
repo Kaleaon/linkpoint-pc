@@ -61,7 +61,7 @@ class RemapEditorDialog(
     private val table = JTable(model)
     private val bannerPanel = JPanel(FlowLayout(FlowLayout.LEFT))
     private val bannerLabel = PcAccessibleControls.accessibleErrorBanner()
-    private val captureLabel = PcAccessibleControls.accessibleStatusLabel(pcStr("pc.ui.click_a_key_cell_then_press_a_key_escape_cancels"))
+    private val captureLabel = PcAccessibleControls.accessibleStatusLabel(PcStrings.desktop("Select a row and press Enter, Space, Rebind selected, or click a Key cell. Escape cancels."))
     private val pttWarningLabel = PcAccessibleControls.accessibleErrorBanner()
 
     private val dispatcher = java.awt.KeyEventDispatcher { event ->
@@ -107,13 +107,13 @@ class RemapEditorDialog(
         }
         add(JScrollPane(table), BorderLayout.CENTER)
 
-        val swapButton = locButton("pc.ui.swap").apply {
+        val swapButton = JButton(PcStrings.desktop("Swap")).apply {
             addActionListener { resolvePending(RemapConflictResolution.SWAP) }
         }
-        val replaceButton = locButton("pc.ui.replace").apply {
+        val replaceButton = JButton(PcStrings.desktop("Replace")).apply {
             addActionListener { resolvePending(RemapConflictResolution.REPLACE) }
         }
-        val cancelButton = locButton("pc.ui.cancel").apply {
+        val cancelButton = JButton(PcStrings.base("chrome.cancel_radial")).apply {
             addActionListener { resolvePending(RemapConflictResolution.CANCEL) }
         }
         bannerPanel.add(bannerLabel)
@@ -130,7 +130,7 @@ class RemapEditorDialog(
         bottom.add(bannerPanel, BorderLayout.CENTER)
         val buttons = JPanel(FlowLayout(FlowLayout.RIGHT))
         val rebindButton = PcAccessibleControls.accessibleActionButton(
-            text = "Rebind selected",
+            text = PcStrings.desktop("Rebind selected"),
             accessibleDescription = "Start keybind capture for the selected action row",
         ) {
             val row = table.selectedRow
@@ -141,7 +141,7 @@ class RemapEditorDialog(
             val action = REMAP_AVATAR_ACTIONS.getOrNull(row) ?: return@accessibleActionButton
             startCapture(action.label)
         }
-        val unbindButton = locButton("pc.ui.unbind_selected").apply {
+        val unbindButton = JButton(PcStrings.desktop("Unbind selected")).apply {
             addActionListener {
                 val row = table.selectedRow
                 if (row < 0) return@addActionListener
@@ -149,21 +149,21 @@ class RemapEditorDialog(
                 refreshTable()
             }
         }
-        val resetButton = locButton("pc.ui.reset_to_defaults").apply {
+        val resetButton = JButton(PcStrings.desktop("Reset to defaults")).apply {
             addActionListener {
                 remap = KeyboardRemap.DEFAULT
                 refreshTable()
                 refreshPttWarning()
             }
         }
-        val saveButton = locButton("pc.ui.save_2").apply {
+        val saveButton = JButton(PcStrings.base("common.save")).apply {
             addActionListener {
                 stopCapture()
                 onSave(remap)
                 dispose()
             }
         }
-        val closeButton = locButton("pc.ui.cancel").apply {
+        val closeButton = JButton(PcStrings.base("chrome.cancel_radial")).apply {
             addActionListener {
                 stopCapture()
                 dispose()
@@ -208,14 +208,14 @@ class RemapEditorDialog(
         pendingConflict = null
         bannerPanel.isVisible = false
         capturingLabel = label
-        captureLabel.text = pcFmt("pc.tpl.press_key_for", label)
+        captureLabel.text = "Press a key for $label — Esc cancels."
         KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(dispatcher)
     }
 
     private fun stopCapture() {
         if (capturingLabel != null) {
             capturingLabel = null
-            captureLabel.text = pcStr("pc.ui.click_a_key_cell_then_press_a_key_escape_cancels")
+            captureLabel.text = "Select a row and press Enter, Space, Rebind selected, or click a Key cell. Escape cancels."
             KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(dispatcher)
         }
     }
@@ -230,7 +230,7 @@ class RemapEditorDialog(
             return
         }
         pendingConflict = label to key
-        bannerLabel.text = pcFmt("pc.tpl.key_already_bound", key, other)
+        bannerLabel.text = "“$key” is already bound to $other. Swap, Replace (unbinds $other), or Cancel:"
         bannerPanel.isVisible = true
         pack()
     }

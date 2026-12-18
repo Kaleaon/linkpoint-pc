@@ -1,18 +1,10 @@
 package app.linkpoint.pc.layout.swing
 
 import app.linkpoint.pc.PcLayoutPacks
-import app.linkpoint.pc.bindLocTitle
+import app.linkpoint.pc.PcStrings
 import app.linkpoint.pc.layout.LpLayoutModel
 import app.linkpoint.pc.layout.LpPanelCatalogEntry
 import app.linkpoint.pc.layout.LpPanelCategory
-import app.linkpoint.pc.locCheckBox
-import app.linkpoint.pc.locCheckBoxMenuItem
-import app.linkpoint.pc.locLabel
-import app.linkpoint.pc.locMenu
-import app.linkpoint.pc.locMenuItem
-import app.linkpoint.pc.locToolTip
-import app.linkpoint.pc.pcFmt
-import app.linkpoint.pc.pcStr
 import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Dimension
@@ -210,20 +202,19 @@ class PcCommandPaletteDialog(
     owner: Window?,
     private val extendedMode: Boolean,
     private val onSelect: (LpPanelCatalogEntry) -> Unit,
-) : JDialog(owner as? Frame, pcStr("pc.ui.command_palette"), true) {
+) : JDialog(owner as? Frame, "Command Palette", true) {
 
     val searchField = JTextField(32)
     val listModel = DefaultListModel<LpPanelCatalogEntry>()
     val resultList = JList(listModel)
 
     init {
-        bindLocTitle("pc.ui.command_palette")
         defaultCloseOperation = DISPOSE_ON_CLOSE
         val content = JPanel(BorderLayout(8, 8))
         content.border = BorderFactory.createEmptyBorder(10, 10, 10, 10)
 
         val header = JPanel(BorderLayout(4, 4))
-        val hint = locLabel("pc.ui.jump_to_panel_enter_to_open_esc_to_close")
+        val hint = JLabel(PcStrings.desktop("Jump to panel — Enter to open, Esc to close"))
         header.add(hint, BorderLayout.NORTH)
         header.add(searchField, BorderLayout.CENTER)
         content.add(header, BorderLayout.NORTH)
@@ -363,51 +354,51 @@ class PcSessionMenuBar(
     var extendedMode: Boolean = initialExtendedMode
         private set
     val menuBar = JMenuBar()
-    val confirmExitCheckItem = locCheckBoxMenuItem("pc.ui.confirm_before_exit_log_out", initialConfirmExit)
+    val confirmExitCheckItem = JCheckBoxMenuItem(PcStrings.desktop("Confirm before exit / log out"), initialConfirmExit)
     val zenMenuItem: JMenuItem
-    private val panelsMenu = locMenu("pc.ui.menu_panels").apply { mnemonic = KeyEvent.VK_P }
+    private val panelsMenu = JMenu(PcStrings.desktop("Panels")).apply { mnemonic = KeyEvent.VK_P }
 
     init {
         // ---- Session --------------------------------------------------------
-        val sessionMenu = locMenu("pc.ui.session").apply { mnemonic = KeyEvent.VK_S }
+        val sessionMenu = JMenu(PcStrings.desktop("Session")).apply { mnemonic = KeyEvent.VK_S }
         sessionMenu.add(
-            locMenuItem("pc.ui.command_palette_ellipsis", KeyEvent.VK_P, PcSessionShortcuts.COMMAND_PALETTE) {
+            menuItem("Command Palette…", KeyEvent.VK_P, PcSessionShortcuts.COMMAND_PALETTE) {
                 actions.onOpenCommandPalette()
             },
         )
-        sessionMenu.add(locMenuItem("pc.ui.payments_balance_ellipsis", KeyEvent.VK_B, null) { actions.onOpenPayments() })
-        sessionMenu.add(locMenuItem("pc.ui.menu_refresh_balance", KeyEvent.VK_R, null) { actions.onRefreshBalance() })
+        sessionMenu.add(menuItem("Payments / Balance…", KeyEvent.VK_B, null) { actions.onOpenPayments() })
+        sessionMenu.add(menuItem("Refresh Balance", KeyEvent.VK_R, null) { actions.onRefreshBalance() })
         sessionMenu.addSeparator()
         confirmExitCheckItem.mnemonic = KeyEvent.VK_C
         confirmExitCheckItem.addActionListener { actions.onToggleConfirmExit(confirmExitCheckItem.isSelected) }
         sessionMenu.add(confirmExitCheckItem)
         sessionMenu.addSeparator()
         sessionMenu.add(
-            locMenuItem("pc.ui.log_out_ellipsis", KeyEvent.VK_L, PcSessionShortcuts.LOGOUT) {
+            menuItem("Log out…", KeyEvent.VK_L, PcSessionShortcuts.LOGOUT) {
                 actions.onLogout()
             },
         )
         sessionMenu.add(
-            locMenuItem("pc.ui.exit_ellipsis", KeyEvent.VK_X, PcSessionShortcuts.EXIT) {
+            menuItem("Exit…", KeyEvent.VK_X, PcSessionShortcuts.EXIT) {
                 actions.onExit()
             },
         )
         menuBar.add(sessionMenu)
 
         // ---- World ----------------------------------------------------------
-        val worldMenu = locMenu("pc.ui.world").apply { mnemonic = KeyEvent.VK_W }
+        val worldMenu = JMenu(PcStrings.desktop("World")).apply { mnemonic = KeyEvent.VK_W }
         worldMenu.add(
-            locMenuItem("pc.ui.teleport_ellipsis", KeyEvent.VK_T, PcSessionShortcuts.TELEPORT) {
+            menuItem("Teleport…", KeyEvent.VK_T, PcSessionShortcuts.TELEPORT) {
                 actions.onSelectPanel("teleport")
             },
         )
-        worldMenu.add(locMenuItem("pc.ui.menu_teleport_home", KeyEvent.VK_H, null) { actions.onTeleportHome() })
+        worldMenu.add(menuItem("Teleport Home", KeyEvent.VK_H, null) { actions.onTeleportHome() })
         worldMenu.addSeparator()
-        worldMenu.add(locMenuItem("pc.ui.map", KeyEvent.VK_M, null) { actions.onSelectPanel("map") })
-        worldMenu.add(locMenuItem("pc.ui.nearby_radar", KeyEvent.VK_N, null) { actions.onSelectPanel("radar") })
-        worldMenu.add(locMenuItem("pc.ui.search", KeyEvent.VK_S, null) { actions.onSelectPanel("search") })
+        worldMenu.add(menuItem("Map", KeyEvent.VK_M, null) { actions.onSelectPanel("map") })
+        worldMenu.add(menuItem("Nearby / Radar", KeyEvent.VK_N, null) { actions.onSelectPanel("radar") })
+        worldMenu.add(menuItem("Search", KeyEvent.VK_S, null) { actions.onSelectPanel("search") })
         worldMenu.addSeparator()
-        worldMenu.add(locMenuItem("pc.ui.director_ellipsis", KeyEvent.VK_D, null) { actions.onOpenDirector() })
+        worldMenu.add(menuItem("Director…", KeyEvent.VK_D, null) { actions.onOpenDirector() })
         menuBar.add(worldMenu)
 
         // ---- Panels ---------------------------------------------------------
@@ -415,17 +406,17 @@ class PcSessionMenuBar(
         menuBar.add(panelsMenu)
 
         // ---- View -----------------------------------------------------------
-        val viewMenu = locMenu("pc.ui.view").apply { mnemonic = KeyEvent.VK_V }
-        zenMenuItem = locMenuItem("pc.ui.toggle_zen_mode", KeyEvent.VK_Z, PcSessionShortcuts.ZEN_MODE) {
+        val viewMenu = JMenu(PcStrings.desktop("View")).apply { mnemonic = KeyEvent.VK_V }
+        zenMenuItem = menuItem("Toggle Zen Mode", KeyEvent.VK_Z, PcSessionShortcuts.ZEN_MODE) {
             actions.onToggleZen()
         }.apply {
             isEnabled = dockedMode
             if (!dockedMode) {
-                locToolTip("pc.ui.zen_mode_available_in_docked_layout")
+                toolTipText = PcStrings.desktop("Zen mode is available in docked layout")
             }
         }
         viewMenu.add(zenMenuItem)
-        val categoriesMenu = locMenu("pc.ui.switch_category").apply { mnemonic = KeyEvent.VK_C }
+        val categoriesMenu = JMenu(PcStrings.desktop("Switch Category")).apply { mnemonic = KeyEvent.VK_C }
         LpPanelCategory.entries.forEachIndexed { idx, category ->
             val ks = PcSessionShortcuts.categoryKeyStroke(idx)
             categoriesMenu.add(
@@ -437,7 +428,7 @@ class PcSessionMenuBar(
         viewMenu.add(categoriesMenu)
         if (dockedMode) {
             viewMenu.addSeparator()
-            val packsMenu = locMenu("pc.ui.menu_layout_pack").apply { mnemonic = KeyEvent.VK_L }
+            val packsMenu = JMenu(PcStrings.desktop("Layout Pack")).apply { mnemonic = KeyEvent.VK_L }
             for (pack in PcLayoutPacks.ALL) {
                 val item = JMenuItem("${pack.name} (${pack.key})")
                 item.toolTipText = pack.subtitle
@@ -449,12 +440,12 @@ class PcSessionMenuBar(
         menuBar.add(viewMenu)
 
         // ---- Help -----------------------------------------------------------
-        val helpMenu = locMenu("pc.ui.help").apply { mnemonic = KeyEvent.VK_H }
-        helpMenu.add(locMenuItem("pc.ui.diagnostics_ellipsis", KeyEvent.VK_D, null) { actions.onOpenDiagnostics() })
-        helpMenu.add(locMenuItem("pc.ui.send_bug_report_ellipsis", KeyEvent.VK_B, null) { actions.onSendBugReport() })
-        helpMenu.add(locMenuItem("pc.ui.check_for_updates", KeyEvent.VK_U, null) { actions.onCheckUpdates() })
+        val helpMenu = JMenu(PcStrings.desktop("Help")).apply { mnemonic = KeyEvent.VK_H }
+        helpMenu.add(menuItem("Diagnostics…", KeyEvent.VK_D, null) { actions.onOpenDiagnostics() })
+        helpMenu.add(menuItem("Send Bug Report…", KeyEvent.VK_B, null) { actions.onSendBugReport() })
+        helpMenu.add(menuItem("Check for Updates", KeyEvent.VK_U, null) { actions.onCheckUpdates() })
         helpMenu.addSeparator()
-        helpMenu.add(locMenuItem("pc.ui.about_linkpoint_pc", KeyEvent.VK_A, null) { actions.onShowAbout() })
+        helpMenu.add(menuItem("About Linkpoint PC", KeyEvent.VK_A, null) { actions.onShowAbout() })
         menuBar.add(helpMenu)
     }
 
@@ -480,17 +471,6 @@ class PcSessionMenuBar(
         }
         panelsMenu.revalidate()
         panelsMenu.repaint()
-    }
-
-    private fun locMenuItem(
-        key: String,
-        mnemonicKey: Int?,
-        acceleratorKey: KeyStroke?,
-        onAction: () -> Unit,
-    ): JMenuItem = app.linkpoint.pc.locMenuItem(key).apply {
-        if (mnemonicKey != null) mnemonic = mnemonicKey
-        if (acceleratorKey != null) accelerator = acceleratorKey
-        addActionListener { onAction() }
     }
 
     private fun menuItem(
@@ -570,9 +550,9 @@ object PcExitGuard {
         val panel = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
         }
-        val msg = locLabel("pc.tpl.confirm_exit_prompt", actionLabel)
+        val msg = JLabel(PcStrings.desktopFmt("You are currently connected. Are you sure you want to {0}?", actionLabel))
         msg.alignmentX = Component.LEFT_ALIGNMENT
-        val dontAsk = locCheckBox("pc.ui.dont_ask_me_again")
+        val dontAsk = JCheckBox(PcStrings.desktop("Don't ask me again"))
         dontAsk.alignmentX = Component.LEFT_ALIGNMENT
         panel.add(msg)
         panel.add(Box.createVerticalStrut(8))
@@ -581,7 +561,7 @@ object PcExitGuard {
         val choice = JOptionPane.showConfirmDialog(
             parent,
             panel,
-            pcFmt("pc.tpl.confirm_exit_title", actionLabel),
+            "Confirm $actionLabel",
             JOptionPane.YES_NO_OPTION,
             JOptionPane.WARNING_MESSAGE,
         )

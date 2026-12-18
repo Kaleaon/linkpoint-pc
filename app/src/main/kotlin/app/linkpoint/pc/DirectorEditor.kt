@@ -64,9 +64,10 @@ import kotlin.math.abs
  * rows are present but disabled with their honest line
  * (`NEEDS THE 3D VIEW (M3)`): in-world path drawing, format bars +
  * rule-of-thirds overlay, isolation + green screen, the free camera,
- * and RECORD. The RLVa gate is allow-all until U-42
- * (`rlva_camera_gate` false) — the window never claims protection it
- * does not have (spec §6.4).
+ * and RECORD. The RLVa camera gate is live via [PcRlvaEngine] —
+ * active `camdistmin` / `camdistmax` bounds clamp camera distance on
+ * scrub, playback, and drive, and zero-distance locks refuse Director
+ * playback/scrub/lock actions.
  *
  * The dialog drives the session surface directly
  * (`setDirectorTrack` / `captureDirectorKeyframe` /
@@ -88,7 +89,17 @@ class DirectorEditorDialog(
     private val gridKey: String,
     private val username: String,
     private val onCameraApplied: (CameraState) -> Unit,
+    private val rlvaEngine: PcRlvaEngine = PcRlvaEngine(),
 ) : JDialog(owner, "DIRECTOR", false) {
+
+    private fun applyCameraClamped(state: CameraState) {
+        onCameraApplied(rlvaEngine.clampCameraState(state))
+    }
+
+    private fun checkRlvaCameraGate(action: String): String? {
+        val decision = rlvaEngine.directorCameraGate().check(action)
+        return (decision as? app.linkpoint.core.macro.EnforcementDecision.Deny)?.reason
+    }
 
     /** The working document — published to the session on every edit (the session is the live document; the file is the saved copy). */
     private var doc: DirectorTrack = DirectorTrack(name = "")
@@ -109,12 +120,12 @@ class DirectorEditorDialog(
     /** The start delay the current play is using. */
     private var playDelayMs: Long = DirectorPlaybackMachine.DEFAULT_START_DELAY_MS
 
-    private val statusLabel = locLabel("pc.ui.no_track_loaded_new_track_or_pick_one")
+    private val statusLabel = JLabel(PcStrings.desktop("No track loaded — NEW TRACK or pick one."))
     private val nameField = JTextField(24)
     private val trackCombo = JComboBox<String>()
     private val curveCombo = JComboBox(arrayOf("Catmull-Rom", "Straight lines"))
-    private val evenSpeedBox = locCheckBox("pc.ui.even_speed")
-    private val totalDurationLabel = locLabel("pc.ui.total")
+    private val evenSpeedBox = JCheckBox(PcStrings.desktop("Even speed"))
+    private val totalDurationLabel = JLabel(PcStrings.desktop("Total: —"))
     private val formatCombo = JComboBox(DirectorFormat.entries.map { it.label }.toTypedArray())
     private val formatLabel = JLabel()
     private val fovSlider = JSlider(30, 120, 60)
@@ -125,24 +136,24 @@ class DirectorEditorDialog(
     private val kfFovField = JTextField(6)
     private val kfRollField = JTextField(6)
     private val kfDurationField = JTextField(8)
-    private val kfMeanSpeedLabel = locLabel("pc.ui.mean_speed")
-    private val kfStopBox = locCheckBox("pc.ui.stop_here_hold_until_resume")
-    private val lockLabel = locLabel("pc.ui.no_lock")
+    private val kfMeanSpeedLabel = JLabel(PcStrings.desktop("Mean speed: —"))
+    private val kfStopBox = JCheckBox(PcStrings.desktop("Stop here (hold until RESUME)"))
+    private val lockLabel = JLabel(PcStrings.desktop("NO LOCK"))
     private val jointCombo = JComboBox(DirectorJoint.entries.map { it.label }.toTypedArray())
     private val lockKindCombo = JComboBox(arrayOf("Avatar", "Object"))
     private val lockUuidField = JTextField(24)
-    private val playButton = locButton("pc.ui.play")
-    private val stopButton = locButton("pc.ui.stop")
-    private val resumeButton = locButton("pc.ui.resume")
-    private val loopBox = locCheckBox("pc.ui.loop")
-    private val hideHudsBox = locCheckBox("pc.ui.hide_huds").apply { isSelected = true }
+    private val playButton = JButton(PcStrings.desktop("PLAY"))
+    private val stopButton = JButton(PcStrings.desktop("STOP"))
+    private val resumeButton = JButton(PcStrings.desktop("RESUME"))
+    private val loopBox = JCheckBox(PcStrings.desktop("Loop"))
+    private val hideHudsBox = JCheckBox(PcStrings.desktop("Hide HUDs")).apply { isSelected = true }
     private val delayField = JTextField("2", 4)
-    private val playheadLabel = locLabel("pc.ui.playhead")
+    private val playheadLabel = JLabel(PcStrings.desktop("Playhead: — / —"))
     private val apertureField = JTextField(8)
     private val focusModeCombo = JComboBox(arrayOf("Lock target", "Distance"))
     private val focusDistanceField = JTextField(8)
     private val ffmpegField = JTextField(28)
-    private val recordButton = locButton("pc.ui.record").apply { isEnabled = false }
+    private val recordButton = JButton(PcStrings.desktop("RECORD")).apply { isEnabled = false }
     private val strip = TimelineStrip()
     private val stripLiveRegion = PcLiveRegion(strip, preserveName = true)
     private var lastScrubTimeSeconds: Double = 0.0
@@ -190,7 +201,7 @@ class DirectorEditorDialog(
         body.add(recordingPanel())
         body.add(isolationPanel())
         body.add(freeCameraPanel())
-        body.add(locLabel("pc.ui.timeline_click_a_marker_to_select_drag_to_move_i"))
+        body.add(JLabel(PcStrings.desktop("TIMELINE — click or arrow keys to scrub/select · Shift+Left/Right or Nudge buttons to move keyframe · double-click to GO TO")))
         body.add(strip)
         body.add(
             row(
@@ -244,16 +255,16 @@ class DirectorEditorDialog(
 
     private fun trackHeaderPanel(): JPanel {
         val p = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
-        p.add(locLabel("pc.ui.track"))
-        p.add(row(locLabel("pc.ui.name"), nameField, locButton("pc.ui.new_track").apply {
+        p.add(JLabel(PcStrings.desktop("TRACK")))
+        p.add(row(JLabel(PcStrings.shell("world_build_studio_name")), nameField, JButton(PcStrings.desktop("NEW TRACK")).apply {
             addActionListener { newTrack() }
-        }, locButton("pc.ui.save").apply {
+        }, JButton(PcStrings.desktop("SAVE")).apply {
             addActionListener { saveTrack() }
-        }, locButton("pc.ui.delete").apply {
+        }, JButton(PcStrings.desktop("DELETE")).apply {
             addActionListener { deleteTrack() }
         }))
-        p.add(row(locLabel("pc.ui.saved"), trackCombo, curveCombo, evenSpeedBox, totalDurationLabel))
-        p.add(row(locLabel("pc.ui.format"), formatCombo, formatLabel))
+        p.add(row(JLabel(PcStrings.desktop("Saved")), trackCombo, curveCombo, evenSpeedBox, totalDurationLabel))
+        p.add(row(JLabel(PcStrings.desktop("Format")), formatCombo, formatLabel))
         nameField.addActionListener { renameTrack() }
         trackCombo.addActionListener { if (!populating) loadSelectedTrack() }
         curveCombo.addActionListener {
@@ -274,11 +285,11 @@ class DirectorEditorDialog(
 
     private fun liveViewPanel(): JPanel {
         val p = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
-        p.add(locLabel("pc.ui.live_view_view_angle_roll_the_user_s_own_camera"))
+        p.add(JLabel(PcStrings.desktop("LIVE VIEW — view angle + roll (the user's own camera; the return view when the window closes)")))
         fovSlider.majorTickSpacing = 30
         fovSlider.paintTicks = true
-        p.add(row(locLabel("pc.ui.view_angle"), fovSlider, fovField, JLabel("° (30–120)")))
-        p.add(row(locLabel("pc.ui.roll"), rollSlider, rollField, JLabel("° (−180–+180)"), locButton("pc.ui.return_view").apply {
+        p.add(row(JLabel(PcStrings.desktop("View angle")), fovSlider, fovField, JLabel("° (30–120)")))
+        p.add(row(JLabel(PcStrings.desktop("Roll")), rollSlider, rollField, JLabel("° (−180–+180)"), JButton(PcStrings.desktop("RETURN VIEW")).apply {
             addActionListener { returnToPreDirectorView() }
         }))
         fovSlider.addChangeListener {
@@ -312,22 +323,22 @@ class DirectorEditorDialog(
 
     private fun keyframePanel(): JPanel {
         val p = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
-        p.add(locLabel("pc.ui.selected_keyframe"))
-        p.add(row(locLabel("pc.ui.time_s"), kfTimeField, locLabel("pc.ui.view_angle"), kfFovField, locLabel("pc.ui.roll"), kfRollField))
-        p.add(row(locLabel("pc.ui.segment_duration_s"), kfDurationField, kfMeanSpeedLabel, kfStopBox))
-        p.add(row(locLabel("pc.ui.lock"), lockLabel, locLabel("pc.ui.joint"), jointCombo, locButton("pc.ui.lock_self").apply {
+        p.add(JLabel(PcStrings.desktop("SELECTED KEYFRAME")))
+        p.add(row(JLabel(PcStrings.desktop("Time (s)")), kfTimeField, JLabel(PcStrings.desktop("View angle")), kfFovField, JLabel(PcStrings.desktop("Roll")), kfRollField))
+        p.add(row(JLabel(PcStrings.desktop("Segment duration (s)")), kfDurationField, kfMeanSpeedLabel, kfStopBox))
+        p.add(row(JLabel(PcStrings.desktop("Lock")), lockLabel, JLabel(PcStrings.desktop("Joint")), jointCombo, JButton(PcStrings.desktop("LOCK SELF")).apply {
             addActionListener { lockSelf() }
-        }, locButton("pc.ui.clear_lock").apply {
+        }, JButton(PcStrings.desktop("CLEAR LOCK")).apply {
             addActionListener { clearLock() }
         }))
-        p.add(row(locLabel("pc.ui.lock_uuid_avatar_object_no_name_shown"), lockKindCombo, lockUuidField, locButton("pc.ui.lock_uuid").apply {
+        p.add(row(JLabel(PcStrings.desktop("Lock UUID (avatar/object, no name shown)")), lockKindCombo, lockUuidField, JButton(PcStrings.desktop("LOCK UUID")).apply {
             addActionListener { lockUuid() }
         }))
         p.add(row(
-            locButton("pc.ui.keyframe_capture_from_live_view").apply { addActionListener { captureKeyframe() } },
-            locButton("pc.ui.go_to").apply { addActionListener { goToSelected() } },
-            locButton("pc.ui.update").apply { addActionListener { updateSelected() } },
-            locButton("pc.ui.delete").apply { addActionListener { deleteSelected() } },
+            JButton(PcStrings.desktop("KEYFRAME — capture from live view")).apply { addActionListener { captureKeyframe() } },
+            JButton(PcStrings.desktop("GO TO")).apply { addActionListener { goToSelected() } },
+            JButton(PcStrings.desktop("UPDATE")).apply { addActionListener { updateSelected() } },
+            JButton(PcStrings.desktop("DELETE")).apply { addActionListener { deleteSelected() } },
         ))
         kfTimeField.addActionListener { editSelectedTime() }
         kfFovField.addActionListener { editSelectedFov() }
@@ -342,8 +353,8 @@ class DirectorEditorDialog(
 
     private fun playbackPanel(): JPanel {
         val p = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
-        p.add(locLabel("pc.ui.playback"))
-        p.add(row(playButton, stopButton, resumeButton, loopBox, hideHudsBox, locLabel("pc.ui.start_delay_s"), delayField, locButton("pc.ui.go_to_start").apply {
+        p.add(JLabel(PcStrings.desktop("PLAYBACK")))
+        p.add(row(playButton, stopButton, resumeButton, loopBox, hideHudsBox, JLabel(PcStrings.desktop("Start delay (s)")), delayField, JButton(PcStrings.desktop("GO TO START")).apply {
             addActionListener { scrubTo(0.0) }
         }))
         p.add(row(playheadLabel))
@@ -355,8 +366,8 @@ class DirectorEditorDialog(
 
     private fun lensPanel(): JPanel {
         val p = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
-        p.add(locLabel("pc.ui.picture_lens_track_level_the_renderer_s_dof_valu"))
-        p.add(row(locLabel("pc.ui.dof_aperture"), apertureField, locLabel("pc.ui.focus"), focusModeCombo, locLabel("pc.ui.distance_m"), focusDistanceField))
+        p.add(JLabel(PcStrings.desktop("PICTURE — LENS (track-level; the renderer's DoF values — NO RENDERER — VALUE STORED ONLY in M2)")))
+        p.add(row(JLabel(PcStrings.desktop("DoF aperture")), apertureField, JLabel(PcStrings.shell("world_world_diagnostics_focus")), focusModeCombo, JLabel(PcStrings.desktop("Distance (m)")), focusDistanceField))
         apertureField.addActionListener {
             val v = apertureField.text.toFloatOrNull()
             edit { it.copy(lens = it.lens.copy(aperture = v)) }
@@ -375,37 +386,37 @@ class DirectorEditorDialog(
 
     private fun environmentPanel(): JPanel {
         val p = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
-        p.add(locLabel("pc.ui.environment_the_e_1_sun_moon_environment_control"))
-        p.add(locLabel("pc.ui.environment_not_connected_the_e_1_c_abi_surface"))
+        p.add(JLabel(PcStrings.desktop("ENVIRONMENT — the E-1 sun/moon + environment controls by reference")))
+        p.add(JLabel(PcStrings.desktop("ENVIRONMENT — NOT CONNECTED (the E-1 C-ABI surface is unlanded; this block shows the E-1 honest state).")))
         return p
     }
 
     private fun recordingPanel(): JPanel {
         val p = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
-        p.add(locLabel("pc.ui.recording_ffmpeg_user_supplied_never_shipped_spe"))
+        p.add(JLabel(PcStrings.desktop("RECORDING — ffmpeg, user-supplied, never shipped (spec §10)")))
         val ffmpeg = resolveFfmpeg(null)
         ffmpegField.text = ""
-        p.add(row(locLabel("pc.ui.ffmpeg_path_empty_on_path"), ffmpegField, JLabel(if (ffmpeg != null) "FOUND: ${ffmpeg.path}" else "NO FFMPEG — INSTALL OR PICK ONE")))
-        p.add(row(recordButton, locLabel("pc.ui.needs_the_3d_view_m3_record_is_disabled_until_m3")))
-        p.add(locLabel("pc.tpl.director_destination", directorRecordDestination().path))
-        p.add(locLabel("pc.ui.formats_at_v1_mp4_h_264_mov_prores_422_4444_webm"))
+        p.add(row(JLabel(PcStrings.desktop("ffmpeg path (empty = on PATH)")), ffmpegField, JLabel(if (ffmpeg != null) "FOUND: ${ffmpeg.path}" else "NO FFMPEG — INSTALL OR PICK ONE")))
+        p.add(row(recordButton, JLabel(PcStrings.desktop("NEEDS THE 3D VIEW (M3) — RECORD is disabled until M3 AND until an ffmpeg is configured."))))
+        p.add(JLabel("Destination (proposed, O-U66-1): ${directorRecordDestination().path} — the toast names the exact file when a film lands."))
+        p.add(JLabel(PcStrings.desktop("Formats at v1: MP4 (H.264), MOV (ProRes 422/4444), WebM (VP9), MKV (FFV1); 24–60 fps; no sound at v1. A late frame is repeated — the film keeps real time.")))
         recordButton.addActionListener {
-            statusLabel.text = pcStr("pc.ui.recording_needs_the_3d_view_m3_the_frame_clock_i")
+            statusLabel.text = "Recording needs the 3D view (M3) — the frame clock is ready, the capture is not."
         }
         return p
     }
 
     private fun isolationPanel(): JPanel {
         val p = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
-        p.add(locLabel("pc.ui.isolation_green_screen_m3"))
-        p.add(locLabel("pc.ui.needs_the_3d_view_m3_everything_our_avatar_alone"))
+        p.add(JLabel(PcStrings.desktop("ISOLATION + GREEN SCREEN (M3)")))
+        p.add(JLabel(PcStrings.desktop("NEEDS THE 3D VIEW (M3) — everything / our avatar alone / chosen, on a live or flat background; key color defaults to green.")))
         return p
     }
 
     private fun freeCameraPanel(): JPanel {
         val p = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
-        p.add(locLabel("pc.ui.free_camera_m3_shell_side_the_orbit_controller_i"))
-        p.add(locLabel("pc.ui.needs_the_3d_view_m3_drag_orbits_around_the_focu"))
+        p.add(JLabel(PcStrings.desktop("FREE CAMERA (M3 — shell-side; the orbit controller is U-66's job)")))
+        p.add(JLabel(PcStrings.desktop("NEEDS THE 3D VIEW (M3) — drag orbits around the focus, wheel dollies along the view axis, right-drag pans the focus.")))
         return p
     }
 
@@ -426,16 +437,16 @@ class DirectorEditorDialog(
     /** Publishes the working document to the session (the live document). Skipped with an honest line while the track is unnamed. */
     private fun publish() {
         if (doc.name.isBlank()) {
-            statusLabel.text = pcStr("pc.ui.name_the_track_first_play_and_record_stay_blocke")
+            statusLabel.text = "NAME THE TRACK FIRST — PLAY and RECORD stay blocked until the track has a name."
             return
         }
         val ok = runCatching { session.setDirectorTrack(doc) }.getOrDefault(false)
-        if (!ok) statusLabel.text = pcStr("pc.ui.the_track_was_refused_by_the_session_invalid_not")
+        if (!ok) statusLabel.text = "The track was refused by the session (invalid) — nothing changed."
     }
 
     private fun newTrack() {
         if (dirty) {
-            val choice = JOptionPane.showConfirmDialog(this, "Save the current track first?", pcStr("pc.ui.unsaved_changes"), JOptionPane.YES_NO_CANCEL_OPTION)
+            val choice = JOptionPane.showConfirmDialog(this, "Save the current track first?", "Unsaved changes", JOptionPane.YES_NO_CANCEL_OPTION)
             if (choice == JOptionPane.CANCEL_OPTION) return
             if (choice == JOptionPane.YES_OPTION) saveTrack()
         }
@@ -448,13 +459,13 @@ class DirectorEditorDialog(
         nameField.requestFocus()
         populating = false
         refreshFromDoc()
-        statusLabel.text = pcStr("pc.ui.new_track_name_it_then_capture_keyframes_from_th")
+        statusLabel.text = "New track — name it, then capture keyframes from the live view."
     }
 
     private fun renameTrack() {
         val name = nameField.text.trim()
         if (name.isEmpty()) {
-            statusLabel.text = pcStr("pc.ui.name_the_track_first_play_and_record_stay_blocke")
+            statusLabel.text = "NAME THE TRACK FIRST — PLAY and RECORD stay blocked until the track has a name."
             return
         }
         edit { it.copy(name = name) }
@@ -462,23 +473,23 @@ class DirectorEditorDialog(
 
     private fun saveTrack() {
         if (doc.name.isBlank()) {
-            statusLabel.text = pcStr("pc.ui.name_the_track_first_nothing_to_save")
+            statusLabel.text = "NAME THE TRACK FIRST — nothing to save."
             return
         }
         val ok = DirectorTrackStore.saveTrack(doc, gridKey, username)
         if (ok) {
             dirty = false
             refreshTrackList()
-            statusLabel.text = pcFmt("pc.tpl.saved_name", doc.name)
+            statusLabel.text = "Saved ${doc.name}."
         } else {
-            statusLabel.text = pcFmt("pc.tpl.could_not_save_track", doc.name)
+            statusLabel.text = "Could not save ${doc.name} (invalid track or unwritable file)."
         }
     }
 
     private fun deleteTrack() {
         val name = doc.name
         if (name.isBlank()) return
-        val choice = JOptionPane.showConfirmDialog(this, "Delete track $name?", pcStr("pc.ui.delete_track"), JOptionPane.YES_NO_OPTION)
+        val choice = JOptionPane.showConfirmDialog(this, "Delete track $name?", "Delete track", JOptionPane.YES_NO_OPTION)
         if (choice != JOptionPane.YES_OPTION) return
         DirectorTrackStore.deleteTrack(name, gridKey, username)
         history.clear()
@@ -487,7 +498,7 @@ class DirectorEditorDialog(
         dirty = false
         refreshTrackList()
         refreshFromDoc()
-        statusLabel.text = pcFmt("pc.tpl.deleted_name", name)
+        statusLabel.text = "Deleted $name."
     }
 
     private fun refreshTrackList() {
@@ -501,7 +512,7 @@ class DirectorEditorDialog(
     private fun loadSelectedTrack() {
         val name = trackCombo.selectedItem as? String ?: return
         val track = DirectorTrackStore.loadTrack(name, gridKey, username) ?: run {
-            statusLabel.text = pcFmt("pc.tpl.could_not_load_corrupt", name)
+            statusLabel.text = "Could not load $name (corrupt file — left alone)."
             return
         }
         history.clear()
@@ -510,12 +521,12 @@ class DirectorEditorDialog(
         dirty = false
         publish()
         refreshFromDoc()
-        statusLabel.text = pcFmt("pc.tpl.loaded_keyframes", name, track.keyframes.size)
+        statusLabel.text = "Loaded $name (${track.keyframes.size} keyframes)."
     }
 
     private fun undo() {
         val prev = history.undo(doc) ?: run {
-            statusLabel.text = pcStr("pc.ui.nothing_to_undo")
+            statusLabel.text = "Nothing to undo."
             return
         }
         doc = prev
@@ -526,7 +537,7 @@ class DirectorEditorDialog(
 
     private fun redo() {
         val next = history.redo(doc) ?: run {
-            statusLabel.text = pcStr("pc.ui.nothing_to_redo")
+            statusLabel.text = "Nothing to redo."
             return
         }
         doc = next
@@ -566,7 +577,7 @@ class DirectorEditorDialog(
         runCatching { session.updateCameraState(preDirectorView) }
         onCameraApplied(preDirectorView)
         syncLiveViewFromSession()
-        statusLabel.text = pcStr("pc.ui.returned_to_the_pre_director_view")
+        statusLabel.text = "Returned to the pre-Director view."
     }
 
     // ---- Keyframes -----------------------------------------------------------
@@ -577,14 +588,14 @@ class DirectorEditorDialog(
     /** Captures a keyframe from the live camera at the playhead (or 3 s after the last — row-add spacing, T18). */
     private fun captureKeyframe() {
         if (doc.name.isBlank()) {
-            statusLabel.text = pcStr("pc.ui.name_the_track_first_capture_needs_a_named_track")
+            statusLabel.text = "NAME THE TRACK FIRST — capture needs a named track."
             return
         }
         publish()
         val at = doc.keyframes.lastOrNull()?.let { it.timeSeconds + it.durationSeconds } ?: 0.0
         val ok = runCatching { session.captureDirectorKeyframe(at) }.getOrDefault(false)
         if (!ok) {
-            statusLabel.text = pcStr("pc.ui.capture_refused_the_session_rejected_the_keyfram")
+            statusLabel.text = "Capture refused (the session rejected the keyframe)."
             return
         }
         doc = runCatching { session.directorTrack.value }.getOrNull() ?: doc
@@ -592,7 +603,7 @@ class DirectorEditorDialog(
         selectedKeyframeId = captured?.id
         dirty = true
         refreshFromDoc()
-        statusLabel.text = pcFmt("pc.tpl.captured_keyframe", captured?.timeSeconds ?: at, captureCameraSpec(runCatching { session.cameraState.value }.getOrNull() ?: preDirectorView))
+        statusLabel.text = "Captured keyframe at ${captured?.timeSeconds ?: at} s — ${captureCameraSpec(runCatching { session.cameraState.value }.getOrNull() ?: preDirectorView)}."
     }
 
     private fun goToSelected() {
@@ -601,13 +612,17 @@ class DirectorEditorDialog(
     }
 
     private fun scrubTo(timeSeconds: Double) {
+        checkRlvaCameraGate("director-scrub")?.let { reason ->
+            statusLabel.text = "Scrub refused ($reason)."
+            return
+        }
         lastScrubTimeSeconds = timeSeconds.coerceIn(0.0, doc.totalDuration().coerceAtLeast(0.0))
         val ok = runCatching { session.scrubDirectorTo(timeSeconds) }.getOrDefault(false)
         if (ok) {
-            runCatching { session.cameraState.value }.onSuccess { onCameraApplied(it) }
+            runCatching { session.cameraState.value }.onSuccess { applyCameraClamped(it) }
             syncLiveViewFromSession()
         } else {
-            statusLabel.text = pcStr("pc.ui.scrub_refused_rlva_gate_or_no_track")
+            statusLabel.text = "Scrub refused (RLVa gate or no track)."
         }
     }
 
@@ -665,7 +680,7 @@ class DirectorEditorDialog(
         val updated = DirectorKeyframe.fromCameraState(state, kf.timeSeconds, kf.durationSeconds)
             .copy(id = kf.id, stop = kf.stop, lock = kf.lock)
         edit { it.withKeyframe(updated) }
-        statusLabel.text = pcFmt("pc.tpl.updated_keyframe", kf.timeSeconds)
+        statusLabel.text = "Updated keyframe at ${kf.timeSeconds} s from the live view."
     }
 
     private fun deleteSelected() {
@@ -710,6 +725,11 @@ class DirectorEditorDialog(
 
     /** The lock from the camera's focus, M2 shape: the self avatar at the chosen joint (Alt+click picking needs the M3 view). */
     private fun lockSelf() {
+        checkRlvaCameraGate("director-lock")?.let { reason ->
+            lockLabel.text = "LOCK REFUSED (RLVa gate)"
+            statusLabel.text = "Lock refused ($reason)."
+            return
+        }
         val joint = DirectorJoint.entries.getOrNull(jointCombo.selectedIndex) ?: return
         // agentId is private on the session; selfId is the public
         // accessor (null before login — the window only opens on a live
@@ -722,9 +742,14 @@ class DirectorEditorDialog(
     }
 
     private fun lockUuid() {
+        checkRlvaCameraGate("director-lock")?.let { reason ->
+            lockLabel.text = "LOCK REFUSED (RLVa gate)"
+            statusLabel.text = "Lock refused ($reason)."
+            return
+        }
         val id = runCatching { Uuid.fromString(lockUuidField.text.trim()) }.getOrNull()
         if (id == null) {
-            statusLabel.text = pcStr("pc.ui.that_is_not_a_valid_avatar_object_uuid")
+            statusLabel.text = "That is not a valid avatar/object UUID."
             return
         }
         // An avatar target carries a joint; an object target carries
@@ -742,18 +767,22 @@ class DirectorEditorDialog(
 
     private fun clearLock() {
         runCatching { session.setDirectorLiveLock(null) }
-        lockLabel.text = pcStr("pc.ui.no_lock")
+        lockLabel.text = "NO LOCK"
     }
 
     // ---- Playback (spec §9) --------------------------------------------------
 
     private fun play() {
+        checkRlvaCameraGate("director-play")?.let { reason ->
+            statusLabel.text = "Playback refused ($reason)."
+            return
+        }
         if (doc.name.isBlank()) {
-            statusLabel.text = pcStr("pc.ui.name_the_track_first_play_stays_blocked_until_th")
+            statusLabel.text = "NAME THE TRACK FIRST — PLAY stays blocked until the track has a name."
             return
         }
         if (doc.keyframes.isEmpty()) {
-            statusLabel.text = pcStr("pc.ui.play_is_disabled_on_an_empty_track_capture_a_key")
+            statusLabel.text = "PLAY is disabled on an empty track — capture a keyframe first."
             return
         }
         publish()
@@ -762,22 +791,22 @@ class DirectorEditorDialog(
         playStartedAtMs = System.currentTimeMillis()
         val ok = runCatching { session.playDirectorTrack(loopBox.isSelected, delayMs) }.getOrDefault(false)
         if (!ok) {
-            statusLabel.text = pcStr("pc.ui.playback_refused_rlva_gate_or_invalid_track")
+            statusLabel.text = "Playback refused (RLVa gate or invalid track)."
             return
         }
-        statusLabel.text = pcFmt("pc.tpl.playing_track", doc.name)
+        statusLabel.text = "Playing ${doc.name} — Escape / STOP ends it and returns the camera to the pre-play view."
     }
 
     private fun stopPlayback() {
         runCatching { session.stopDirectorPlayback() }
-        runCatching { session.cameraState.value }.onSuccess { onCameraApplied(it) }
+        runCatching { session.cameraState.value }.onSuccess { applyCameraClamped(it) }
         syncLiveViewFromSession()
-        statusLabel.text = pcStr("pc.ui.playback_stopped_camera_returned_to_the_pre_play")
+        statusLabel.text = "Playback stopped — camera returned to the pre-play view."
     }
 
     private fun resume() {
         val ok = runCatching { session.resumeDirectorPlayback() }.getOrDefault(false)
-        if (!ok) statusLabel.text = pcStr("pc.ui.nothing_held_to_resume")
+        if (!ok) statusLabel.text = "Nothing held to resume."
     }
 
     /** The 1 s poll (spec §13.3): state + playhead readout only — the camera is never stepped from the poll. */
@@ -790,7 +819,7 @@ class DirectorEditorDialog(
             DirectorPlaybackState.DELAY -> 0.0
             else -> (elapsed - playDelayMs / 1000.0).coerceIn(0.0, total)
         }
-        playheadLabel.text = pcStr("pc.ui.playhead_1f_1f_s_s").format(head, total, state.name.lowercase())
+        playheadLabel.text = "Playhead: %.1f / %.1f s — %s".format(head, total, state.name.lowercase())
         playButton.isEnabled = state == DirectorPlaybackState.IDLE && doc.keyframes.isNotEmpty() && doc.name.isNotBlank()
         resumeButton.isEnabled = state == DirectorPlaybackState.STOP_HOLD
         stopButton.isEnabled = state != DirectorPlaybackState.IDLE
@@ -802,7 +831,7 @@ class DirectorEditorDialog(
         if (!isVisible) return
         val state = runCatching { session.directorState.value }.getOrNull() ?: return
         if (state == DirectorPlaybackState.IDLE) return
-        runCatching { session.cameraState.value }.onSuccess { onCameraApplied(it) }
+        runCatching { session.cameraState.value }.onSuccess { applyCameraClamped(it) }
     }
 
     // ---- Refresh / close ------------------------------------------------------
@@ -812,7 +841,7 @@ class DirectorEditorDialog(
         nameField.text = doc.name
         curveCombo.selectedIndex = if (doc.curve == DirectorCurve.CATMULL_ROM) 0 else 1
         evenSpeedBox.isSelected = doc.evenSpeed
-        totalDurationLabel.text = pcStr("pc.ui.total_1f_s").format(doc.totalDuration())
+        totalDurationLabel.text = "Total: %.1f s".format(doc.totalDuration())
         formatCombo.selectedIndex = DirectorFormat.entries.indexOf(doc.format).coerceAtLeast(0)
         formatLabel.text = formatBarsLabel(doc.format, 1920, 1080)
         apertureField.text = doc.lens.aperture?.toString() ?: ""
@@ -830,7 +859,7 @@ class DirectorEditorDialog(
             })
             kfDurationField.text = if (doc.keyframes.lastOrNull()?.id == kf.id) "—" else "%.3f".format(kf.durationSeconds)
             val idx = doc.keyframes.indexOfFirst { it.id == kf.id }
-            kfMeanSpeedLabel.text = pcStr("pc.ui.mean_speed_2f_m_s").format(doc.meanSpeed(idx))
+            kfMeanSpeedLabel.text = "Mean speed: %.2f m/s".format(doc.meanSpeed(idx))
             kfStopBox.isSelected = kf.stop
             lockLabel.text = kf.lock?.let { l ->
                 "LOCKED · ${l.kind} · ${l.joint?.label?.uppercase() ?: ""}"
@@ -840,9 +869,9 @@ class DirectorEditorDialog(
             kfFovField.text = ""
             kfRollField.text = ""
             kfDurationField.text = ""
-            kfMeanSpeedLabel.text = pcStr("pc.ui.mean_speed")
+            kfMeanSpeedLabel.text = "Mean speed: —"
             kfStopBox.isSelected = false
-            lockLabel.text = pcStr("pc.ui.no_lock")
+            lockLabel.text = "NO LOCK"
         }
         populating = false
         strip.repaint()
@@ -851,7 +880,7 @@ class DirectorEditorDialog(
     private fun close() {
         if (dirty) {
             val choice = JOptionPane.showConfirmDialog(
-                this, "Save ${doc.name.ifBlank { "the track" }} before closing?", pcStr("pc.ui.unsaved_changes"),
+                this, "Save ${doc.name.ifBlank { "the track" }} before closing?", "Unsaved changes",
                 JOptionPane.YES_NO_CANCEL_OPTION,
             )
             if (choice == JOptionPane.CANCEL_OPTION) return
@@ -1024,9 +1053,10 @@ fun openDirectorEditor(
     session: ViewerSession,
     gridKey: String,
     username: String,
+    rlvaEngine: PcRlvaEngine = PcRlvaEngine(),
     onCameraApplied: (CameraState) -> Unit,
 ) {
     SwingUtilities.invokeLater {
-        DirectorEditorDialog(owner, session, gridKey, username, onCameraApplied).apply { isVisible = true }
+        DirectorEditorDialog(owner, session, gridKey, username, onCameraApplied, rlvaEngine).apply { isVisible = true }
     }
 }

@@ -131,7 +131,7 @@ object PcCrashPromptDialog {
         notesArea.onDocumentChange { refreshPayloadPreview() }
         refreshPayloadPreview()
 
-        val inspectBox = locCheckBox("pc.ui.inspect_sanitized_stack_trace")
+        val inspectBox = JCheckBox(PcStrings.desktop("Inspect Sanitized Stack Trace"))
         inspectBox.addActionListener {
             stackScroll.isVisible = inspectBox.isSelected
             dialog.pack()
@@ -146,7 +146,7 @@ object PcCrashPromptDialog {
         header.add(JLabel(report.title), BorderLayout.SOUTH)
         body.add(header, BorderLayout.NORTH)
         val middle = JPanel(BorderLayout(4, 4))
-        middle.add(locLabel("pc.tpl.crash_notes_tinker", NOTES_MAX_CHARS), BorderLayout.NORTH)
+        middle.add(JLabel("Notes for Tinker (optional, max $NOTES_MAX_CHARS characters):"), BorderLayout.NORTH)
         middle.add(JScrollPane(notesArea), BorderLayout.CENTER)
         middle.add(inspectBox, BorderLayout.SOUTH)
         body.add(middle, BorderLayout.CENTER)
@@ -156,12 +156,12 @@ object PcCrashPromptDialog {
         body.add(lower, BorderLayout.SOUTH)
 
         val buttons = JPanel(FlowLayout(FlowLayout.RIGHT))
-        val sendButton = min44(locButton("pc.ui.send_bug_report"))
-        val shareButton = min44(locButton("pc.ui.share"))
-        val uploadButton = min44(locButton("pc.ui.upload"))
+        val sendButton = min44(JButton(PcStrings.shell("shell_bug_report_send_bug_report")))
+        val shareButton = min44(JButton(PcStrings.shell("shell_bug_report_share")))
+        val uploadButton = min44(JButton(PcStrings.desktop("Upload")))
         configureUploadButton(uploadButton, config)
-        val copyButton = min44(locButton("pc.ui.copy_markdown"))
-        val notNowButton = min44(locButton("pc.ui.not_now"))
+        val copyButton = min44(JButton(PcStrings.shell("shell_bug_report_copy_markdown")))
+        val notNowButton = min44(JButton(PcStrings.shell("shell_bug_report_not_now")))
         buttons.add(sendButton)
         buttons.add(shareButton)
         buttons.add(uploadButton)
@@ -176,17 +176,17 @@ object PcCrashPromptDialog {
             val notes = notesArea.text.take(NOTES_MAX_CHARS)
             val result = BugReports.sendCrashReportToGitHub(report, notes, themeLabel)
             if (result == null) {
-                statusLabel.text = pcStr("pc.ui.could_not_build_the_github_report_the_crash_stay")
+                statusLabel.text = "Could not build the GitHub report — the crash stays queued on-device."
                 return@addActionListener
             }
             if (result.launched) {
-                statusLabel.text = pcFmt("pc.tpl.opened_github_issue", GITHUB_REPO_LABEL) +
+                statusLabel.text = "Opened GitHub issue on $GITHUB_REPO_LABEL" +
                     if (result.payload.isTruncated) " (full report copied to clipboard)." else "."
                 // A short delay lets the user read the status before the dialog closes.
                 javax.swing.Timer(1200) { closeWithDismiss() }.apply { isRepeats = false; start() }
             } else {
                 showIssueUrlDialog(dialog, result.payload.issueUrl)
-                statusLabel.text = pcStr("pc.ui.the_browser_did_not_open_the_issue_url_is_shown")
+                statusLabel.text = "The browser did not open — the issue URL is shown above; copy it to file the report."
             }
         }
         shareButton.addActionListener {
@@ -196,10 +196,10 @@ object PcCrashPromptDialog {
         copyButton.addActionListener {
             val payload = PcGitHubBugReportBuilder.build(report, notesArea.text.take(NOTES_MAX_CHARS), themeLabel = themeLabel)
             BugReports.copyToClipboard(payload.fullMarkdown)
-            statusLabel.text = pcStr("pc.ui.full_sanitized_report_copied_to_clipboard")
+            statusLabel.text = "Full sanitized report copied to clipboard."
         }
         uploadButton.addActionListener {
-            statusLabel.text = pcStr("pc.ui.uploading_to_the_collector")
+            statusLabel.text = "Uploading to the collector…"
             Thread {
                 val sent = runCatching {
                     kotlinx.coroutines.runBlocking { BugReports.flushNow(force = true) }
@@ -240,11 +240,11 @@ object PcCrashPromptDialog {
         val urlArea = JTextArea(issueUrl, 4, 60)
         urlArea.isEditable = false
         urlArea.lineWrap = true
-        val copyButton = min44(locButton("pc.ui.copy_url"))
-        val closeButton = min44(locButton("pc.ui.close_2"))
+        val copyButton = min44(JButton(PcStrings.shell("settings_mcp_control_center_copy_url")))
+        val closeButton = min44(JButton(PcStrings.base("common.close")))
         copyButton.addActionListener {
             BugReports.copyToClipboard(issueUrl)
-            copyButton.text = pcStr("pc.ui.copied")
+            copyButton.text = "Copied"
         }
         closeButton.addActionListener { dialog.dispose() }
         val buttons = JPanel(FlowLayout(FlowLayout.RIGHT))
@@ -265,7 +265,7 @@ object PcCrashPromptDialog {
      * becomes "Bug report from Linkpoint PC v<version>".
      */
     fun showManualDialog(owner: Component, config: AppConfig) {
-        val dialog = JDialog(SwingUtilities.getWindowAncestor(owner) as? JFrame, pcStr("pc.ui.send_bug_report"), true).bindLocTitle("pc.ui.send_bug_report")
+        val dialog = JDialog(SwingUtilities.getWindowAncestor(owner) as? JFrame, "Send bug report", true)
         val titleField = JTextField(40)
         val notesArea = JTextArea(6, 40)
         notesArea.lineWrap = true
@@ -276,30 +276,30 @@ object PcCrashPromptDialog {
         val form = JPanel(BorderLayout(8, 8))
         form.border = BorderFactory.createEmptyBorder(12, 12, 12, 12)
         val fields = JPanel(java.awt.GridLayout(4, 1, 4, 4))
-        fields.add(locLabel("pc.tpl.bug_title_prompt", LINKPOINT_PC_VERSION))
+        fields.add(JLabel("Title (blank = \"Bug report from Linkpoint PC v$LINKPOINT_PC_VERSION\"):"))
         fields.add(titleField)
-        fields.add(locLabel("pc.tpl.notes_optional_max", NOTES_MAX_CHARS))
+        fields.add(JLabel("Notes (optional, max $NOTES_MAX_CHARS characters):"))
         fields.add(JScrollPane(notesArea))
         form.add(fields, BorderLayout.CENTER)
         form.add(JLabel("<html><body style='width: 420px'>$REDACTION_LINE</body></html>"), BorderLayout.SOUTH)
 
-        val sendButton = min44(locButton("pc.ui.send_bug_report"))
-        val cancelButton = min44(locButton("pc.ui.cancel"))
+        val sendButton = min44(JButton(PcStrings.shell("shell_bug_report_send_bug_report")))
+        val cancelButton = min44(JButton(PcStrings.base("chrome.cancel_radial")))
         sendButton.addActionListener {
             val result = BugReports.createAndSendManualBugReportToGitHub(
                 titleField.text.trim(), notesArea.text.take(NOTES_MAX_CHARS), themeLabel,
             )
             if (result == null) {
-                statusLabel.text = pcStr("pc.ui.could_not_build_the_github_report_try_again_afte")
+                statusLabel.text = "Could not build the GitHub report — try again after restart."
                 return@addActionListener
             }
             if (result.launched) {
-                statusLabel.text = pcFmt("pc.tpl.opened_github_issue", GITHUB_REPO_LABEL) +
+                statusLabel.text = "Opened GitHub issue on $GITHUB_REPO_LABEL" +
                     if (result.payload.isTruncated) " (full report copied to clipboard)." else "."
                 javax.swing.Timer(1200) { dialog.dispose() }.apply { isRepeats = false; start() }
             } else {
                 showIssueUrlDialog(dialog, result.payload.issueUrl)
-                statusLabel.text = pcStr("pc.ui.the_browser_did_not_open_the_issue_url_is_shown")
+                statusLabel.text = "The browser did not open — the issue URL is shown above; copy it to file the report."
             }
         }
         cancelButton.addActionListener { dialog.dispose() }

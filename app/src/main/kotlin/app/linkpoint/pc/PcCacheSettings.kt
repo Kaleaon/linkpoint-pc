@@ -54,7 +54,7 @@ class PcCacheSettingsSection(
     private val bucketBoxes: Map<PcCacheBucket, JCheckBox> =
         PcCacheBucket.entries.associateWith { JCheckBox(it.label) }
     private val bucketClearButtons: Map<PcCacheBucket, JButton> =
-        PcCacheBucket.entries.associateWith { locButton("pc.ui.clear") }
+        PcCacheBucket.entries.associateWith { JButton(PcStrings.base("common.clear")) }
     private val bucketUsedLabels: Map<PcCacheBucket, JLabel> =
         PcCacheBucket.entries.associateWith { JLabel() }
     private val summaryLabel = JLabel()
@@ -62,16 +62,16 @@ class PcCacheSettingsSection(
     private val warningLabel = JLabel(
         "Configured cap exceeds current free space — LRU eviction trims caches automatically",
     )
-    private val applyButton = locButton("pc.ui.apply_cache_settings")
-    private val refreshButton = locButton("pc.ui.refresh")
-    private val clearAllButton = locButton("pc.ui.clear_all_caches")
+    private val applyButton = JButton(PcStrings.desktop("Apply cache settings"))
+    private val refreshButton = JButton(PcStrings.shell("commerce_linden_payment_modal_refresh"))
+    private val clearAllButton = JButton(PcStrings.desktop("Clear all caches"))
 
     /** Confirmation prompt hook for Clear All (overridable in headless tests). */
     internal var confirmClearAll: (String) -> Boolean = { total ->
         JOptionPane.showConfirmDialog(
             applyButton,
             "Clear all caches? This deletes $total of cached files. They re-download on demand.",
-            pcStr("pc.ui.clear_all_caches"),
+            "Clear all caches",
             JOptionPane.YES_NO_OPTION,
         ) == JOptionPane.YES_OPTION
     }
@@ -96,7 +96,7 @@ class PcCacheSettingsSection(
     }
 
     private fun applyOverviewToUi(overview: PcCacheOverview) {
-        summaryLabel.text = pcFmt("pc.tpl.cache_used", PcAssetCacheManager.formatBytes(overview.totalBytesUsed)) +
+        summaryLabel.text = "Used ${PcAssetCacheManager.formatBytes(overview.totalBytesUsed)}" +
             " of ${PcAssetCacheManager.formatMbBudget((overview.totalLimitBytes / (1024L * 1024L)).toInt())}" +
             " total · ${overview.buckets.sumOf { it.entryCount }} entries"
         freeSpaceLabel.text =
@@ -262,11 +262,11 @@ class PcCacheSettingsSection(
      */
     fun addRows(srow: (Int, JComponent) -> Unit, firstRow: Int): Int {
         var row = firstRow
-        srow(row++, locLabel("pc.ui.cache_disk_cache_streaming_cache"))
+        srow(row++, JLabel(PcStrings.desktop("Cache — disk cache (streaming cache)")))
         val limitRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        limitRow.add(locLabel("pc.ui.total_cache_limit_mb"))
+        limitRow.add(JLabel(PcStrings.desktop("Total cache limit (MB):")))
         limitRow.add(limitField)
-        limitRow.add(locLabel("pc.ui.s_256_102400_default_2048"))
+        limitRow.add(JLabel(PcStrings.desktop("(256–102400, default 2048)")))
         srow(row++, limitRow)
         val presetsRow = JPanel(FlowLayout(FlowLayout.LEFT))
         for ((label, mb) in PRESETS) {
@@ -281,7 +281,7 @@ class PcCacheSettingsSection(
             bucketRow.add(bucketClearButtons.getValue(bucket))
             bucketRow.add(bucketUsedLabels.getValue(bucket))
             if (bucket == PcCacheBucket.STREAMING) {
-                bucketRow.add(locLabel("pc.ui.no_media_engine_yet_the_streaming_store_is_reser"))
+                bucketRow.add(JLabel(PcStrings.desktop("No media engine yet — the streaming store is reserved, nothing writes here.")))
             }
             srow(row++, bucketRow)
         }
@@ -293,8 +293,8 @@ class PcCacheSettingsSection(
         srow(row++, summaryLabel)
         srow(row++, freeSpaceLabel)
         srow(row++, warningLabel)
-        srow(row++, locLabel("pc.ui.external_storage_is_not_a_windows_concept_the_ca"))
-        srow(row++, locLabel("pc.ui.downloads_map_tiles_playlists_web_images_cache_t"))
+        srow(row++, JLabel(PcStrings.desktop("External storage is not a Windows concept — the cache lives in Cache/ next to the app.")))
+        srow(row++, JLabel(PcStrings.desktop("Downloads (map tiles, playlists, web images) cache through the HTTP layer now. Textures, meshes and sounds wait on the base cache port (O-C75-BASE).")))
         refreshFromConfig()
         return row
     }

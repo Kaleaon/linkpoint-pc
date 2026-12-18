@@ -184,10 +184,10 @@
     <Midl Include="App.idl" />
     <Midl Include="MainWindow.idl" />
   </ItemGroup>
-  <!-- The U-63 + app-shell catalogues (en, fr, ja).
+  <!-- The unified U-63 + app-shell catalogue for en, fr, and ja.
        The files stay at their catalogue position one level up and are
-       NEVER copied or hand-edited; the Link metadata gives each its logical
-       in-project path Strings\<lang>\Resources.resw for PRI indexing. -->
+       NEVER copied or hand-edited; the Link metadata gives them the logical
+       in-project paths Strings\<lang>\Resources.resw for PRI indexing. -->
   <ItemGroup>
     <PRIResource Include="..\Strings\en\Resources.resw">
       <Link>Strings\en\Resources.resw</Link>

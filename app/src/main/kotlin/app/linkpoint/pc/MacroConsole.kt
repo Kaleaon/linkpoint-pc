@@ -177,10 +177,12 @@ class MacroConsolePanel(
     private val scriptArea = JTextArea(DEFAULT_SCRIPT_TEXT, 10, 60)
     private val outputArea = JTextArea(CONSOLE_HINT, 10, 60)
     private val callbacksArea = JTextArea("No on chat / on im callbacks registered.", 3, 60)
-    private val runButton = locButton("pc.ui.run_script")
-    private val runFileButton = locButton("pc.ui.run_automation_file")
-    private val saveButton = locButton("pc.ui.save_as_automation_file")
-    private val refreshButton = locButton("pc.ui.refresh_callbacks")
+    private val runButton = JButton(PcStrings.desktop("Run script"))
+    private val runFileButton = JButton(PcStrings.desktop("Run automation file"))
+    private val saveButton = JButton(PcStrings.desktop("Save as automation file"))
+    private val refreshButton = JButton(PcStrings.desktop("Refresh callbacks"))
+    private var connected = true
+    private var runningScript = false
 
     init {
         val mono = Font(Font.MONOSPACED, Font.PLAIN, 12)
@@ -196,12 +198,12 @@ class MacroConsolePanel(
         buttons.add(refreshButton)
         val body = JPanel()
         body.layout = BoxLayout(body, BoxLayout.Y_AXIS)
-        body.add(locLabel("pc.ui.automation_script_one_command_per_line_comments"))
+        body.add(JLabel(PcStrings.desktop("Automation script (one command per line; # comments):")))
         body.add(JScrollPane(scriptArea))
         body.add(buttons)
-        body.add(locLabel("pc.ui.run_output_print_lines_outcome_errors_with_line"))
+        body.add(JLabel(PcStrings.desktop("Run output (Print lines, outcome, errors with line numbers):")))
         body.add(JScrollPane(outputArea))
-        body.add(locLabel("pc.ui.callback_status_on_chat_on_im"))
+        body.add(JLabel(PcStrings.desktop("Callback status (on chat / on im):")))
         body.add(JScrollPane(callbacksArea))
         add(body, BorderLayout.CENTER)
 
@@ -269,9 +271,27 @@ class MacroConsolePanel(
         callbacksArea.text = formatMacroCallbacks(session.macros.registeredCallbacks)
     }
 
+    /** Enable or disable session-dependent macro run controls based on connection state. */
+    fun setConnected(isConnected: Boolean) {
+        val update = {
+            connected = isConnected
+            applyButtonStates()
+        }
+        if (SwingUtilities.isEventDispatchThread()) update() else SwingUtilities.invokeLater(update)
+    }
+
     private fun setRunning(running: Boolean) {
-        runButton.isEnabled = !running
-        runFileButton.isEnabled = !running
-        saveButton.isEnabled = !running
+        runningScript = running
+        applyButtonStates()
+    }
+
+    private fun applyButtonStates() {
+        val canRun = connected && !runningScript
+        runButton.isEnabled = canRun
+        runFileButton.isEnabled = canRun
+        saveButton.isEnabled = !runningScript
+        val tip = if (connected) null else "Connect to a region to run automation scripts."
+        runButton.toolTipText = tip
+        runFileButton.toolTipText = tip
     }
 }

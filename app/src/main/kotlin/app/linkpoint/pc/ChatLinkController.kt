@@ -185,13 +185,13 @@ object ChatLinkController {
             private fun showContextMenu(e: MouseEvent) {
                 val link = linkAtPoint(pane, e.point) ?: return
                 val menu = JPopupMenu()
-                val teleportItem = JMenuItem("Teleport to ${link.destination.toDisplayLabel()}…")
+                val teleportItem = JMenuItem(PcStrings.desktopFmt("Teleport to {0}…", link.destination.toDisplayLabel()))
                 teleportItem.addActionListener {
                     confirmAndTeleport(parentComponent ?: pane, link, onTeleport)
                 }
-                val waypointItem = locMenuItem("pc.ui.set_minimap_waypoint")
+                val waypointItem = JMenuItem(PcStrings.desktop("Set Minimap Waypoint"))
                 waypointItem.addActionListener { onSetWaypoint(link) }
-                val copyItem = locMenuItem("pc.ui.copy_slurl")
+                val copyItem = JMenuItem(PcStrings.desktop("Copy SLurl"))
                 copyItem.addActionListener { onCopySlurl(link) }
                 menu.add(teleportItem)
                 menu.add(waypointItem)

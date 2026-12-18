@@ -12,9 +12,12 @@ import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Dimension
 import java.awt.FlowLayout
+import java.awt.event.ActionEvent
 import java.awt.event.HierarchyEvent
+import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import javax.swing.AbstractAction
 import javax.swing.DefaultListCellRenderer
 import javax.swing.DefaultListModel
 import javax.swing.JButton
@@ -26,6 +29,7 @@ import javax.swing.JScrollPane
 import javax.swing.JSplitPane
 import javax.swing.JTextField
 import javax.swing.JTree
+import javax.swing.KeyStroke
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
 import javax.swing.Timer
@@ -381,27 +385,27 @@ class InventoryPanel(
     private val panelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val filterField = JTextField()
-    private val clearFilterButton = locButton("pc.ui.clear")
-    private val fetchFolderButton = locButton("pc.ui.fetch_folder")
+    private val clearFilterButton = JButton(PcStrings.base("common.clear"))
+    private val fetchFolderButton = JButton(PcStrings.desktop("Fetch folder"))
 
     private val treeModel = DefaultTreeModel(DefaultMutableTreeNode("Inventory"))
     private val folderTree = JTree(treeModel)
 
     private val itemModel = DefaultListModel<InventoryItem>()
     private val itemList = JList(itemModel)
-    private val detailLabel = locLabel("pc.ui.pick_a_folder_to_inspect_its_contents")
+    private val detailLabel = JLabel(PcStrings.desktop("Pick a folder to inspect its contents."))
 
     private val openButton = PcAccessibleControls.accessibleActionButton(
-        text = pcStr("pc.ui.open"),
+        text = PcStrings.desktop("Open"),
         accessibleDescription = "Open the selected inventory item",
     ) {
         itemList.selectedValue?.let { activateItem(it) }
     }
-    private val newFolderButton = locButton("pc.ui.new_folder")
-    private val renameButton = locButton("pc.ui.rename")
-    private val moveButton = locButton("pc.ui.move")
-    private val copyItemButton = locButton("pc.ui.copy_item")
-    private val deleteButton = locButton("pc.ui.delete_2")
+    private val newFolderButton = JButton(PcStrings.desktop("New folder"))
+    private val renameButton = JButton(PcStrings.shell("settings_outfit_bom_dialogs_rename"))
+    private val moveButton = JButton(PcStrings.desktop("Move…"))
+    private val copyItemButton = JButton(PcStrings.desktop("Copy item…"))
+    private val deleteButton = JButton(PcStrings.shell("settings_outfits_appearance_delete_2"))
     private val statusLabel = PcAccessibleControls.accessibleStatusLabel(" ")
 
     // Mirror cycle 342 (Android a60b1d1c — Quick Unpacker + shopping
@@ -411,9 +415,9 @@ class InventoryPanel(
     private val unpackHost = PcUnpackHost(panelScope, PcUnpackSessionAdapter(session))
     private val textureFetcher: TextureFetcher? =
         http?.let { TextureFetcher(it, panelScope, capability = { session.capabilities.value["GetTexture"] }) }
-    private val unpackButton = locButton("pc.ui.unpack_box")
+    private val unpackButton = JButton(PcStrings.desktop("Unpack Box"))
     private val unpackBannerLabel = PcAccessibleControls.accessibleStatusLabel(" ")
-    private val unpackDismissButton = locButton("pc.ui.dismiss")
+    private val unpackDismissButton = JButton(PcStrings.base("common.dismiss"))
     private val unpackBanner = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply {
         add(unpackBannerLabel)
         add(unpackDismissButton)
@@ -425,7 +429,7 @@ class InventoryPanel(
     private var cachedBaseTree: List<InventoryTreeNode> = emptyList()
     private var filterTab: PcInventoryFilterTab = PcInventoryFilterTab.ALL
     private var favouriteIds: Set<Uuid> = PcInventoryFavourites.load()
-    private val favouriteButton = locButton("pc.ui.favourite")
+    private val favouriteButton = JButton(PcStrings.desktop("★ Favourite"))
     private var displayedItemsByFolder: Map<Uuid, List<InventoryItem>> = emptyMap()
     private var selectedFolderId: Uuid? = null
     private var rebuildingTree = false
@@ -439,7 +443,7 @@ class InventoryPanel(
 
     init {
         val filterRow = JPanel(BorderLayout(6, 0))
-        filterRow.add(locLabel("pc.ui.filter_2"), BorderLayout.WEST)
+        filterRow.add(JLabel(PcStrings.desktop("Filter:")), BorderLayout.WEST)
         filterRow.add(filterField, BorderLayout.CENTER)
         val filterRight = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0))
         filterRight.add(clearFilterButton)
@@ -511,6 +515,17 @@ class InventoryPanel(
                 if (e.clickCount != 2) return
                 val item = itemList.selectedValue ?: return
                 activateItem(item)
+            }
+        })
+        itemList.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "inventory-clear-item-selection")
+        itemList.actionMap.put("inventory-clear-item-selection", object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent) {
+                if (itemList.selectedIndex >= 0) {
+                    itemList.clearSelection()
+                    updateDetailLabel()
+                    updateButtons()
+                }
+                folderTree.requestFocusInWindow()
             }
         })
         PcAccessibleControls.bindListActivation(
@@ -760,7 +775,7 @@ class InventoryPanel(
         val item = itemList.selectedValue
         if (item != null) {
             val desc = item.description.takeIf { it.isNotBlank() }?.let { " — $it" } ?: ""
-            detailLabel.text = pcFmt("pc.tpl.inventory_item", inventoryItemLine(item), desc)
+            detailLabel.text = "Item: ${inventoryItemLine(item)}$desc"
             return
         }
         val folderId = selectedFolderId
@@ -821,17 +836,17 @@ class InventoryPanel(
                 unpackBanner.isVisible = false
             }
             is PcUnpackProgressState.Working -> {
-                unpackBannerLabel.text = pcFmt("pc.tpl.unpacking_step", state.itemName, state.stepLabel)
+                unpackBannerLabel.text = "Unpacking ${state.itemName} — ${state.stepLabel}"
                 unpackDismissButton.isVisible = false
                 unpackBanner.isVisible = true
             }
             is PcUnpackProgressState.Done -> {
-                unpackBannerLabel.text = pcFmt("pc.tpl.unpacked_summary", state.itemName, state.summary)
+                unpackBannerLabel.text = "Unpacked ${state.itemName} — ${state.summary}"
                 unpackDismissButton.isVisible = true
                 unpackBanner.isVisible = true
             }
             is PcUnpackProgressState.Error -> {
-                unpackBannerLabel.text = pcFmt("pc.tpl.unpack_failed", state.itemName, state.reason)
+                unpackBannerLabel.text = "Could not unpack ${state.itemName} — ${state.reason}"
                 unpackDismissButton.isVisible = true
                 unpackBanner.isVisible = true
             }
@@ -919,7 +934,8 @@ class InventoryPanel(
         val parentName = currentState.folders[parentId]?.name?.ifBlank { parentId.toString() } ?: "Inventory"
         val name = JOptionPane.showInputDialog(
             this,
-            "New folder name inside \"$parentName\":",pcStr("pc.ui.new_folder"),
+            "New folder name inside \"$parentName\":",
+            "New folder",
             JOptionPane.PLAIN_MESSAGE,
         )?.trim()
         if (name.isNullOrEmpty()) return

@@ -100,19 +100,19 @@ class AnimationOverridePanel(
     private val onStatus: (String) -> Unit = {},
 ) : JPanel(BorderLayout()) {
 
-    private val enableBox = locCheckBox("pc.ui.animation_override_enabled")
-    private val standsBox = locCheckBox("pc.ui.override_stands")
+    private val enableBox = JCheckBox(PcStrings.desktop("Animation override enabled"))
+    private val standsBox = JCheckBox(PcStrings.desktop("Override stands"))
     private val setNameField = JTextField(24)
-    private val saveButton = locButton("pc.ui.save_set")
-    private val newButton = locButton("pc.ui.new_empty_set")
-    private val nextButton = locButton("pc.ui.next_stand_2")
-    private val previousButton = locButton("pc.ui.previous_stand")
-    private val reassertButton = locButton("pc.ui.reassert_always")
-    private val refreshButton = locButton("pc.ui.refresh")
+    private val saveButton = JButton(PcStrings.desktop("Save set"))
+    private val newButton = JButton(PcStrings.desktop("New empty set"))
+    private val nextButton = JButton(PcStrings.desktop("Next stand"))
+    private val previousButton = JButton(PcStrings.desktop("Previous stand"))
+    private val reassertButton = JButton(PcStrings.desktop("Reassert Always"))
+    private val refreshButton = JButton(PcStrings.shell("commerce_linden_payment_modal_refresh"))
     private val listModel = DefaultListModel<String>()
     private val stateList = JList(listModel)
-    private val detailLabel = locLabel("pc.ui.no_set_loaded")
-    private val statusLabel = locLabel("pc.ui.animation_override_is_off_load_or_create_a_set_t")
+    private val detailLabel = JLabel(PcStrings.desktop("No set loaded."))
+    private val statusLabel = JLabel(PcStrings.desktop("Animation override is off — load or create a set, then enable it."))
 
     private var states: List<AoState> = AoState.entries
 
@@ -124,7 +124,7 @@ class AnimationOverridePanel(
 
         val middle = JPanel(BorderLayout())
         val picker = JPanel(FlowLayout(FlowLayout.LEFT))
-        picker.add(locLabel("pc.ui.set"))
+        picker.add(JLabel(PcStrings.desktop("Set:")))
         picker.add(setNameField)
         picker.add(saveButton)
         picker.add(newButton)
@@ -227,7 +227,7 @@ class AnimationOverridePanel(
 
     private fun updateDetail() {
         val state = states.getOrNull(stateList.selectedIndex) ?: run {
-            detailLabel.text = pcStr("pc.ui.select_a_state_to_see_its_steps_and_tracks")
+            detailLabel.text = "Select a state to see its steps and tracks."
             return
         }
         val cfg = session.animationOverride.currentSet?.states?.get(state)
