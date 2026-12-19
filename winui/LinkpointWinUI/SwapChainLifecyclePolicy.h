@@ -56,6 +56,8 @@
 #include <utility>
 #include <vector>
 
+#include "PolicyCommon.h"
+
 namespace linkpoint::swapchain_lifecycle {
 
 // Bounded flush budget during window detach: generous enough for
@@ -353,10 +355,7 @@ inline float headlessWarmupDtSeconds(std::int64_t lastWarmupNs, std::int64_t fra
 
 // --- Self-test vectors (host-compiled; counts recorded in STATE) ------
 
-struct SelfTestResult {
-    int checks = 0;
-    int failures = 0;
-};
+using linkpoint::policy::SelfTestResult;
 
 inline SelfTestResult runSwapChainLifecyclePolicySelfTest() {
     SelfTestResult r;

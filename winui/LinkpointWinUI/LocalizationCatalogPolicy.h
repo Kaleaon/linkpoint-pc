@@ -110,6 +110,8 @@
 #include <utility>
 #include <vector>
 
+#include "PolicyCommon.h"
+
 namespace linkpoint::localization_catalog {
 
 // ---- Catalog shape (PR #115 exact counts) -------------------
@@ -465,10 +467,7 @@ inline bool pseudoLocaleAllowed(bool debugBuild) {
 }
 
 // ---- Self-test ----------------------------------------------
-struct SelfTestResult {
-    int checks = 0;
-    int failures = 0;
-};
+using linkpoint::policy::SelfTestResult;
 
 inline SelfTestResult localizationCatalogSelfTest() {
     SelfTestResult r;

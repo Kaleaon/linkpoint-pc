@@ -14,12 +14,12 @@ import app.linkpoint.core.scene.AreaHit
 import app.linkpoint.core.scene.AreaQuery
 import java.awt.BorderLayout
 import java.awt.FlowLayout
-import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.Insets
 import javax.swing.DefaultListModel
 import javax.swing.JButton
 import javax.swing.JComboBox
+import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JList
 import javax.swing.JPanel
@@ -190,6 +190,40 @@ fun sortedAreaHits(hits: List<AreaHit>): List<AreaHit> =
 fun parseMaxDistance(text: String): Float? =
     text.trim().toFloatOrNull()?.takeIf { it > 0 }
 
+// ---- Shared panel layout and teleport status helpers ------------------------------
+
+private fun JPanel.installFormAndResultsScaffold(
+    rows: List<Pair<String, JComponent>>,
+    buttons: List<java.awt.Component>,
+    resultList: JList<*>,
+    statusLabel: JLabel,
+) {
+    val form = JPanel(GridBagLayout())
+    val rowInsets = Insets(3, 6, 3, 6)
+    rows.forEachIndexed { y, (label, field) ->
+        PcAccessibleControls.accessibleFormRow(form, y, label, field, insets = rowInsets)
+    }
+    val buttonBar = JPanel(FlowLayout(FlowLayout.LEFT))
+    buttons.forEach { buttonBar.add(it) }
+    val north = JPanel(BorderLayout())
+    north.add(form, BorderLayout.CENTER)
+    north.add(buttonBar, BorderLayout.SOUTH)
+    add(north, BorderLayout.NORTH)
+    resultList.selectionMode = ListSelectionModel.SINGLE_SELECTION
+    add(JScrollPane(resultList), BorderLayout.CENTER)
+    add(statusLabel, BorderLayout.SOUTH)
+}
+
+private fun applyTeleportResolution(
+    resolution: TeleportResolution,
+    statusLabel: JLabel,
+    onStatus: (String) -> Unit,
+) {
+    val msg = resolution.toStatusMessage()
+    statusLabel.text = msg
+    onStatus(msg)
+}
+
 // ---- Directory search panel -------------------------------------------------------
 
 /**
@@ -226,22 +260,15 @@ class SearchPanel(
     private var searching = false
 
     init {
-        val form = JPanel(GridBagLayout())
-        val rowInsets = Insets(3, 6, 3, 6)
-        PcAccessibleControls.accessibleFormRow(form, 0, "Search", kindCombo, insets = rowInsets)
-        PcAccessibleControls.accessibleFormRow(form, 1, "For", queryField, insets = rowInsets)
-        val buttons = JPanel(FlowLayout(FlowLayout.LEFT))
-        buttons.add(searchButton)
-        buttons.add(nextPageButton)
-        buttons.add(profileButton)
-        buttons.add(teleportButton)
-        val north = JPanel(BorderLayout())
-        north.add(form, BorderLayout.CENTER)
-        north.add(buttons, BorderLayout.SOUTH)
-        add(north, BorderLayout.NORTH)
-        resultList.selectionMode = ListSelectionModel.SINGLE_SELECTION
-        add(JScrollPane(resultList), BorderLayout.CENTER)
-        add(statusLabel, BorderLayout.SOUTH)
+        installFormAndResultsScaffold(
+            rows = listOf(
+                "Search" to kindCombo,
+                "For" to queryField,
+            ),
+            buttons = listOf(searchButton, nextPageButton, profileButton, teleportButton),
+            resultList = resultList,
+            statusLabel = statusLabel,
+        )
 
         nextPageButton.isEnabled = false
         profileButton.isEnabled = false
@@ -283,17 +310,7 @@ class SearchPanel(
             }
             else -> return
         }
-        when (resolution) {
-            is TeleportResolution.Target -> {
-                val msg = "Teleporting to ${resolution.location.toDisplayLabel()}…"
-                statusLabel.text = msg
-                onStatus(msg)
-            }
-            is TeleportResolution.Unavailable -> {
-                statusLabel.text = resolution.reason
-                onStatus(resolution.reason)
-            }
-        }
+        applyTeleportResolution(resolution, statusLabel, onStatus)
     }
 
     private fun runSearch(nextPage: Boolean) {
@@ -547,17 +564,7 @@ class ProfilePanel(
             val detail = currentPickDetail ?: return@addActionListener
             val resolution = onTeleportPick?.invoke(detail)
                 ?: DefaultTeleportDestinationResolver.resolvePick(detail)
-            when (resolution) {
-                is TeleportResolution.Target -> {
-                    val msg = "Teleporting to ${resolution.location.toDisplayLabel()}…"
-                    statusLabel.text = msg
-                    onStatus(msg)
-                }
-                is TeleportResolution.Unavailable -> {
-                    statusLabel.text = resolution.reason
-                    onStatus(resolution.reason)
-                }
-            }
+            applyTeleportResolution(resolution, statusLabel, onStatus)
         }
     }
 
@@ -694,27 +701,25 @@ class AreaSearchPanel(
     private var searching = false
 
     init {
-        val form = JPanel(GridBagLayout())
-        val rowInsets = Insets(3, 6, 3, 6)
-        PcAccessibleControls.accessibleFormRow(form, 0, "Name contains", nameField, insets = rowInsets)
-        PcAccessibleControls.accessibleFormRow(form, 1, "Owner contains", ownerField, insets = rowInsets)
-        PcAccessibleControls.accessibleFormRow(form, 2, "Description contains", descField, insets = rowInsets)
-        PcAccessibleControls.accessibleFormRow(form, 3, "Within (m)", withinField, insets = rowInsets)
-        val buttons = JPanel(FlowLayout(FlowLayout.LEFT))
-        buttons.add(searchButton)
-        buttons.add(loadNamesButton)
-        buttons.add(derenderButton)
-        buttons.add(restoreButton)
-        buttons.add(blacklistButton)
-        buttons.add(teleportButton)
-        buttons.add(payButton)
-        val north = JPanel(BorderLayout())
-        north.add(form, BorderLayout.CENTER)
-        north.add(buttons, BorderLayout.SOUTH)
-        add(north, BorderLayout.NORTH)
-        resultList.selectionMode = ListSelectionModel.SINGLE_SELECTION
-        add(JScrollPane(resultList), BorderLayout.CENTER)
-        add(statusLabel, BorderLayout.SOUTH)
+        installFormAndResultsScaffold(
+            rows = listOf(
+                "Name contains" to nameField,
+                "Owner contains" to ownerField,
+                "Description contains" to descField,
+                "Within (m)" to withinField,
+            ),
+            buttons = listOf(
+                searchButton,
+                loadNamesButton,
+                derenderButton,
+                restoreButton,
+                blacklistButton,
+                teleportButton,
+                payButton,
+            ),
+            resultList = resultList,
+            statusLabel = statusLabel,
+        )
 
         loadNamesButton.isEnabled = false
         derenderButton.isEnabled = false

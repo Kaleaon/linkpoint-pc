@@ -761,16 +761,9 @@ class PcTeleportPanel(
             reportStatus("Type a region name, Region/x/y/z, or SLurl first.")
             return false
         }
-        return when (val res = coordinator.teleportToInput(raw)) {
-            is TeleportResolution.Target -> {
-                reportStatus("Teleporting to ${res.location.toDisplayLabel()}…")
-                true
-            }
-            is TeleportResolution.Unavailable -> {
-                reportStatus(res.reason)
-                false
-            }
-        }
+        val res = coordinator.teleportToInput(raw)
+        reportStatus(res.toStatusMessage())
+        return res is TeleportResolution.Target
     }
 
     /** Enable or disable teleport launch controls and refresh controller-gated Retry state. */

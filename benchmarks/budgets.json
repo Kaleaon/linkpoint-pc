@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "description": "Versioned performance and package-size budgets for Linkpoint PC CI and release gates. Timing budgets use median-of-N sampling with generous relative tolerances and minimum floors to avoid flakiness on shared GitHub-hosted runners.",
+  "suites": {
+    "native_cpp": {
+      "selftest_total_ms": {
+        "unit": "ms",
+        "baseline": 25.0,
+        "tolerance_pct": 200.0,
+        "min_budget": 100.0
+      },
+      "gpu_skinning_compact_palette_ms": {
+        "unit": "ms",
+        "baseline": 5.0,
+        "tolerance_pct": 250.0,
+        "min_budget": 25.0
+      },
+      "notecard_codec_roundtrip_ms": {
+        "unit": "ms",
+        "baseline": 5.0,
+        "tolerance_pct": 250.0,
+        "min_budget": 25.0
+      },
+      "cinematic_look_resolve_ms": {
+        "unit": "ms",
+        "baseline": 2.0,
+        "tolerance_pct": 250.0,
+        "min_budget": 15.0
+      },
+      "xml_xxe_escape_screen_ms": {
+        "unit": "ms",
+        "baseline": 5.0,
+        "tolerance_pct": 250.0,
+        "min_budget": 25.0
+      }
+    },
+    "jvm_bridge": {
+      "jvm_startup_ms": {
+        "unit": "ms",
+        "baseline": 2500.0,
+        "tolerance_pct": 100.0,
+        "min_budget": 5000.0
+      },
+      "peak_heap_mb": {
+        "unit": "MB",
+        "baseline": 256.0,
+        "tolerance_pct": 50.0,
+        "min_budget": 384.0
+      },
+      "mat4_multiply_inverse_ms": {
+        "unit": "ms",
+        "baseline": 10.0,
+        "tolerance_pct": 200.0,
+        "min_budget": 40.0
+      },
+      "llsd_binary_encode_ms": {
+        "unit": "ms",
+        "baseline": 15.0,
+        "tolerance_pct": 200.0,
+        "min_budget": 50.0
+      },
+      "xml_escape_ms": {
+        "unit": "ms",
+        "baseline": 10.0,
+        "tolerance_pct": 200.0,
+        "min_budget": 40.0
+      }
+    },
+    "winui_smoke": {
+      "pri_loaded": {
+        "type": "bool",
+        "expected": true
+      },
+      "startup_ms": {
+        "unit": "ms",
+        "baseline": 3000.0,
+        "tolerance_pct": 100.0,
+        "min_budget": 6000.0
+      }
+    },
+    "package_sizes_mb": {
+      "app_jar_mb": {
+        "unit": "MB",
+        "baseline": 18.0,
+        "tolerance_pct": 35.0,
+        "min_budget": 24.0
+      },
+      "jpackage_app_image_mb": {
+        "unit": "MB",
+        "baseline": 260.0,
+        "tolerance_pct": 25.0,
+        "min_budget": 325.0
+      },
+      "release_zip_mb": {
+        "unit": "MB",
+        "baseline": 120.0,
+        "tolerance_pct": 25.0,
+        "min_budget": 150.0
+      },
+      "winui_output_mb": {
+        "unit": "MB",
+        "baseline": 220.0,
+        "tolerance_pct": 25.0,
+        "min_budget": 275.0
+      }
+    }
+  }
+}
