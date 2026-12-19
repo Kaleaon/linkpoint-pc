@@ -234,6 +234,30 @@ jobs:
           path: release-benchmark-reports/
           if-no-files-found: ignore
 
+      - name: Add MSBuild to PATH (opt-in WinUI 3 preview channel)
+        uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
+
+      - name: Build and package opt-in WinUI 3 preview zip (non-default channel)
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          $v = $env:RELEASE_VERSION
+          msbuild linkpoint-pc\winui\PolicyTests\PolicyTests.vcxproj -m -p:Configuration=Release -p:Platform=x64
+          if ($LASTEXITCODE -ne 0) { throw "WinUI PolicyTests build failed ($LASTEXITCODE)" }
+          & linkpoint-pc\winui\PolicyTests\bin\x64\Release\PolicyTests.exe
+          if ($LASTEXITCODE -ne 0) { throw "WinUI PolicyTests failed ($LASTEXITCODE)" }
+          msbuild linkpoint-pc\winui\LinkpointWinUI.sln -t:Restore -p:Configuration=Release -p:Platform=x64
+          if ($LASTEXITCODE -ne 0) { throw "WinUI NuGet restore failed ($LASTEXITCODE)" }
+          msbuild linkpoint-pc\winui\LinkpointWinUI.sln -m -p:Configuration=Release -p:Platform=x64
+          if ($LASTEXITCODE -ne 0) { throw "WinUI build failed ($LASTEXITCODE)" }
+          $out = "linkpoint-pc\winui\LinkpointWinUI\bin\x64\Release"
+          $previewZip = "linkpoint-pc\dist\linkpoint-winui-preview-$v-x64.zip"
+          Compress-Archive -Path (Join-Path $out "*") -DestinationPath $previewZip -Force
+          $sha = (Get-FileHash -Path $previewZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha  linkpoint-winui-preview-$v-x64.zip" | Set-Content -Path "$previewZip.sha256" -Encoding Ascii
+          Write-Host "Packaged opt-in WinUI preview: $previewZip ($sha)"
+
       - name: Publish the GitHub Release
         shell: pwsh
         env:
@@ -246,7 +270,10 @@ jobs:
           $assets = @($zip)
           $installer = Get-ChildItem "linkpoint-pc\dist" -Filter "LinkpointPC-*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($installer) { $assets += $installer.FullName }
-          gh release create "v$v" $assets --repo $env:GITHUB_REPO --title "Linkpoint PC $v" --notes "Built on GitHub Actions (windows-latest). First install: download the LinkpointPC installer .exe and run it (per-user install, no admin needed). Manual path: download the zip, unzip, run LinkpointPC.exe. Installed copies can also use Check for Updates." --target main
+          $previewZip = "linkpoint-pc\dist\linkpoint-winui-preview-$v-x64.zip"
+          if (Test-Path $previewZip) { $assets += $previewZip }
+          if (Test-Path "$previewZip.sha256") { $assets += "$previewZip.sha256" }
+          gh release create "v$v" $assets --repo $env:GITHUB_REPO --title "Linkpoint PC $v" --notes "Built on GitHub Actions (windows-latest). Default release: download the LinkpointPC installer .exe or zip (run LinkpointPC.exe). Opt-in native preview: linkpoint-winui-preview-$v-x64.zip (unpackaged, self-contained WinUI 3 shell; does not replace update.json until Stage 3 parity gates pass)." --target main
 
       - name: Rewrite update.json for the new release
         shell: pwsh

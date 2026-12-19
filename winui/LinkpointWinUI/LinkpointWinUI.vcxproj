@@ -95,9 +95,13 @@
            bare macros. Session 852 audit proved the trap by macro
            simulation; keep this defined for every configuration. -->
       <PreprocessorDefinitions>NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(FILAMENT_ROOT)' != '' and Exists('$(FILAMENT_ROOT)\include\filament\Engine.h')">LINKPOINT_WITH_FILAMENT;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories Condition="'$(FILAMENT_ROOT)' != '' and Exists('$(FILAMENT_ROOT)\include')">$(FILAMENT_ROOT)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
+      <AdditionalLibraryDirectories Condition="'$(FILAMENT_ROOT)' != '' and Exists('$(FILAMENT_ROOT)\lib\x86_64')">$(FILAMENT_ROOT)\lib\x86_64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies Condition="'$(LINKPOINT_BASE_LIB)' != '' and Exists('$(LINKPOINT_BASE_LIB)')">$(LINKPOINT_BASE_LIB);%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
@@ -158,6 +162,10 @@
     <ClInclude Include="HttpResponseCapPolicy.h" />
     <ClInclude Include="RlvaPolicy.h" />
     <ClInclude Include="LocalizationCatalogPolicy.h" />
+    <ClInclude Include="NativeBaseBridge.h" />
+    <ClInclude Include="StateMigrationStore.h" />
+    <ClInclude Include="SessionShellController.h" />
+    <ClInclude Include="FilamentViewportHost.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>
