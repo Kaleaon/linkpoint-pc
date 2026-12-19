@@ -68,6 +68,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "PolicyCommon.h"
+
 namespace linkpoint::caps_gone {
 
 // --- Typed failures -----------------------------------------------------------
@@ -98,9 +100,7 @@ private:
     std::string what_;
 };
 
-inline bool isCapabilityGoneStatus(int status) {
-    return status == 404 || status == 410;
-}
+using linkpoint::policy::isCapabilityGoneStatus;
 
 enum class CapFetchOutcome { Ok, CapabilityGone, HttpError };
 
@@ -283,10 +283,7 @@ inline TeardownCapsDecision teardownCaps() { return {true, true}; }
 
 // --- Self-test -----------------------------------------------------------------------
 
-struct SelfTestResult {
-    int checks;
-    int failures;
-};
+using linkpoint::policy::SelfTestResult;
 
 inline SelfTestResult runCapsGonePolicySelfTest() {
     int checks = 0, failures = 0;
