@@ -34,6 +34,14 @@ jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: x64
+            artifact: linkpoint-winui-helloworld-x64
+          - platform: ARM64
+            artifact: linkpoint-winui-helloworld-arm64
     steps:
       - name: Check out linkpoint-pc
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -45,10 +53,11 @@ jobs:
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
 
-      - name: Build WinUI policy header tests (Release, x64)
-        run: msbuild winui\PolicyTests\PolicyTests.vcxproj -m -p:Configuration=Release -p:Platform=x64
+      - name: Build WinUI policy header tests (Release, ${{ matrix.platform }})
+        run: msbuild winui\PolicyTests\PolicyTests.vcxproj -m -p:Configuration=Release -p:Platform=${{ matrix.platform }}
 
-      - name: Run WinUI policy header self-tests
+      - name: Run WinUI policy header self-tests (native x64 host)
+        if: matrix.platform == 'x64'
         shell: pwsh
         run: |
           $exe = "winui\PolicyTests\bin\x64\Release\PolicyTests.exe"
@@ -60,24 +69,27 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/nuget-packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('winui/LinkpointWinUI/LinkpointWinUI.vcxproj') }}
+          key: ${{ runner.os }}-${{ matrix.platform }}-nuget-${{ hashFiles('winui/LinkpointWinUI/LinkpointWinUI.vcxproj') }}
           restore-keys: |
+            ${{ runner.os }}-${{ matrix.platform }}-nuget-
             ${{ runner.os }}-nuget-
 
-      - name: Restore NuGet packages (Windows App SDK + C++/WinRT)
+      - name: Restore NuGet packages (Windows App SDK + C++/WinRT, ${{ matrix.platform }})
         env:
           NUGET_PACKAGES: ${{ runner.temp }}/nuget-packages
-        run: msbuild winui\LinkpointWinUI.sln -t:Restore -p:Configuration=Release -p:Platform=x64
+        run: msbuild winui\LinkpointWinUI.sln -t:Restore -p:Configuration=Release -p:Platform=${{ matrix.platform }}
 
-      - name: Build LinkpointWinUI and policy header check (Release, x64, /W4, NOMINMAX)
+      - name: Build LinkpointWinUI and policy header check (Release, ${{ matrix.platform }}, /W4, NOMINMAX)
         env:
           NUGET_PACKAGES: ${{ runner.temp }}/nuget-packages
-        run: msbuild winui\LinkpointWinUI.sln -m -p:Configuration=Release -p:Platform=x64
+        run: msbuild winui\LinkpointWinUI.sln -m -p:Configuration=Release -p:Platform=${{ matrix.platform }}
 
       - name: Verify PolicyHeaderCheck compiled cleanly under /W4 and NOMINMAX
         shell: pwsh
+        env:
+          TARGET_PLATFORM: ${{ matrix.platform }}
         run: |
-          $obj = "winui\LinkpointWinUI\obj\x64\Release\PolicyHeaderCheck.obj"
+          $obj = "winui\LinkpointWinUI\obj\$env:TARGET_PLATFORM\Release\PolicyHeaderCheck.obj"
           if (-not (Test-Path $obj)) {
             throw "PolicyHeaderCheck.obj was not produced - policy headers were not compiled"
           }
@@ -85,15 +97,17 @@ jobs:
 
       - name: Verify the self-contained output
         shell: pwsh
+        env:
+          TARGET_PLATFORM: ${{ matrix.platform }}
         run: |
-          $out = "winui\LinkpointWinUI\bin\x64\Release"
+          $out = "winui\LinkpointWinUI\bin\$env:TARGET_PLATFORM\Release"
           foreach ($f in @("LinkpointWinUI.exe", "LinkpointWinUI.pri", "Microsoft.UI.Xaml.dll")) {
             if (-not (Test-Path (Join-Path $out $f))) { throw "missing build output: $f" }
-            Write-Host "found $f"
+            Write-Host "found $f ($env:TARGET_PLATFORM)"
           }
 
       - name: Upload the run-proof artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: linkpoint-winui-helloworld-x64
-          path: winui/LinkpointWinUI/bin/x64/Release/
+          name: ${{ matrix.artifact }}
+          path: winui/LinkpointWinUI/bin/${{ matrix.platform }}/Release/

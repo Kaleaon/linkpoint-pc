@@ -8,8 +8,43 @@
 #   BASE_SEED   linkpoint-base checkout   (default: ../../linkpoint-repos-work/base-seed sibling)
 #   KOTLINC     kotlinc binary
 #   JAVA_HOME   JDK 21 home
-#   DEPS_DIR    folder holding the three dependency jars (downloaded if absent)
+#   DEPS_DIR    folder holding dependency jars (downloaded if absent; native jars live in DEPS_DIR/<arch>)
+#   TARGET_ARCH target Windows architecture: x64 (default) or arm64 (can also pass --arch <arch> or <arch>)
 set -euo pipefail
+
+TARGET_ARCH="${TARGET_ARCH:-x64}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --arch)
+      if [ "$#" -lt 2 ]; then
+        echo "ERROR: --arch requires a value (x64 or arm64)" >&2
+        exit 1
+      fi
+      TARGET_ARCH="$2"
+      shift 2
+      ;;
+    --arch=*)
+      TARGET_ARCH="${1#--arch=}"
+      shift
+      ;;
+    x64|arm64)
+      TARGET_ARCH="$1"
+      shift
+      ;;
+    *)
+      echo "ERROR: unknown argument '$1' (expected --arch x64|arm64 or x64|arm64)" >&2
+      exit 1
+      ;;
+  esac
+done
+
+case "$TARGET_ARCH" in
+  x64|arm64) ;;
+  *)
+    echo "ERROR: unsupported target architecture '$TARGET_ARCH' (expected x64 or arm64)" >&2
+    exit 1
+    ;;
+esac
 
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPOS_WORK="$(cd "$APP_DIR/../../.." && pwd)"   # linkpoint-repos-work/
@@ -26,12 +61,13 @@ export PATH="$JAVA_HOME/bin:$PATH"
 # Pin the same 3g here so both paths compile the same way.
 export JAVA_OPTS="${JAVA_OPTS:--Xmx3g}"
 DEPS_DIR="${DEPS_DIR:-$APP_DIR/.deps}"
+ARCH_DEPS_DIR="$DEPS_DIR/$TARGET_ARCH"
 OUT_DIR="$APP_DIR/build"
 PLUGIN="$(dirname "$(dirname "$KOTLINC")")/lib/kotlinx-serialization-compiler-plugin.jar"
 
-mkdir -p "$DEPS_DIR" "$OUT_DIR"
+mkdir -p "$DEPS_DIR" "$ARCH_DEPS_DIR" "$OUT_DIR"
 # Dependency jars: verified against app/deps.sha256 (both fresh downloads and
-# pre-existing cached files in DEPS_DIR).
+# pre-existing cached files in DEPS_DIR and DEPS_DIR/<arch>).
 MANIFEST="$APP_DIR/deps.sha256"
 if [ ! -f "$MANIFEST" ]; then
   echo "ERROR: checksum manifest not found: $MANIFEST" >&2
@@ -48,11 +84,19 @@ sha256_file() {
     exit 1
   fi
 }
-fetch_and_verify() { # expected-sha256 name maven-path
+native_jar_arch() { # filename -> common | x64 | arm64
+  case "$1" in
+    *-natives-windows-arm64.jar|*-windows-aarch64.jar) echo "arm64" ;;
+    *-natives-windows.jar|*-windows-x86_64.jar) echo "x64" ;;
+    *) echo "common" ;;
+  esac
+}
+fetch_and_verify() { # expected-sha256 name maven-path dest-dir
   local expected="$1"
   local name="$2"
   local maven_path="$3"
-  local file="$DEPS_DIR/$name"
+  local dest_dir="$4"
+  local file="$dest_dir/$name"
   if [ ! -f "$file" ]; then
     curl -fsSL -o "$file" "https://repo1.maven.org/maven2/$maven_path"
   fi
@@ -66,6 +110,7 @@ fetch_and_verify() { # expected-sha256 name maven-path
 }
 
 jar_count=0
+CP=""
 while IFS= read -r raw_line || [ -n "$raw_line" ]; do
   line="${raw_line%$'\r'}"
   # Skip blank lines and comments.
@@ -84,8 +129,16 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
   fi
   case "$name" in
     *.jar)
-      fetch_and_verify "$expected_sha" "$name" "$source"
-      jar_count=$((jar_count + 1))
+      jar_arch="$(native_jar_arch "$name")"
+      if [ "$jar_arch" = "common" ]; then
+        fetch_and_verify "$expected_sha" "$name" "$source" "$DEPS_DIR"
+        CP="${CP:+$CP:}$DEPS_DIR/$name"
+        jar_count=$((jar_count + 1))
+      elif [ "$jar_arch" = "$TARGET_ARCH" ]; then
+        fetch_and_verify "$expected_sha" "$name" "$source" "$ARCH_DEPS_DIR"
+        CP="${CP:+$CP:}$ARCH_DEPS_DIR/$name"
+        jar_count=$((jar_count + 1))
+      fi
       ;;
   esac
 done < "$MANIFEST"
@@ -94,8 +147,6 @@ if [ "$jar_count" -eq 0 ]; then
   echo "ERROR: no JAR entries found in $MANIFEST" >&2
   exit 1
 fi
-
-CP="$DEPS_DIR/kotlinx-coroutines-core-jvm-1.10.2.jar:$DEPS_DIR/kotlinx-serialization-core-jvm-1.8.1.jar:$DEPS_DIR/kotlinx-serialization-json-jvm-1.8.1.jar:$DEPS_DIR/atomicfu-jvm-0.29.0.jar:$DEPS_DIR/kotlinx-datetime-jvm-0.8.0.jar:$DEPS_DIR/lwjgl-3.3.6.jar:$DEPS_DIR/lwjgl-3.3.6-natives-linux.jar:$DEPS_DIR/lwjgl-opengl-3.3.6.jar:$DEPS_DIR/lwjgl-openal-3.3.6.jar:$DEPS_DIR/lwjgl-openal-3.3.6-natives-linux.jar:$DEPS_DIR/lwjgl-stb-3.3.6.jar:$DEPS_DIR/lwjgl-stb-3.3.6-natives-linux.jar:$DEPS_DIR/lwjgl-jawt-3.3.6.jar:$DEPS_DIR/lwjgl3-awt-0.2.1.jar:$DEPS_DIR/jorbis-0.0.17.4.jar:$DEPS_DIR/jlayer-1.0.1.jar:$DEPS_DIR/webrtc-java-1.0.2.jar:$DEPS_DIR/webrtc-java-1.0.2-windows-x86_64.jar:$DEPS_DIR/jna-5.15.0.jar:$DEPS_DIR/jna-platform-5.15.0.jar"
 
 # The base gained a javaMain intermediate source set after M5.2 (the
 # JVM/Android-shared actuals: UrlConnectionHttp, JvmUdpSocket, the

@@ -7,11 +7,13 @@
 #
 #   dist/LinkpointPC/            jpackage app-image (LinkpointPC.exe,
 #                                app/, runtime/)
-#   dist/linkpoint-pc-app-<version>.zip
+#   dist/linkpoint-pc-app-<version>-<arch>.zip
 #                                the app-image contents at the zip root
 #                                + LinkpointPC.bat + README.txt — the
 #                                exact layout the in-app updater already
 #                                knows how to install over an old copy.
+#   dist/LinkpointPC-<version>-<arch>.exe
+#                                per-user installer for first installs.
 #
 # The exe pins -Duser.dir to the install root (the app-image's parent
 # of app/), so linkpoint-pc.properties / linkpoint-pc.log / the updater
@@ -20,6 +22,8 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^\d+\.\d+\.\d+$')]
     [string]$Version,
+    [ValidateSet("x64", "arm64")]
+    [string]$Arch = "x64",
     [string]$SignCertPfxPath = $env:WINDOWS_SIGN_CERT_PFX_PATH,
     [string]$SignCertPassword = $env:WINDOWS_SIGN_CERT_PASSWORD,
     [string]$TimestampUrl = $(if ($env:WINDOWS_SIGN_TIMESTAMP_URL) { $env:WINDOWS_SIGN_TIMESTAMP_URL } else { "http://timestamp.digicert.com" }),
@@ -33,10 +37,15 @@ function Find-SignTool {
     if ($cmd) { return $cmd.Source }
     $kitsRoot = "C:\Program Files (x86)\Windows Kits\10\bin"
     if (Test-Path $kitsRoot) {
-        $found = Get-ChildItem $kitsRoot -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -match "\\x64\\signtool\.exe$" } |
-            Sort-Object FullName -Descending |
-            Select-Object -First 1
+        $all = Get-ChildItem $kitsRoot -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending
+        $found = $all | Where-Object { $_.FullName -match "\\$Arch\\signtool\.exe$" } | Select-Object -First 1
+        if (-not $found) {
+            $found = $all | Where-Object { $_.FullName -match "\\x64\\signtool\.exe$" } | Select-Object -First 1
+        }
+        if (-not $found) {
+            $found = $all | Select-Object -First 1
+        }
         if ($found) { return $found.FullName }
     }
     throw "signtool.exe not found in PATH or Windows Kits 10"
@@ -97,12 +106,25 @@ $CdsWorkDir = Join-Path $DistDir "appcds-work"
 if (Test-Path $DistDir) { Remove-Item -Recurse -Force $DistDir }
 New-Item -ItemType Directory -Force $InputDir, $CdsWorkDir | Out-Null
 
-# jpackage input: the app jar, native XInput DLL, plus every dependency jar, flat.
+# jpackage input: the app jar, native XInput DLL, common dependency jars,
+# and the target architecture's isolated native jars from app/.deps/<arch>.
 Copy-Item (Join-Path $AppDir "build\linkpoint-pc.jar") $InputDir
 $xinputDll = Join-Path $AppDir "build\linkpoint-xinput.dll"
-if (-not (Test-Path $xinputDll)) { throw "Native XInput DLL not found: $xinputDll (run app/build-windows.ps1 first)" }
+if (-not (Test-Path $xinputDll)) { throw "Native XInput DLL not found: $xinputDll (run app/build-windows.ps1 -Arch $Arch first)" }
 Copy-Item $xinputDll $InputDir
-Get-ChildItem (Join-Path $AppDir ".deps\*.jar") | Copy-Item -Destination $InputDir
+$DepsDir = Join-Path $AppDir ".deps"
+$ArchDepsDir = Join-Path $DepsDir $Arch
+if (-not (Test-Path $ArchDepsDir)) {
+    throw "Architecture native dependency directory not found: $ArchDepsDir (run build-windows.ps1 -Arch $Arch first)"
+}
+Get-ChildItem (Join-Path $DepsDir "*.jar") |
+    Where-Object { $_.Name -notlike "*-natives-windows*.jar" -and $_.Name -notlike "*-windows-*.jar" -and $_.Name -notlike "*-natives-linux*.jar" } |
+    Copy-Item -Destination $InputDir
+$archJars = @(Get-ChildItem (Join-Path $ArchDepsDir "*.jar"))
+if ($archJars.Count -eq 0) {
+    throw "No native JARs found in $ArchDepsDir"
+}
+$archJars | Copy-Item -Destination $InputDir
 
 # Build a minimal JDK 21 runtime image via jlink containing only the modules
 # needed by Swing/AWT (jawt.dll), LWJGL (jdk.unsupported), webrtc-java
@@ -303,14 +325,18 @@ $WinUpgradeUuid = "8e4c9f72-6a1d-4b5e-9c3a-7f2e1d0b8a45"
 if ($LASTEXITCODE -ne 0) {
     Write-Warning "jpackage installer step failed ($LASTEXITCODE) - shipping the zip only"
 } else {
-    $installer = Get-ChildItem $DistDir -Filter "LinkpointPC-*.exe" | Select-Object -First 1
-    if ($installer) {
-        Invoke-AuthenticodeSign -FilePath $installer.FullName
-        Write-Host "INSTALLER=$($installer.FullName)"
+    $rawInstaller = Get-ChildItem $DistDir -Filter "LinkpointPC-*.exe" | Select-Object -First 1
+    if ($rawInstaller) {
+        $taggedInstaller = Join-Path $DistDir "LinkpointPC-$Version-$Arch.exe"
+        if ($rawInstaller.FullName -ne $taggedInstaller) {
+            Move-Item -Path $rawInstaller.FullName -Destination $taggedInstaller -Force
+        }
+        Invoke-AuthenticodeSign -FilePath $taggedInstaller
+        Write-Host "INSTALLER=$taggedInstaller"
     }
 }
 
-$zip = Join-Path $DistDir "linkpoint-pc-app-$Version.zip"
+$zip = Join-Path $DistDir "linkpoint-pc-app-$Version-$Arch.zip"
 Compress-Archive -Path (Join-Path $ImageDir "*") -DestinationPath $zip -CompressionLevel Optimal
 
 # Audit the real release zip against the shipped-binary allowlist so no
