@@ -11408,6 +11408,38 @@ object SelfTest {
         check("xml453: streaming Collada applies unit scale and Z_UP even when <asset> follows geometry",
             lateConv.convertedToYUp && lateConv.appliedUnitScale &&
                 abs(latePos[6] - 0f) < 1e-4f && abs(latePos[7] - 1f) < 1e-4f && abs(latePos[8] - (-2f)) < 1e-4f)
+        val z40 = "0".repeat(40)
+        val z70 = "0".repeat(70)
+        val chunkSplitDae = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+              <asset><up_axis>Y_UP</up_axis></asset>
+              <library_geometries><geometry id="split" name="Split"><mesh>
+                <source id="pos">
+                  <float_array id="pos-arr" count="9">0 0 0 ${z40}<![CDATA[${z40}1.5]]> ${z70}2.<![CDATA[5 0 -1.2]]><![CDATA[5 0 ${z40}]]><![CDATA[${z40}3.25]]></float_array>
+                  <technique_common><accessor source="#pos-arr" count="3" stride="3"/></technique_common>
+                </source>
+                <vertices id="verts"><input semantic="POSITION" source="#pos"/></vertices>
+                <polylist count="1">
+                  <input semantic="VERTEX" source="#verts" offset="0"/>
+                  <vcount>${z40}<![CDATA[${z40}3]]></vcount>
+                  <p>0 ${z70}<![CDATA[1 ${z40}]]><![CDATA[${z40}2]]></p>
+                </polylist>
+              </mesh></geometry></library_geometries>
+            </COLLADA>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val splitEnc = PcMeshUploadEncoder.parseCollada(chunkSplitDae, "split.dae")
+        val splitConv = PcColladaToGltfConverter.convert(chunkSplitDae, "split.dae")
+        val splitPos = splitConv.parsedModel.submeshes[0].positions
+        check("xml453: streaming Collada reassembles multi-chunk float/int tokens with carry growth",
+            splitEnc.submeshes.size == 1 && splitEnc.totalTriangles == 1 &&
+                splitEnc.submeshes[0].indices.contentEquals(intArrayOf(0, 1, 2)) &&
+                splitConv.submeshCount == 1 && splitConv.totalTriangles == 1 &&
+                splitConv.parsedModel.submeshes[0].indices.contentEquals(intArrayOf(0, 1, 2)) &&
+                splitPos.size == 9 &&
+                abs(splitPos[3] - 1.5f) < 1e-5f && abs(splitPos[4] - 2.5f) < 1e-5f &&
+                abs(splitPos[5] - 0f) < 1e-5f && abs(splitPos[6] - (-1.25f)) < 1e-5f &&
+                abs(splitPos[7] - 0f) < 1e-5f && abs(splitPos[8] - 3.25f) < 1e-5f)
     }
 
     /** The U-51 checks (mirror cycle 50) — the Asset Blacklist manager
