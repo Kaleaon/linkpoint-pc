@@ -554,6 +554,9 @@ fun main(args: Array<String>) {
     if (launchArgs.selftest) {
         kotlin.system.exitProcess(SelfTest.run())
     }
+    if ("--benchmark" in args) {
+        kotlin.system.exitProcess(Benchmark.run(args))
+    }
     if ("--appcds-warmup" in args) {
         kotlin.system.exitProcess(runAppCdsWarmup())
     }
