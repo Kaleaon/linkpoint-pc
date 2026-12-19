@@ -9048,6 +9048,7 @@ object SelfTest {
         runSnapshotAndPostProcessChecks()
         runWorldAdminSuitesChecks()
         runParcelMusicAndMixerChecks()
+        runDesktopGroupAdminSuiteChecks()
         runLoginLayoutFormStateModalChecks()
 
         println("================================")
@@ -32677,6 +32678,173 @@ object SelfTest {
             AppConfig.flush()
             dir.deleteRecursively()
         }
+    }
+
+    /** Offline checks for the desktop group admin, live roster moderation,
+     *  land/accounting, Contact Sets, abuse reporting, and social sort/filter suite. */
+    private fun runDesktopGroupAdminSuiteChecks() {
+        val selfId = Uuid.fromString("11111111-1111-1111-1111-111111111111")
+        val groupId = Uuid.fromString("22222222-2222-2222-2222-222222222222")
+        val ownerRoleId = Uuid.fromString("33333333-3333-3333-3333-333333333333")
+        val customRoleId = Uuid.fromString("44444444-4444-4444-4444-444444444444")
+        val aliceId = Uuid.fromString("55555555-5555-5555-5555-555555555555")
+        val bobId = Uuid.fromString("66666666-6666-6666-6666-666666666666")
+
+        // 1. Group admin logic: 12 editable abilities, Everyone/Owners protection, accounting gate, tier math.
+        check(
+            "group-admin: exposes all 12 editable GroupPowers abilities and toggles bits cleanly",
+            PcGroupAdminLogic.EDITABLE_ABILITIES.size == 12 && run {
+                var mask = 0L
+                for (ab in PcGroupAdminLogic.EDITABLE_ABILITIES) {
+                    mask = PcGroupAdminLogic.toggleAbility(mask, ab.mask, true)
+                }
+                val fullCount = PcGroupAdminLogic.countEditableAbilities(mask)
+                val cleared = PcGroupAdminLogic.toggleAbility(mask, GroupPowers.MEMBER_EJECT, false)
+                fullCount == 12 && PcGroupAdminLogic.countEditableAbilities(cleared) == 11
+            },
+        )
+        check(
+            "group-admin: protects Everyone (Uuid.ZERO) and Owners roles from deletion even with ALL_POWERS",
+            PcGroupAdminLogic.isProtectedRole(Uuid.ZERO, ownerRoleId) &&
+                PcGroupAdminLogic.isProtectedRole(ownerRoleId, ownerRoleId) &&
+                !PcGroupAdminLogic.isProtectedRole(customRoleId, ownerRoleId) &&
+                !PcGroupAdminLogic.canDeleteRole(Uuid.ZERO, ownerRoleId, GroupPowers.ALL_POWERS) &&
+                !PcGroupAdminLogic.canDeleteRole(ownerRoleId, ownerRoleId, GroupPowers.ALL_POWERS) &&
+                PcGroupAdminLogic.canDeleteRole(customRoleId, ownerRoleId, GroupPowers.ROLE_DELETE) &&
+                !PcGroupAdminLogic.canDeleteRole(customRoleId, ownerRoleId, GroupPowers.NONE),
+        )
+        check(
+            "group-admin: gates L$ accounting strictly on GP_ACCOUNTING_ACCOUNTABLE",
+            PcGroupAdminLogic.canViewGroupAccounting(GroupInfo(groupId, "G", true, powers = GroupPowers.GP_ACCOUNTING_ACCOUNTABLE)) &&
+                !PcGroupAdminLogic.canViewGroupAccounting(GroupInfo(groupId, "G", true, powers = GroupPowers.SESSION_MODERATE)) &&
+                !PcGroupAdminLogic.canViewGroupAccounting(null as GroupInfo?),
+        )
+        check(
+            "group-admin: validates tier contribution and computes available land",
+            PcGroupAdminLogic.validateTierContribution("512", 1024) == (GroupContributionValidation.VALID to 512) &&
+                PcGroupAdminLogic.validateTierContribution("-10", 1024).first == GroupContributionValidation.NEGATIVE &&
+                PcGroupAdminLogic.validateTierContribution("2048", 1024).first == GroupContributionValidation.EXCEEDS_AVAILABLE &&
+                PcGroupAdminLogic.validateTierContribution("abc", 1024).first == GroupContributionValidation.INVALID_NUMBER &&
+                PcGroupAdminLogic.availableGroupLandSqm(2048, 1536) == 512,
+        )
+        check(
+            "group-admin: banListStatusMessage reports OpenSim missing GroupBanList capability clearly",
+            PcGroupAdminLogic.banListStatusMessage(GroupBanListState(groupId, capAvailable = false))
+                .contains("GroupBanList", ignoreCase = true),
+        )
+
+        // 2. Live group chat roster moderation logic: filters, hidden non-mod menu, self-mute block, OpenSim cap message.
+        val pSelf = GroupSessionParticipant(selfId, "Me", isModerator = true)
+        val pMod = GroupSessionParticipant(aliceId, "Alice", isModerator = true, isTextMuted = false, isVoiceMuted = false)
+        val pMuted = GroupSessionParticipant(bobId, "Bob", isModerator = false, isTextMuted = true, isVoiceMuted = false)
+        val roster = listOf(pSelf, pMod, pMuted)
+        check(
+            "group-roster: filters ALL, MODERATORS, MUTED, and search query deterministically",
+            PcGroupRosterLogic.filterParticipants(roster, PcGroupRosterFilter.ALL).size == 3 &&
+                PcGroupRosterLogic.filterParticipants(roster, PcGroupRosterFilter.MODERATORS).map { it.agentId }.toSet() == setOf(selfId, aliceId) &&
+                PcGroupRosterLogic.filterParticipants(roster, PcGroupRosterFilter.MUTED).map { it.agentId } == listOf(bobId) &&
+                PcGroupRosterLogic.filterParticipants(roster, PcGroupRosterFilter.ALL, "bob").map { it.agentId } == listOf(bobId),
+        )
+        check(
+            "group-roster: hides moderation menu for non-moderators and blocks self-muting",
+            PcGroupRosterLogic.buildModerationMenuItems(pMuted, selfId, isLocalModerator = false).isEmpty() &&
+                PcGroupRosterLogic.buildModerationMenuItems(pSelf, selfId, isLocalModerator = true).isEmpty() &&
+                PcGroupRosterLogic.buildModerationMenuItems(pMuted, selfId, isLocalModerator = true).isNotEmpty(),
+        )
+        check(
+            "group-roster: reports OpenSim missing ChatSessionRequest capability clearly",
+            PcGroupRosterLogic.muteStatusLine("Bob", muteText = true, muteVoice = false, ok = false, capAvailable = false)
+                .contains("ChatSessionRequest", ignoreCase = true),
+        )
+
+        // 3. Groups, Notices, and Radar sort/filter helpers + unread tracker.
+        val unread = PcGroupUnreadTracker()
+        unread.recordChatMessage(groupId, isSelectedGroup = false)
+        unread.recordNotice(groupId, isSelectedGroup = false)
+        unread.recordChatMessage(aliceId, isSelectedGroup = true)
+        check(
+            "social-sort: PcGroupUnreadTracker tracks per-group chat + notice counts and clears on select",
+            unread.totalUnread(groupId) == 2 && unread.totalUnread(aliceId) == 0 && run {
+                unread.markGroupRead(groupId)
+                unread.totalUnread(groupId) == 0
+            },
+        )
+        val gA = GroupInfo(groupId, "Alpha", true, contribution = 128)
+        val gZ = GroupInfo(aliceId, "Zeta", true, contribution = 512)
+        check(
+            "social-sort: filterAndSortGroups handles NAME_ASC, NAME_DESC, UNREAD_FIRST, CONTRIBUTION_DESC, and search",
+            PcSocialSortFilter.filterAndSortGroups(listOf(gZ, gA), "", PcGroupListSortMode.NAME_ASC).map { it.name } == listOf("Alpha", "Zeta") &&
+                PcSocialSortFilter.filterAndSortGroups(listOf(gZ, gA), "", PcGroupListSortMode.CONTRIBUTION_DESC).map { it.name } == listOf("Zeta", "Alpha") &&
+                PcSocialSortFilter.filterAndSortGroups(listOf(gZ, gA), "", PcGroupListSortMode.UNREAD_FIRST, mapOf(gZ.id to 3)).first().id == gZ.id &&
+                PcSocialSortFilter.filterAndSortGroups(listOf(gZ, gA), "alp", PcGroupListSortMode.NAME_ASC).size == 1,
+        )
+        val n1 = GroupNoticeSummary(groupId, 100L, "Alice", "Welcome", hasAttachment = false, assetType = 0)
+        val n2 = GroupNoticeSummary(aliceId, 200L, "Bob", "Free Gift", hasAttachment = true, assetType = 0)
+        check(
+            "social-sort: filterAndSortNoticeEntries handles attachmentsOnly, search, and sort modes",
+            PcSocialSortFilter.filterAndSortNoticeEntries(listOf(n1, n2), "", attachmentsOnly = true, PcGroupNoticeSortMode.NEWEST_FIRST).map { it.id } == listOf(aliceId) &&
+                PcSocialSortFilter.filterAndSortNoticeEntries(listOf(n1, n2), "", attachmentsOnly = false, PcGroupNoticeSortMode.OLDEST_FIRST).first().id == groupId &&
+                PcSocialSortFilter.filterAndSortNoticeEntries(listOf(n1, n2), "gift", attachmentsOnly = false, PcGroupNoticeSortMode.SUBJECT_ASC).size == 1,
+        )
+        val rNear = PcRadarEntry(aliceId, "Alice", 12f, isFriend = true)
+        val rFar = PcRadarEntry(bobId, "Bob", 85f, isFriend = false)
+        check(
+            "social-sort: filterAndSortRadar handles FRIENDS_ONLY, WITHIN_20M, and DISTANCE_DESC",
+            PcSocialSortFilter.filterAndSortRadar(listOf(rFar, rNear), "", PcRadarAvatarFilter.FRIENDS_ONLY, PcRadarAvatarSort.DISTANCE_ASC).map { it.id } == listOf(aliceId) &&
+                PcSocialSortFilter.filterAndSortRadar(listOf(rFar, rNear), "", PcRadarAvatarFilter.WITHIN_20M, PcRadarAvatarSort.DISTANCE_ASC).map { it.id } == listOf(aliceId) &&
+                PcSocialSortFilter.filterAndSortRadar(listOf(rFar, rNear), "", PcRadarAvatarFilter.ALL, PcRadarAvatarSort.DISTANCE_DESC).first().id == bobId,
+        )
+
+        // 4. Abuse report validation & OpenSim fallback.
+        check(
+            "abuse-report: requires explicit category and non-blank summary before submit",
+            !PcAbuseReportLogic.canSubmit(null, "Spam") &&
+                !PcAbuseReportLogic.canSubmit(AbuseReportCategory.OTHER, "   ") &&
+                PcAbuseReportLogic.canSubmit(AbuseReportCategory.HARASSMENT_VERBAL_ABUSE, "Harassment in chat") &&
+                PcAbuseReportLogic.screenshotCapabilityNotice(false).contains("UDP UserReport", ignoreCase = true),
+        )
+
+        // 5. Contact Sets atomic persistence + resolution.
+        val csDir = java.nio.file.Files.createTempDirectory("lp-contact-sets-test").toFile()
+        try {
+            var csState = ContactSetState.EMPTY
+            csState = ContactSets.createSet(
+                csState, "VIP", ContactSets.PALETTE_COLORS[2],
+                notifyPresence = false, id = "vip-1", now = 1000L,
+            )
+            csState = ContactSets.addMember(csState, "vip-1", aliceId, now = 2000L)
+            csState = ContactSets.setAlias(csState, aliceId, "Ali")
+            val savedOk = PcContactSetsStore.save("agni_tester", csState, csDir)
+            val reloaded = PcContactSetsStore.load("agni_tester", csDir)
+            val resOk = ContactSets.resolve(reloaded, aliceId, isBlocked = false)
+            val resBlocked = ContactSets.resolve(reloaded, aliceId, isBlocked = true)
+            check(
+                "contact-sets: atomic save/load round-trips sets & aliases and suppresses color when blocked",
+                savedOk && reloaded.sets.size == 1 &&
+                    resOk.alias == "Ali" &&
+                    resOk.colorArgb == ContactSets.PALETTE_COLORS[2] &&
+                    !resOk.shouldNotifyPresence &&
+                    resBlocked.colorArgb == null,
+            )
+        } finally {
+            csDir.deleteRecursively()
+        }
+
+        // 6. Wire builders smoke check.
+        check(
+            "group-wire: desktop builders emit expected SL message IDs",
+            PcGroupWire.groupRoleMembersRequest(selfId, selfId, groupId, aliceId).id == PcGroupWire.GroupRoleMembersRequest &&
+                PcGroupWire.placesQuery(selfId, selfId, aliceId, queryFlags = PcGroupWire.DFQ_GROUP_OWNED).id == PcGroupWire.PlacesQuery &&
+                PcGroupWire.setGroupContribution(selfId, selfId, groupId, 256).id == PcGroupWire.SetGroupContribution &&
+                PcGroupWire.groupAccountSummaryRequest(selfId, selfId, groupId, aliceId, 7, 0).id == PcGroupWire.GroupAccountSummaryRequest &&
+                PcGroupWire.groupAccountDetailsRequest(selfId, selfId, groupId, aliceId, 7, 0).id == PcGroupWire.GroupAccountDetailsRequest &&
+                PcGroupWire.groupAccountTransactionsRequest(selfId, selfId, groupId, aliceId, 7, 0).id == PcGroupWire.GroupAccountTransactionsRequest &&
+                PcGroupWire.userReport(
+                    selfId, selfId, AbuseReportConstants.COMPLAINT_REPORT, AbuseReportCategory.OTHER.id,
+                    Vec3(128f, 128f, 25f), 0, Uuid.ZERO, Uuid.ZERO, aliceId, "Sandbox", groupId,
+                    "Summary", "Details", "Linkpoint",
+                ).id == PcGroupWire.UserReport,
+        )
     }
 
     private fun runSnapshotAndPostProcessChecks() {
