@@ -5,6 +5,10 @@ import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
 import java.awt.Color
 import java.awt.Dimension
+import java.awt.FlowLayout
+import java.awt.GridBagConstraints
+import java.awt.GridBagLayout
+import java.awt.Insets
 import java.awt.event.ActionEvent
 import java.awt.event.FocusAdapter
 import java.awt.event.FocusEvent
@@ -15,15 +19,20 @@ import javax.swing.AbstractAction
 import javax.swing.BorderFactory
 import javax.swing.JButton
 import javax.swing.JCheckBox
+import javax.swing.JComboBox
 import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JList
+import javax.swing.JPanel
+import javax.swing.JPasswordField
 import javax.swing.JRadioButton
 import javax.swing.JSlider
+import javax.swing.JSpinner
 import javax.swing.JTable
 import javax.swing.JTextArea
 import javax.swing.JTextField
 import javax.swing.KeyStroke
+import javax.swing.SpinnerModel
 import javax.swing.Timer
 import javax.swing.UIManager
 import kotlin.math.roundToInt
@@ -451,19 +460,86 @@ object PcAccessibleControls {
         return styleControlRow(button, name, summary)
     }
 
-    /** Labeled slider: accessible name = label, description = domain-formatted value. */
+    /** Labeled text input: sets programmatic accessibleName (and optional description). */
+    fun accessibleTextField(
+        label: String,
+        text: String = "",
+        columns: Int = 0,
+        accessibleDescription: String? = null,
+    ): JTextField {
+        val field = if (columns > 0) JTextField(text, columns) else JTextField(text)
+        field.accessibleContext.accessibleName = label
+        if (accessibleDescription != null) field.accessibleContext.accessibleDescription = accessibleDescription
+        return field
+    }
+
+    /** Labeled password input: sets programmatic accessibleName (and optional description). */
+    fun accessiblePasswordField(
+        label: String,
+        columns: Int = 0,
+        accessibleDescription: String? = null,
+    ): JPasswordField {
+        val field = if (columns > 0) JPasswordField(columns) else JPasswordField()
+        field.accessibleContext.accessibleName = label
+        if (accessibleDescription != null) field.accessibleContext.accessibleDescription = accessibleDescription
+        return field
+    }
+
+    /** Labeled combo box: sets programmatic accessibleName (and optional description). */
+    fun <T> accessibleComboBox(
+        label: String,
+        items: Array<T>? = null,
+        accessibleDescription: String? = null,
+    ): JComboBox<T> {
+        val box = if (items != null) JComboBox(items) else JComboBox()
+        box.accessibleContext.accessibleName = label
+        if (accessibleDescription != null) box.accessibleContext.accessibleDescription = accessibleDescription
+        return box
+    }
+
+    /**
+     * Labeled spinner: sets programmatic accessibleName on both the `JSpinner` and its inner
+     * `DefaultEditor` text field so Java Access Bridge announces the label when editing.
+     */
+    fun accessibleSpinner(
+        label: String,
+        model: SpinnerModel,
+        accessibleDescription: String? = null,
+    ): JSpinner {
+        val spinner = JSpinner(model)
+        spinner.accessibleContext.accessibleName = label
+        if (accessibleDescription != null) spinner.accessibleContext.accessibleDescription = accessibleDescription
+        (spinner.editor as? JSpinner.DefaultEditor)?.textField?.let { editorField ->
+            editorField.accessibleContext.accessibleName = label
+            if (accessibleDescription != null) editorField.accessibleContext.accessibleDescription = accessibleDescription
+        }
+        return spinner
+    }
+
+    /**
+     * Labeled slider: accessible name = label, description = domain-formatted value, with a
+     * change listener that automatically calls [updateSliderAnnouncement] on every value update.
+     */
     fun accessibleSlider(
         label: String,
         value: Float,
         min: Int,
         max: Int,
         unit: PcSliderValueUnit = PcSliderValueUnit.PERCENT,
+        initialSliderValue: Int = value.roundToInt().coerceIn(min, max),
+        valueTransform: (Int) -> Float = { raw ->
+            if (unit == PcSliderValueUnit.PERCENT && max > 1) {
+                raw.toFloat() / max.toFloat()
+            } else {
+                raw.toFloat()
+            }
+        },
     ): JSlider {
-        val slider = JSlider(min, max, value.roundToInt())
-        val formatted = PcAccessibleControlsDefaults.formatSliderValue(value, unit)
-        val semantics = PcAccessibleControlsDefaults.buildSliderSemantics(label, formatted)
-        slider.accessibleContext.accessibleName = semantics.accessibleName
-        slider.accessibleContext.accessibleDescription = semantics.accessibleDescription
+        val slider = JSlider(min, max, initialSliderValue)
+        updateSliderAnnouncement(slider, label, value, unit)
+        slider.addChangeListener {
+            updateSliderAnnouncement(slider, label, valueTransform(slider.value), unit)
+        }
         return slider
     }
 
@@ -480,9 +556,128 @@ object PcAccessibleControls {
         slider.accessibleContext.accessibleDescription = semantics.accessibleDescription
     }
 
-    /** Single focus stop for a labelled field: the label names the field for screen readers. */
-    fun applyLabelFor(label: JLabel, field: JComponent) {
+    /**
+     * Single focus stop for a labelled field: binds `label.labelFor` to [field] and ensures
+     * [field] (and its inner editor if [field] is a `JSpinner`) exposes a non-blank accessible name.
+     */
+    fun applyLabelFor(label: JLabel, field: JComponent, accessibleName: String? = null) {
+        val resolvedName = accessibleName?.takeIf { it.isNotBlank() }
+            ?: label.text?.trim()?.removeSuffix(":")?.takeIf { it.isNotBlank() }
+        if (resolvedName != null && field.accessibleContext.accessibleName.isNullOrBlank()) {
+            field.accessibleContext.accessibleName = resolvedName
+        }
+        if (field is JSpinner) {
+            (field.editor as? JSpinner.DefaultEditor)?.textField?.let { editorField ->
+                if (resolvedName != null && editorField.accessibleContext.accessibleName.isNullOrBlank()) {
+                    editorField.accessibleContext.accessibleName = resolvedName
+                }
+            }
+        }
         label.labelFor = field
+    }
+
+    /** Creates a `JLabel` bound to [target] via [applyLabelFor]. */
+    fun accessibleLabel(
+        text: String,
+        target: JComponent,
+        accessibleName: String? = null,
+    ): JLabel {
+        val label = JLabel(text)
+        applyLabelFor(label, target, accessibleName)
+        return label
+    }
+
+    /**
+     * Builds a left-aligned `FlowLayout` form row containing a bound `JLabel`, [field], and any
+     * [trailing] components (such as value readouts or reset buttons).
+     */
+    fun accessibleFormRow(
+        labelText: String,
+        field: JComponent,
+        vararg trailing: JComponent,
+        accessibleName: String? = null,
+        labelTarget: JComponent = field,
+    ): JPanel = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+        add(accessibleLabel(labelText, labelTarget, accessibleName))
+        add(field)
+        trailing.forEach { add(it) }
+    }
+
+    /**
+     * Adds a two-column form row to a `GridBagLayout` [container] at [row], binding the `JLabel`
+     * to [labelTarget] (which may be an inner control inside a wrapper [field] panel).
+     */
+    fun accessibleFormRow(
+        container: JPanel,
+        row: Int,
+        labelText: String,
+        field: JComponent,
+        insets: Insets = Insets(4, 6, 4, 6),
+        labelTarget: JComponent = field,
+        displayLabelText: String = labelText,
+        trailing: JComponent? = null,
+    ): JLabel {
+        val c = GridBagConstraints()
+        c.insets = insets
+        c.anchor = GridBagConstraints.WEST
+        val jLabel = JLabel(displayLabelText)
+        c.gridx = 0
+        c.gridy = row
+        c.fill = GridBagConstraints.NONE
+        c.weightx = 0.0
+        container.add(jLabel, c)
+        c.gridx = 1
+        c.fill = GridBagConstraints.HORIZONTAL
+        c.weightx = 1.0
+        container.add(field, c)
+        if (trailing != null) {
+            c.gridx = 2
+            c.fill = GridBagConstraints.NONE
+            c.weightx = 0.0
+            container.add(trailing, c)
+        }
+        applyLabelFor(jLabel, labelTarget, labelText.trim().removeSuffix(":"))
+        return jLabel
+    }
+
+    /**
+     * Assigns distinct accessible names (`"$groupLabel, $partLabel"`) to each sub-input in a
+     * multi-part field group (e.g. RGB channels, XYZ coordinates, cascade splits) to avoid
+     * WCAG 2.2 failure F86, and binds [groupLabelComponent] (when provided) to the first input.
+     */
+    fun applyMultiPartLabels(
+        groupLabel: String,
+        parts: List<Pair<String, JComponent>>,
+        groupLabelComponent: JLabel? = null,
+    ) {
+        val cleanGroup = groupLabel.trim().removeSuffix(":")
+        parts.forEachIndexed { index, (partLabel, component) ->
+            val fullName = "$cleanGroup, ${partLabel.trim()}"
+            component.accessibleContext.accessibleName = fullName
+            if (component is JSpinner) {
+                (component.editor as? JSpinner.DefaultEditor)?.textField?.let { editorField ->
+                    editorField.accessibleContext.accessibleName = fullName
+                }
+            }
+            if (index == 0 && groupLabelComponent != null) {
+                groupLabelComponent.labelFor = component
+            }
+        }
+    }
+
+    /**
+     * Convenience builder for a horizontal multi-part field row (`FlowLayout.LEFT`): assigns
+     * distinct accessible names (`"$groupLabel, $partLabel"`) to each sub-input.
+     */
+    fun accessibleMultiPartRow(
+        groupLabel: String,
+        vararg parts: Pair<String, JComponent>,
+        groupLabelComponent: JLabel? = null,
+    ): JPanel {
+        applyMultiPartLabels(groupLabel, parts.toList(), groupLabelComponent)
+        return JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            parts.forEach { (_, component) -> add(component) }
+        }
     }
 
     /**
@@ -698,6 +893,12 @@ object PcAccessibleControls {
         })
     }
 
+    private fun <T : JComponent> T.withOptionalAccessibleName(accessibleName: String?): T = apply {
+        if (accessibleName != null) {
+            accessibleContext.accessibleName = accessibleName
+        }
+    }
+
     /**
      * Live-region-backed status label (WCAG 2.2 SC 4.1.3 / ARIA22).
      * Initial constructor text is never announced; subsequent non-blank
@@ -710,11 +911,7 @@ object PcAccessibleControls {
     ): PcStatusLabel = PcStatusLabel(
         initialText = initialText,
         preserveName = accessibleName != null,
-    ).apply {
-        if (accessibleName != null) {
-            accessibleContext.accessibleName = accessibleName
-        }
-    }
+    ).withOptionalAccessibleName(accessibleName)
 
     /**
      * Live-region-backed error or warning banner (WCAG 2.2 SC 3.3.1 /
@@ -725,14 +922,10 @@ object PcAccessibleControls {
     fun accessibleErrorBanner(
         initialText: String = "",
         accessibleName: String? = null,
-    ): PcStatusLabel = PcStatusLabel(
+    ): PcStatusLabel = accessibleStatusLabel(
         initialText = initialText,
-        preserveName = accessibleName != null,
-    ).apply {
-        if (accessibleName != null) {
-            accessibleContext.accessibleName = accessibleName
-        }
-    }
+        accessibleName = accessibleName,
+    )
 
     /**
      * Live-region-backed multiline read-only status area (WCAG 2.2
@@ -744,10 +937,26 @@ object PcAccessibleControls {
     ): PcStatusTextArea = PcStatusTextArea(
         initialText = initialText,
         preserveName = accessibleName != null,
-    ).apply {
-        if (accessibleName != null) {
-            accessibleContext.accessibleName = accessibleName
+    ).withOptionalAccessibleName(accessibleName)
+}
+
+private class StatusAnnouncementHelper(
+    target: JComponent,
+    initialText: String,
+    preserveName: Boolean,
+) {
+    private val liveRegion = PcLiveRegion(target, preserveName = preserveName)
+    private var lastAnnounced: String? = initialText.trim().takeIf { it.isNotEmpty() }
+
+    fun announce(text: String?, assertive: Boolean = false) {
+        val normalized = text?.trim().orEmpty()
+        if (normalized.isEmpty()) {
+            lastAnnounced = null
+            return
         }
+        if (!assertive && normalized == lastAnnounced) return
+        lastAnnounced = normalized
+        liveRegion.announce(normalized, assertive = assertive)
     }
 }
 
@@ -761,8 +970,7 @@ class PcStatusLabel(
     initialText: String = " ",
     preserveName: Boolean = false,
 ) : JLabel(initialText) {
-    private val liveRegion = PcLiveRegion(this, preserveName = preserveName)
-    private var lastAnnounced: String? = initialText.trim().takeIf { it.isNotEmpty() }
+    private val announcementHelper = StatusAnnouncementHelper(this, initialText, preserveName)
     private var ready: Boolean = true
 
     init {
@@ -772,14 +980,7 @@ class PcStatusLabel(
     override fun setText(text: String?) {
         super.setText(text)
         if (!ready) return
-        val normalized = text?.trim().orEmpty()
-        if (normalized.isEmpty()) {
-            lastAnnounced = null
-            return
-        }
-        if (normalized == lastAnnounced) return
-        lastAnnounced = normalized
-        liveRegion.announce(normalized, assertive = false)
+        announcementHelper.announce(text, assertive = false)
     }
 
     /**
@@ -789,14 +990,7 @@ class PcStatusLabel(
      */
     fun announceError(text: String, assertive: Boolean = false) {
         super.setText(text)
-        val normalized = text.trim()
-        if (normalized.isEmpty()) {
-            lastAnnounced = null
-            return
-        }
-        if (!assertive && normalized == lastAnnounced) return
-        lastAnnounced = normalized
-        liveRegion.announce(normalized, assertive = assertive)
+        announcementHelper.announce(text, assertive = assertive)
     }
 }
 
@@ -809,8 +1003,7 @@ class PcStatusTextArea(
     initialText: String = "",
     preserveName: Boolean = false,
 ) : JTextArea(initialText) {
-    private val liveRegion = PcLiveRegion(this, preserveName = preserveName)
-    private var lastAnnounced: String? = initialText.trim().takeIf { it.isNotEmpty() }
+    private val announcementHelper = StatusAnnouncementHelper(this, initialText, preserveName)
     private var ready: Boolean = true
 
     init {
@@ -837,14 +1030,7 @@ class PcStatusTextArea(
     override fun setText(t: String?) {
         super.setText(t)
         if (!ready) return
-        val normalized = t?.trim().orEmpty()
-        if (normalized.isEmpty()) {
-            lastAnnounced = null
-            return
-        }
-        if (normalized == lastAnnounced) return
-        lastAnnounced = normalized
-        liveRegion.announce(normalized, assertive = false)
+        announcementHelper.announce(t, assertive = false)
     }
 
     /**
@@ -853,14 +1039,7 @@ class PcStatusTextArea(
      */
     fun announceError(text: String, assertive: Boolean = false) {
         super.setText(text)
-        val normalized = text.trim()
-        if (normalized.isEmpty()) {
-            lastAnnounced = null
-            return
-        }
-        if (!assertive && normalized == lastAnnounced) return
-        lastAnnounced = normalized
-        liveRegion.announce(normalized, assertive = assertive)
+        announcementHelper.announce(text, assertive = assertive)
     }
 }
 

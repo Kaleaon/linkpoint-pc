@@ -32,10 +32,6 @@ VALID_CATEGORIES = {"blocked-on-base", "test-mirror", "spec-seam"}
 # in VALID_CATEGORIES and a concise explanation.
 ALLOWLIST: dict[str, tuple[str, str]] = {
     # Blocked on missing linkpoint-base verbs / animation subsystems
-    "PcNotecardEncoder.kt": (
-        "blocked-on-base",
-        "Waiting on linkpoint-base notecard upload verb before wiring into the bridge.",
-    ),
     "AnimConstraints.kt": (
         "blocked-on-base",
         "Waiting on linkpoint-base animation rig/skeleton subsystem before live wiring.",
@@ -69,10 +65,6 @@ ALLOWLIST: dict[str, tuple[str, str]] = {
     "FilamentVersion.kt": (
         "spec-seam",
         "Filament 1.81.0 version pin and material-version contract for future WinUI 3 shell.",
-    ),
-    "PcStreamingCache.kt": (
-        "spec-seam",
-        "Streaming media cache constants pinned for future WinUI 3 media pipeline.",
     ),
 }
 

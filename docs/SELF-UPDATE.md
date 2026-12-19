@@ -160,17 +160,31 @@ Scratch kotlinc build against base snapshot 9ab9dd4 (fixed
    shipped-one literal in `SelfTest.kt` ("the running version is the
    shipped one"), the README current-release line, and the WinUI
    `app.manifest` assemblyIdentity (four-part form, e.g. `6.0.6.0`).
-   `tools/check-release-consistency.py` pins all of them against the
-   constant. Do NOT hand-edit `update.json`.
+   Verify the four source surfaces locally before tagging with
+   `python3 tools/check-release-consistency.py --pre-release --expected-version <version>`
+   (this checks all four source surfaces even while `update.json` still
+   holds the previous release). Do NOT hand-edit `update.json`.
 2. Expect a **red window** in `ci.yml` between the prep commit and
-   the release: its consistency check compares `update.json` against
-   the new constant and fails until step 4 rewrites the manifest.
-   That window is known and accepted (audit §5).
+   the release: its consistency check runs `tools/check-release-consistency.py`
+   with no flags, compares `update.json` against the new constant, and
+   fails until step 4 rewrites the manifest. That window is known and
+   accepted (audit §5).
 3. **Tag `v<version>`** on the prep commit (or run the workflow
-   manually with that version). `build-release.yml` first gates the
-   tag/dispatch version against `LINKPOINT_PC_VERSION` and fails the
-   run on a mismatch, then builds, selftests on Windows, packages
-   (app-image zip + per-user installer exe), and publishes.
-4. The workflow's final step rewrites `update.json` with the real
-   SHA-256 and commits it to main — CI goes green again and installed
-   copies start offering the update.
+   manually with that version). Immediately after checkout (before JDK
+   and Kotlin setup), `build-release.yml` runs two fail-fast gates:
+   - `tools/check-release-consistency.py --pre-release --expected-version <version>`
+     to verify `Update.kt`, `SelfTest.kt`, `README.md`, and
+     `winui/LinkpointWinUI/app.manifest` all match `<version>`, and
+   - `winui/generate_resw.py --check-only --base-seed linkpoint-base`
+     to verify the generated `.resw` localization catalogs and JVM shell
+     bundle have not drifted from `linkpoint-base` or
+     `winui/app-shell-catalog-manifest.json`.
+   If both gates pass, the workflow builds, selftests on Windows,
+   packages (app-image zip + per-user installer exe), audits the zip,
+   and publishes the GitHub Release.
+4. After publishing, `build-release.yml` rewrites `update.json` with
+   the real SHA-256, runs the full `tools/check-release-consistency.py`
+   check (with no flags, verifying `update.json` and all four source
+   surfaces together), and only then commits and pushes `update.json`
+   to `main` — CI goes green again and installed copies start offering
+   the update.

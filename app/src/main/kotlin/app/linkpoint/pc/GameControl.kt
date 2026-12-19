@@ -12,6 +12,7 @@ import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
 import java.awt.Component
 import java.awt.MouseInfo
+import java.io.File
 import java.util.EnumSet
 import javax.swing.SwingUtilities
 import javax.swing.Timer as SwingTimer
@@ -357,6 +358,12 @@ class XInputGamepadPoller : GamepadPoller {
         lastFrame = null
     }
 
+    /** Invokes both JNI entry points directly without catching UnsatisfiedLinkError (used by --selftest). */
+    internal fun verifyNativeEntryPoints() {
+        pollStateNative(pollBuffer, -1L)
+        setVibrationNative(0, 0)
+    }
+
     /**
      * Polls controller 0 into caller-owned [out] (`[lx, ly, rx, ry, lt, rt, buttons, packet]`).
      * Returns [POLL_DISCONNECTED] (0) when disconnected/unavailable, [POLL_UNCHANGED] (1) when
@@ -373,12 +380,42 @@ class XInputGamepadPoller : GamepadPoller {
         private const val POLL_UNCHANGED = 1
         private const val POLL_UPDATED = 2
 
+        internal const val NATIVE_DLL_NAME = "linkpoint-xinput.dll"
+
         val isNativeAvailable: Boolean by lazy { loadLibrary() }
 
-        private fun loadLibrary(): Boolean = runCatching {
-            System.loadLibrary("linkpoint-xinput")
-            true
-        }.getOrDefault(false)
+        internal fun candidateDllFiles(
+            codeSourceLocation: File? = runCatching {
+                XInputGamepadPoller::class.java.protectionDomain?.codeSource?.location?.toURI()?.let(::File)
+            }.getOrNull(),
+            userDir: File? = System.getProperty("user.dir")?.takeIf { it.isNotBlank() }?.let(::File),
+        ): List<File> {
+            val candidates = ArrayList<File>(3)
+            val jarDir = codeSourceLocation?.let { if (it.isDirectory) it else it.parentFile }
+            if (jarDir != null) {
+                candidates += File(jarDir, NATIVE_DLL_NAME)
+            }
+            if (userDir != null) {
+                candidates += File(File(userDir, "app"), NATIVE_DLL_NAME)
+                candidates += File(userDir, NATIVE_DLL_NAME)
+            }
+            return candidates.distinctBy { candidate ->
+                runCatching { candidate.canonicalPath }.getOrElse { candidate.absolutePath }
+            }
+        }
+
+        private fun loadLibrary(): Boolean {
+            if (runCatching { System.loadLibrary("linkpoint-xinput"); true }.getOrDefault(false)) {
+                return true
+            }
+            for (candidate in candidateDllFiles()) {
+                if (!candidate.isFile) continue
+                if (runCatching { System.load(candidate.absolutePath); true }.getOrDefault(false)) {
+                    return true
+                }
+            }
+            return false
+        }
     }
 }
 
@@ -510,7 +547,7 @@ class GameControlBridge(
         if (gateJob?.isActive == true) return
         isSitting = session.animationOverride.sittingOnPrim
         if (!poller.available) {
-            onStatus("Gamepad unavailable — native XInput runtime library is not loaded on this host.")
+            onStatus("Gamepad support is unavailable on this system.")
         }
         gateJob = scope.launch {
             session.gameControlEnabled.collect { open ->

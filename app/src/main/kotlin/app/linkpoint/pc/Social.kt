@@ -1,13 +1,16 @@
 package app.linkpoint.pc
 
+import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.Friend
+import app.linkpoint.core.model.FriendRights
 import app.linkpoint.core.model.NearbyAvatar
 import app.linkpoint.core.model.PendingOffer
 import app.linkpoint.core.money.TransactionHistoryEntry
 import app.linkpoint.core.mute.MuteEntry
 import app.linkpoint.core.mute.MuteType
+import app.linkpoint.core.names.PeopleHit
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -334,9 +337,45 @@ fun presenceMarker(online: Boolean?): String = when (online) {
     null -> "?"
 }
 
+/**
+ * Compact badge of the [FriendRights] we have granted to a friend.
+ * Empty when [rightsGiven] has no recognized bits set.
+ */
+fun friendRightsBadge(rightsGiven: Int): String {
+    val tags = ArrayList<String>(3)
+    if (rightsGiven and FriendRights.SEE_ONLINE != 0) tags += "Online"
+    if (rightsGiven and FriendRights.SEE_ON_MAP != 0) tags += "Map"
+    if (rightsGiven and FriendRights.MODIFY_OBJECTS != 0) tags += "Modify"
+    return if (tags.isEmpty()) "" else "[${tags.joinToString(", ")}]"
+}
+
+/**
+ * Compute an updated [FriendRights] bitmask after toggling [bit] to [enabled].
+ * Enforces Second Life / OpenSim map-visibility coupling: granting
+ * [FriendRights.SEE_ON_MAP] also grants [FriendRights.SEE_ONLINE], and
+ * revoking [FriendRights.SEE_ONLINE] also revokes [FriendRights.SEE_ON_MAP].
+ */
+fun toggleFriendRight(currentRights: Int, bit: Int, enabled: Boolean): Int {
+    val clean = currentRights and FriendRights.ALL
+    val updated = if (enabled) {
+        when (bit) {
+            FriendRights.SEE_ON_MAP -> clean or FriendRights.SEE_ON_MAP or FriendRights.SEE_ONLINE
+            else -> clean or (bit and FriendRights.ALL)
+        }
+    } else {
+        when (bit) {
+            FriendRights.SEE_ONLINE -> clean and (FriendRights.SEE_ONLINE or FriendRights.SEE_ON_MAP).inv()
+            else -> clean and bit.inv()
+        }
+    }
+    return updated and FriendRights.ALL
+}
+
 fun friendLine(friend: Friend): String {
     val name = friend.name?.takeIf { it.isNotBlank() } ?: friend.id.toString()
-    return "${presenceMarker(friend.online)} $name — ${presenceLabel(friend.online)}"
+    val badge = friendRightsBadge(friend.rightsGiven)
+    val base = "${presenceMarker(friend.online)} $name — ${presenceLabel(friend.online)}"
+    return if (badge.isEmpty()) base else "$base $badge"
 }
 
 fun nearbyLine(avatar: NearbyAvatar, selfZ: Float? = null): String {
@@ -375,3 +414,59 @@ fun offerKindLabel(offer: PendingOffer): String = when (offer) {
 
 /** Parse a typed avatar Uuid; null when the text is not one. */
 fun parseUuid(text: String): Uuid? = runCatching { Uuid.fromString(text.trim()) }.getOrNull()
+
+/** Parsed target from a resident name-or-UUID input (friend request or group invite). */
+sealed class FriendRequestTarget {
+    data object Empty : FriendRequestTarget()
+    data class ByUuid(val id: Uuid) : FriendRequestTarget()
+    data class ByName(val query: String) : FriendRequestTarget()
+}
+
+/**
+ * Classify user input as empty, a valid avatar UUID, or a resident name
+ * lookup query. Pure; covered by --selftest.
+ */
+fun parseFriendRequestTarget(raw: String): FriendRequestTarget {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return FriendRequestTarget.Empty
+    val uuid = parseUuid(trimmed)
+    return if (uuid != null) FriendRequestTarget.ByUuid(uuid) else FriendRequestTarget.ByName(trimmed)
+}
+
+/** Format one directory people-search match for inline lookup lists. */
+fun formatPeopleLookupRow(hit: PeopleHit): String {
+    val name = hit.fullName.ifEmpty { hit.id.toString() }
+    return "$name (${hit.id})"
+}
+
+/** Result of attempting a native teleport request through [ViewerSession]. */
+sealed class TeleportRequestOutcome {
+    data object NativeSent : TeleportRequestOutcome()
+    data object UnsupportedByCore : TeleportRequestOutcome()
+    data class Failed(val reason: String) : TeleportRequestOutcome()
+}
+
+/**
+ * Invoke [ViewerSession]'s native `requestTeleport(Uuid, String)` verb when
+ * the linked `linkpoint-base` version provides it; otherwise report
+ * [TeleportRequestOutcome.UnsupportedByCore] so the UI falls back honestly to IM.
+ */
+fun tryNativeTeleportRequest(
+    session: ViewerSession,
+    targetId: Uuid,
+    message: String = "Could you teleport me to you?",
+): TeleportRequestOutcome {
+    val method = runCatching {
+        session.javaClass.getMethod("requestTeleport", Uuid::class.java, String::class.java)
+    }.getOrNull() ?: return TeleportRequestOutcome.UnsupportedByCore
+    return try {
+        method.invoke(session, targetId, message)
+        TeleportRequestOutcome.NativeSent
+    } catch (e: java.lang.reflect.InvocationTargetException) {
+        val cause = e.targetException ?: e
+        TeleportRequestOutcome.Failed(cause.message ?: cause.javaClass.simpleName)
+    } catch (e: Exception) {
+        TeleportRequestOutcome.Failed(e.message ?: e.javaClass.simpleName)
+    }
+}
+
