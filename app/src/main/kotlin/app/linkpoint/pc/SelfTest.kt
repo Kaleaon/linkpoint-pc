@@ -16422,6 +16422,17 @@ object SelfTest {
             HudPicker.pick(listOf(rootPrim), bounds, fit, 1080, 1920, 10, 10) == null)
         check("hud: CPU ray picker returns null when mesh/sculpt faces are still downloading (facesFor == null)",
             HudPicker.pick(listOf(rootPrim), bounds, fit, 1080, 1920, 540, 960, facesFor = { null }) == null)
+        val sculptPrim = SimObject(
+            localId = 12L,
+            parentId = 0L,
+            scale = Vec3(0.5f, 0.5f, 1.0f),
+            sculpt = app.linkpoint.core.scene.SculptInfo(
+                assetId = Uuid.ZERO,
+                type = 5,
+            ),
+        )
+        check("hud: CPU ray picker returns null for uncached sculpt/mesh prim under defaultFacesFor",
+            HudPicker.pick(listOf(sculptPrim), bounds, fit, 1080, 1920, 540, 960) == null)
 
         // Custom mesh face + TextureEntry TE transform (90-deg rotation, repeat (2, 3), offset (0.25, -0.1)).
         val teFaceApp = app.linkpoint.core.scene.FaceAppearance(
@@ -16526,6 +16537,46 @@ object SelfTest {
                 closeToF(multiState.transformFor(10L).scale, 1.0f) &&
                 closeToF(multiState.transformFor(10L).offsetX, 0f) &&
                 closeToF(multiState.transformFor(30L).scale, 0.75f))
+
+        // Anchor + linkset root offset placement.
+        val aspect16x9 = 16f / 9f
+        val topRightFit = Hud.fit(
+            bounds,
+            HudLayoutTransform(),
+            point = AttachmentPoint.HudTopRight,
+            aspect = aspect16x9,
+            rootOffset = Vec3(0f, 0.1f, -0.05f),
+        )
+        val topRightScreen = topRightFit.toScreen(Vec3(bounds.min.x, bounds.centreY, bounds.centreZ))
+        check("hud: Hud.fit anchors to AttachmentPoint and applies linkset root offset",
+            closeToF(topRightScreen.x, 0.5f * aspect16x9 - 0.1f, 0.002f) &&
+                closeToF(topRightScreen.y, 0.45f, 0.002f))
+
+        // Child-prim accessibility activation preserves full linkset parent-chain transforms via targetLocalId.
+        val a11yRoot = SimObject(localId = 502L, parentId = 0L, position = Vec3(0f, 0.05f, 0.05f), scale = Vec3(0.4f, 0.4f, 0.4f))
+        val a11yChild = SimObject(localId = 503L, parentId = 502L, position = Vec3(0f, -0.25f, 0f), scale = Vec3(0.2f, 0.2f, 0.2f), text = "Action")
+        val a11yMembers = listOf(a11yRoot, a11yChild)
+        val a11yBounds = Hud.linksetBounds(a11yMembers)!!
+        val a11yLayer = HudPicker.HudPickLayer(
+            502L, AttachmentPoint.HudCenter, a11yMembers, a11yBounds,
+            Hud.fit(a11yBounds, HudLayoutTransform(), AttachmentPoint.HudCenter, 1f),
+        )
+        val a11yNodes = PcWorldSurfaceA11y.hudA11yNodes(listOf(a11yLayer), 800, 800)
+        val childNode = a11yNodes.firstOrNull { it.localId == 503L }
+        val childActivation = childNode?.let {
+            PcWorldSurfaceA11y.resolveHudActivation(
+                localId = 503L,
+                layersBackToFront = listOf(a11yLayer),
+                centerX = it.centerXPx.toInt(),
+                centerY = it.centerYPx.toInt(),
+                viewWidth = 800,
+                viewHeight = 800,
+            )
+        }
+        check("hud: a11y activates child prims via HudPicker while preserving linkset parent transforms",
+            a11yNodes.size == 2 &&
+                childActivation is PcHudActivation.Touch &&
+                childActivation.pick.localId == 503L)
 
         // ---- §7: toggle ----
         check("hud: 'Show HUD Attachments' defaults ON in a fresh AppConfig",

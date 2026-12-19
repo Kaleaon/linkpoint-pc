@@ -2412,10 +2412,15 @@ class SceneRenderer(
 
     /**
      * Build the ordered back-to-front list of visible HUD layers with
-     * anchor-aware fits for picking and accessibility projection.
+     * anchor + root-offset fits, shared across overlay rendering, CPU
+     * ray picking, and accessibility projection so geometry never diverges.
      */
-    private fun buildVisibleHudLayers(viewportW: Int, viewportH: Int): List<HudPicker.HudPickLayer> {
-        if (!showHudAttachments || viewportW <= 0 || viewportH <= 0) return emptyList()
+    private fun buildVisibleHudLayers(
+        viewportW: Int,
+        viewportH: Int,
+        includeHudOverride: Boolean? = null,
+    ): List<HudPicker.HudPickLayer> {
+        if (!(includeHudOverride ?: showHudAttachments) || viewportW <= 0 || viewportH <= 0) return emptyList()
         val visibleIds = hudDisplay.visibleHudIds
         if (visibleIds.isEmpty()) return emptyList()
         val allHudObjs = hudItems.map { it.obj }
@@ -2427,8 +2432,9 @@ class SceneRenderer(
             if (memberObjs.isEmpty()) continue
             val bounds = Hud.linksetBounds(memberObjs) ?: continue
             val point = hudPointByRoot[rootId] ?: app.linkpoint.core.scene.AttachmentPoint.HudCenter
+            val rootOffset = memberObjs.firstOrNull { it.localId == rootId }?.position ?: Vec3.ZERO
             val transform = hudDisplay.transformFor(rootId)
-            val fit = Hud.fit(bounds, transform, point, aspect)
+            val fit = Hud.fit(bounds, transform, point, aspect, rootOffset)
             out += HudPicker.HudPickLayer(rootId, point, memberObjs, bounds, fit)
         }
         return out
@@ -2436,22 +2442,19 @@ class SceneRenderer(
 
     /**
      * The multi-HUD overlay pass: drawn after the world frame,
-     * composited over it. Iterates all `hudDisplay.visibleHudIds` in
+     * composited over it. Iterates all visible HUD layers in
      * back-to-front order, positioning each HUD using its attachment-point
-     * anchor and per-HUD transform, and clears the depth buffer between
-     * HUD layers so front HUDs cleanly occlude back HUDs and world
-     * geometry never occludes HUDs.
+     * anchor, linkset root offset, and per-HUD transform, and clears the
+     * depth buffer between HUD layers so front HUDs cleanly occlude back
+     * HUDs and world geometry never occludes HUDs.
      */
     private fun drawHudOverlay(
         width: Int, height: Int,
         sun: FloatArray, sunColor: DoubleArray, ambient: DoubleArray, horizon: DoubleArray,
         includeHudOverride: Boolean? = null,
     ) {
-        if (!(includeHudOverride ?: showHudAttachments) || width <= 0 || height <= 0) return
-        val visibleIds = hudDisplay.visibleHudIds
-        if (visibleIds.isEmpty()) return
-        val allHudObjs = hudItems.map { it.obj }
-        if (allHudObjs.isEmpty()) return
+        val layers = buildVisibleHudLayers(width, height, includeHudOverride)
+        if (layers.isEmpty()) return
         val itemById = hudItems.associateBy { it.obj.localId }
         val aspect = (width.toFloat() / height.toFloat()).coerceAtLeast(0.1f)
 
@@ -2463,14 +2466,9 @@ class SceneRenderer(
         // No water fog in screen space.
         GL20.glUniform1f(litU["uUseWaterFog"] ?: -1, 0f)
         GL20.glUniform1i(litU["uTex"] ?: -1, 0)
-        for (rootId in visibleIds) {
-            val memberObjs = Hud.linksetMembers(allHudObjs, rootId)
-            if (memberObjs.isEmpty()) continue
-            val bounds = Hud.linksetBounds(memberObjs) ?: continue
-            val point = hudPointByRoot[rootId] ?: app.linkpoint.core.scene.AttachmentPoint.HudCenter
-            val fit = Hud.fit(bounds, hudDisplay.transformFor(rootId), point, aspect)
-            val transforms = Hud.linksetTransforms(memberObjs)
-            val hudModel = fit.modelMatrix()
+        for (layer in layers) {
+            val transforms = Hud.linksetTransforms(layer.members)
+            val hudModel = layer.fit.modelMatrix()
 
             // Clear depth before each HUD layer so world geometry never occludes
             // HUDs and front HUDs cleanly occlude back HUDs.
@@ -2481,7 +2479,7 @@ class SceneRenderer(
                     GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA)
                     GL11.glDepthMask(false)
                 }
-                for (o in memberObjs) {
+                for (o in layer.members) {
                     val item = itemById[o.localId] ?: continue
                     val (pos, rot) = transforms[o.localId] ?: continue
                     Mat4.writeModel(pos, rot, o.scale, scratchHudItemModel)
@@ -2507,7 +2505,6 @@ class SceneRenderer(
      * returns false on miss or while a mesh/sculpt asset is still loading.
      */
     fun handleHudPress(session: ViewerSession, touchX: Int, touchY: Int, viewportW: Int, viewportH: Int): Boolean {
-        if (!showHudAttachments) return false
         val layers = buildVisibleHudLayers(viewportW, viewportH)
         if (layers.isEmpty()) return false
         val hit = HudPicker.pickMulti(
@@ -2524,7 +2521,6 @@ class SceneRenderer(
 
     /** Project accessibility nodes for all currently visible HUDs. */
     fun hudA11yNodes(session: ViewerSession, viewportW: Int, viewportH: Int): List<PcHudA11yNode> {
-        if (!showHudAttachments) return emptyList()
         val layers = buildVisibleHudLayers(viewportW, viewportH)
         if (layers.isEmpty()) return emptyList()
         return PcWorldSurfaceA11y.hudA11yNodes(
@@ -2544,7 +2540,6 @@ class SceneRenderer(
         viewportW: Int,
         viewportH: Int,
     ): Boolean {
-        if (!showHudAttachments) return false
         val layers = buildVisibleHudLayers(viewportW, viewportH)
         if (layers.isEmpty()) return false
         val activation = PcWorldSurfaceA11y.resolveHudActivation(
