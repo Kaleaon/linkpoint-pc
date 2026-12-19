@@ -243,7 +243,7 @@ class PhotoToolsPanel(
     private val colorGField = PcAccessibleControls.accessibleTextField("Colour linear RGB, Green", columns = 6)
     private val colorBField = PcAccessibleControls.accessibleTextField("Colour linear RGB, Blue", columns = 6)
     private val bwBox = JCheckBox(PcStrings.desktop("Black & white"))
-    private val motionBlurBox = JCheckBox(PcStrings.desktop("Motion blur (stored only — no Filament built-in)"))
+    private val motionBlurBox = JCheckBox(PcStrings.desktop("Motion blur (stored only — no bridge temporal buffer)"))
     private val motionStrengthField = PcAccessibleControls.accessibleTextField("Motion blur strength 0-1", columns = 6)
     private val shadowFarField = PcAccessibleControls.accessibleTextField("Shadow distance (shadowFar m)", columns = 6)
     private val cascade0Field = PcAccessibleControls.accessibleTextField("Cascade splits, Cascade 1", columns = 6)
@@ -251,7 +251,7 @@ class PhotoToolsPanel(
     private val cascade2Field = PcAccessibleControls.accessibleTextField("Cascade splits, Cascade 3", columns = 6)
     private val applyButton = JButton(PcStrings.desktop("Apply + save"))
     private val refreshButton = JButton(PcStrings.shell("commerce_linden_payment_modal_refresh"))
-    private val statusLabel = JLabel(PcStrings.desktop("Photo settings are stored per account and applied to the session — the bridge has no Filament post-processing, so nothing here changes the 3D view yet (WinUI 3 shell applies them)."))
+    private val statusLabel = JLabel(PcStrings.desktop("Live in 3D view & snapshots (OpenGL 3.0+): Depth of Field, Lens Flare, Vignette, Black & White. Stored only (not rendered in bridge): Motion Blur, Shadow Distance / cascade splits."))
 
     init {
         val body = JPanel(FlowLayout(FlowLayout.LEFT))
@@ -302,9 +302,9 @@ class PhotoToolsPanel(
         body.add(motionBlurBox)
         body.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Strength 0-1:"), motionStrengthField, "Motion blur strength 0-1"))
         body.add(motionStrengthField)
-        body.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Shadow distance (shadowFar m, decoupled from draw distance):"), shadowFarField))
+        body.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Shadow distance (stored only — no bridge shadow map pass, shadowFar m):"), shadowFarField))
         body.add(shadowFarField)
-        val cascadeLabel = JLabel(PcStrings.desktop("Cascade splits (3 fractions, ascending):"))
+        val cascadeLabel = JLabel(PcStrings.desktop("Cascade splits (stored only — 3 fractions, ascending):"))
         PcAccessibleControls.applyMultiPartLabels(
             "Cascade splits",
             listOf("Cascade 1" to cascade0Field, "Cascade 2" to cascade1Field, "Cascade 3" to cascade2Field),
