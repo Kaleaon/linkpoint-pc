@@ -4,11 +4,9 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
-import javax.swing.JDialog
-import javax.swing.JLabel
 import javax.swing.JOptionPane
-import javax.swing.JProgressBar
 import javax.swing.SwingUtilities
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
@@ -292,43 +290,90 @@ object Updater {
 
     /**
      * Download [url] to [dest], reporting progress as a 0.0–1.0 fraction
-     * (null fraction when the server gives no length). False on failure;
-     * a partial file is left for the caller to delete.
+     * (null fraction when the server gives no length). Checks [isCancelled]
+     * on each read buffer; when cancelled, stops immediately and removes
+     * any partial file. Returns false on cancellation or failure.
      */
     fun download(
         url: String,
         dest: File,
         onProgress: (Double?) -> Unit,
         onBytes: ((Long, Long) -> Unit)? = null,
+        isCancelled: () -> Boolean = { false },
+    ): Boolean = downloadWithFactory(
+        url = url,
+        dest = dest,
+        onProgress = onProgress,
+        onBytes = onBytes,
+        isCancelled = isCancelled,
+    )
+
+    internal fun downloadWithFactory(
+        url: String,
+        dest: File,
+        onProgress: (Double?) -> Unit,
+        onBytes: ((Long, Long) -> Unit)? = null,
+        isCancelled: () -> Boolean = { false },
+        openConnection: (String) -> HttpURLConnection = { target ->
+            URI(target).toURL().openConnection() as HttpURLConnection
+        },
     ): Boolean = try {
-        val conn = openGet(url, allowedHosts = UPDATE_DOWNLOAD_ALLOWED_HOSTS)
-        try {
-            if (conn.responseCode != 200) {
-                false
-            } else {
-                val total = conn.contentLengthLong
-                conn.inputStream.buffered().use { input ->
-                    dest.outputStream().buffered().use { output ->
-                        val buf = ByteArray(64 * 1024)
-                        var done = 0L
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            output.write(buf, 0, n)
-                            done += n
-                            onProgress(if (total > 0) done.toDouble() / total else null)
-                            onBytes?.invoke(done, total)
+        if (isCancelled()) {
+            dest.delete()
+            false
+        } else {
+            val conn = openGetWithFactory(
+                url = url,
+                allowedHosts = UPDATE_DOWNLOAD_ALLOWED_HOSTS,
+                openConnection = openConnection,
+            )
+            try {
+                if (conn.responseCode != 200) {
+                    false
+                } else {
+                    val total = conn.contentLengthLong
+                    var cancelled = false
+                    conn.inputStream.buffered().use { input ->
+                        dest.outputStream().buffered().use { output ->
+                            val buf = ByteArray(64 * 1024)
+                            var done = 0L
+                            while (true) {
+                                if (isCancelled()) {
+                                    cancelled = true
+                                    break
+                                }
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                if (isCancelled()) {
+                                    cancelled = true
+                                    break
+                                }
+                                output.write(buf, 0, n)
+                                done += n
+                                onProgress(if (total > 0) done.toDouble() / total else null)
+                                onBytes?.invoke(done, total)
+                            }
                         }
                     }
+                    if (cancelled) {
+                        dest.delete()
+                        false
+                    } else {
+                        true
+                    }
                 }
-                true
+            } finally {
+                conn.disconnect()
             }
-        } finally {
-            conn.disconnect()
         }
     } catch (e: Exception) {
-        AppLog.error("update download failed", e)
-        false
+        if (isCancelled()) {
+            dest.delete()
+            false
+        } else {
+            AppLog.error("update download failed", e)
+            false
+        }
     }
 
     const val MAX_ZIP_ENTRIES = 5_000
@@ -470,7 +515,13 @@ object Updater {
      *    for inspection instead of cleaning up the evidence;
      *  - only cleans up and self-deletes after a verified copy.
      */
-    fun applyScriptText(pid: Long, stagingDirName: String, zipName: String, newVersion: String? = null): String {
+    fun applyScriptText(
+        pid: Long,
+        stagingDirName: String,
+        zipName: String,
+        newVersion: String? = null,
+        relaunch: Boolean = true,
+    ): String {
         require(isSafeSingleSegmentName(stagingDirName)) { "Unsafe staging directory name: $stagingDirName" }
         require(isSafeSingleSegmentName(zipName)) { "Unsafe zip file name: $zipName" }
         if (newVersion != null) {
@@ -529,18 +580,30 @@ object Updater {
         appendLine("timeout /t 2 /nobreak >nul")
         appendLine("goto copyloop")
         appendLine(":copyfailed")
-        appendLine("echo [%DATE% %TIME%] apply-update: mirror swap FAILED after %TRIES% attempts - restoring ${PcPendingUpdate.BACKUP_DIR_NAME} and relaunching prior version >> \"%LOG%\"")
+        if (relaunch) {
+            appendLine("echo [%DATE% %TIME%] apply-update: mirror swap FAILED after %TRIES% attempts - restoring ${PcPendingUpdate.BACKUP_DIR_NAME} and relaunching prior version >> \"%LOG%\"")
+        } else {
+            appendLine("echo [%DATE% %TIME%] apply-update: mirror swap FAILED after %TRIES% attempts - restoring ${PcPendingUpdate.BACKUP_DIR_NAME} >> \"%LOG%\"")
+        }
         appendLine("call :restore_backup")
         appendLine("del /F /Q \"${PcPendingUpdate.FILE_NAME}\" 2>nul")
-        appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
+        if (relaunch) {
+            appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
+        }
         appendLine("echo [%DATE% %TIME%] apply-update: copy failure recovered from ${PcPendingUpdate.BACKUP_DIR_NAME}; staging kept for inspection >> \"%LOG%\"")
         appendLine("goto end")
         appendLine(":backupfailed")
         appendLine("echo [%DATE% %TIME%] apply-update: backup FAILED - update NOT applied, current version untouched, staging kept for inspection >> \"%LOG%\"")
-        appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
+        if (relaunch) {
+            appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
+        }
         appendLine("goto end")
         appendLine(":copied")
-        appendLine("echo [%DATE% %TIME%] apply-update: mirror swap complete on attempt %TRIES%; cleaning up and relaunching >> \"%LOG%\"")
+        if (relaunch) {
+            appendLine("echo [%DATE% %TIME%] apply-update: mirror swap complete on attempt %TRIES%; cleaning up and relaunching >> \"%LOG%\"")
+        } else {
+            appendLine("echo [%DATE% %TIME%] apply-update: mirror swap complete on attempt %TRIES%; cleaning up >> \"%LOG%\"")
+        }
         appendLine("rmdir /S /Q \"$stagingDirName\"")
         // O6 (D-O6-6, pass 2): the downloaded zip is KEPT under a
         // fixed name (linkpoint-previous-update.zip) for inspection /
@@ -553,55 +616,64 @@ object Updater {
         appendLine("move /Y \"$zipName\" \"${PcPendingUpdate.KEPT_ZIP_NAME}\" >nul 2>&1")
         if (newVersion != null) {
             appendLine("echo $newVersion> \"${PcPendingUpdate.FILE_NAME}\"")
-            val markerName = PcFirstRunMarker.fileName(newVersion)
-            appendLine("set MARKER=$markerName")
-            appendLine("set \"WATCH_IMAGE=LinkpointPC.exe\"")
-            appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (set \"WATCH_IMAGE=javaw.exe\"& start \"\" \"LinkpointPC.bat\" --from-updater)")
-            appendLine("echo [%DATE% %TIME%] apply-update: update applied and relaunched; watchdog polling up to 60s for %MARKER% >> \"%LOG%\"")
-            appendLine("set NEW_PID=")
-            appendLine("set /a WATCH=0")
-            appendLine(":watchloop")
-            appendLine("if exist \"%MARKER%\" goto watch_ok")
-            appendLine("if defined NEW_PID goto watch_check_pid")
-            appendLine("for /f \"tokens=2 delims=,\" %%P in ('tasklist /FI \"IMAGENAME eq %WATCH_IMAGE%\" /FO CSV /NH 2^>nul') do set NEW_PID=%%~P")
-            appendLine("if defined NEW_PID echo [%DATE% %TIME%] apply-update: watchdog captured relaunched PID %NEW_PID% >> \"%LOG%\"")
-            appendLine("if defined NEW_PID goto watch_check_pid")
-            appendLine("if %WATCH% GEQ 5 goto watch_crashed")
-            appendLine("goto watch_sleep")
-            appendLine(":watch_check_pid")
-            appendLine("tasklist /FI \"PID eq %NEW_PID%\" /NH 2>nul | findstr /C:\" %NEW_PID% \" >nul")
-            appendLine("if errorlevel 1 goto watch_crashed")
-            appendLine(":watch_sleep")
-            appendLine("set /a WATCH+=1")
-            appendLine("if %WATCH% GEQ 60 goto watch_timeout")
-            appendLine("timeout /t 1 /nobreak >nul")
-            appendLine("goto watchloop")
-            appendLine(":watch_ok")
-            appendLine("echo [%DATE% %TIME%] apply-update: watchdog saw %MARKER% after %WATCH%s - update verified >> \"%LOG%\"")
-            appendLine("del \"%~f0\" & exit /b 0")
-            appendLine(":watch_timeout")
-            appendLine("if exist \"%MARKER%\" goto watch_ok")
-            appendLine("if defined NEW_PID (")
-            appendLine("  tasklist /FI \"PID eq %NEW_PID%\" /NH 2>nul | findstr /C:\" %NEW_PID% \" >nul")
-            appendLine("  if not errorlevel 1 (")
-            appendLine("    echo [%DATE% %TIME%] apply-update: watchdog timed out after %WATCH%s while PID %NEW_PID% is still running - keeping ${PcPendingUpdate.BACKUP_DIR_NAME} for recovery >> \"%LOG%\"")
-            appendLine("    del \"%~f0\" & exit /b 0")
-            appendLine("  )")
-            appendLine(")")
-            appendLine(":watch_crashed")
-            appendLine("if exist \"%MARKER%\" goto watch_ok")
-            appendLine("echo [%DATE% %TIME%] apply-update: watchdog detected startup failure without %MARKER% after %WATCH%s - restoring ${PcPendingUpdate.BACKUP_DIR_NAME} and relaunching prior version >> \"%LOG%\"")
-            appendLine("call :restore_backup")
-            appendLine("del /F /Q \"${PcPendingUpdate.FILE_NAME}\" 2>nul")
-            appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
-            appendLine("echo [%DATE% %TIME%] apply-update: watchdog restored prior version and relaunched >> \"%LOG%\"")
-            appendLine("del \"%~f0\" & exit /b 0")
+            if (relaunch) {
+                val markerName = PcFirstRunMarker.fileName(newVersion)
+                appendLine("set MARKER=$markerName")
+                appendLine("set \"WATCH_IMAGE=LinkpointPC.exe\"")
+                appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (set \"WATCH_IMAGE=javaw.exe\"& start \"\" \"LinkpointPC.bat\" --from-updater)")
+                appendLine("echo [%DATE% %TIME%] apply-update: update applied and relaunched; watchdog polling up to 60s for %MARKER% >> \"%LOG%\"")
+                appendLine("set NEW_PID=")
+                appendLine("set /a WATCH=0")
+                appendLine(":watchloop")
+                appendLine("if exist \"%MARKER%\" goto watch_ok")
+                appendLine("if defined NEW_PID goto watch_check_pid")
+                appendLine("for /f \"tokens=2 delims=,\" %%P in ('tasklist /FI \"IMAGENAME eq %WATCH_IMAGE%\" /FO CSV /NH 2^>nul') do set NEW_PID=%%~P")
+                appendLine("if defined NEW_PID echo [%DATE% %TIME%] apply-update: watchdog captured relaunched PID %NEW_PID% >> \"%LOG%\"")
+                appendLine("if defined NEW_PID goto watch_check_pid")
+                appendLine("if %WATCH% GEQ 5 goto watch_crashed")
+                appendLine("goto watch_sleep")
+                appendLine(":watch_check_pid")
+                appendLine("tasklist /FI \"PID eq %NEW_PID%\" /NH 2>nul | findstr /C:\" %NEW_PID% \" >nul")
+                appendLine("if errorlevel 1 goto watch_crashed")
+                appendLine(":watch_sleep")
+                appendLine("set /a WATCH+=1")
+                appendLine("if %WATCH% GEQ 60 goto watch_timeout")
+                appendLine("timeout /t 1 /nobreak >nul")
+                appendLine("goto watchloop")
+                appendLine(":watch_ok")
+                appendLine("echo [%DATE% %TIME%] apply-update: watchdog saw %MARKER% after %WATCH%s - update verified >> \"%LOG%\"")
+                appendLine("del \"%~f0\" & exit /b 0")
+                appendLine(":watch_timeout")
+                appendLine("if exist \"%MARKER%\" goto watch_ok")
+                appendLine("if defined NEW_PID (")
+                appendLine("  tasklist /FI \"PID eq %NEW_PID%\" /NH 2>nul | findstr /C:\" %NEW_PID% \" >nul")
+                appendLine("  if not errorlevel 1 (")
+                appendLine("    echo [%DATE% %TIME%] apply-update: watchdog timed out after %WATCH%s while PID %NEW_PID% is still running - keeping ${PcPendingUpdate.BACKUP_DIR_NAME} for recovery >> \"%LOG%\"")
+                appendLine("    del \"%~f0\" & exit /b 0")
+                appendLine("  )")
+                appendLine(")")
+                appendLine(":watch_crashed")
+                appendLine("if exist \"%MARKER%\" goto watch_ok")
+                appendLine("echo [%DATE% %TIME%] apply-update: watchdog detected startup failure without %MARKER% after %WATCH%s - restoring ${PcPendingUpdate.BACKUP_DIR_NAME} and relaunching prior version >> \"%LOG%\"")
+                appendLine("call :restore_backup")
+                appendLine("del /F /Q \"${PcPendingUpdate.FILE_NAME}\" 2>nul")
+                appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
+                appendLine("echo [%DATE% %TIME%] apply-update: watchdog restored prior version and relaunched >> \"%LOG%\"")
+                appendLine("del \"%~f0\" & exit /b 0")
+            } else {
+                appendLine("echo [%DATE% %TIME%] apply-update: update applied (no relaunch) >> \"%LOG%\"")
+                appendLine("del \"%~f0\" & exit /b 0")
+            }
         } else {
-            // 6.0.4: releases are built on GitHub Actions and ship a real
-            // LinkpointPC.exe (jpackage app-image) next to the .bat — prefer
-            // the exe, fall back to the bat for older zip-only installs.
-            appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
-            appendLine("echo [%DATE% %TIME%] apply-update: update applied and relaunched >> \"%LOG%\"")
+            if (relaunch) {
+                // 6.0.4: releases are built on GitHub Actions and ship a real
+                // LinkpointPC.exe (jpackage app-image) next to the .bat — prefer
+                // the exe, fall back to the bat for older zip-only installs.
+                appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
+                appendLine("echo [%DATE% %TIME%] apply-update: update applied and relaunched >> \"%LOG%\"")
+            } else {
+                appendLine("echo [%DATE% %TIME%] apply-update: update applied (no relaunch) >> \"%LOG%\"")
+            }
             appendLine("del \"%~f0\" & exit /b 0")
         }
         appendLine(":end")
@@ -675,13 +747,16 @@ object Updater {
     }
 }
 
+/** Bounded timeout for graceful session logout before launching apply-update.bat (well below its 120 s PID wait). */
+const val UPDATE_LOGOUT_TIMEOUT_MS = 10_000L
+
 /**
  * Self-update controller states (mirror cycle 76, C4 — the Android
  * UpdateController states, Swing-shaped). The Android
  * `NeedsInstallPermission` state has NO Windows analogue and is NOT
  * ported: Windows has no per-app install grant. The bridge's
  * equivalent is the apply-script launch-failure path in
- * [downloadAndApply], which already keeps the app running with an
+ * [PcUpdateController.applyNow], which keeps the app running with an
  * error dialog — so a later reader must not "find" a missing state
  * here and invent one.
  */
@@ -691,6 +766,14 @@ sealed class PcUpdateState {
     data class UpToDate(val version: String) : PcUpdateState()
     data class Available(val release: PcReleaseInfo, val currentVersion: String) : PcUpdateState()
     data class Downloading(val release: PcReleaseInfo, val downloaded: Long, val total: Long) : PcUpdateState()
+    data class ReadyToInstall(
+        val release: PcReleaseInfo,
+        val version: String,
+        val installDir: File,
+        val stagingDir: File,
+        val zipFile: File,
+        val installOnExit: Boolean = false,
+    ) : PcUpdateState()
     data class Failed(val message: String, val release: PcReleaseInfo? = null) : PcUpdateState()
 }
 
@@ -701,14 +784,34 @@ fun pcUpdateStatusText(state: PcUpdateState): String = when (state) {
     is PcUpdateState.UpToDate -> "You're on the latest version — v${state.version}"
     is PcUpdateState.Available -> "Linkpoint ${state.release.tag} available"
     is PcUpdateState.Downloading -> "Downloading ${state.release.tag} — ${pcDownloadPercent(state.downloaded, state.total)}%"
+    is PcUpdateState.ReadyToInstall ->
+        if (state.installOnExit) "Linkpoint v${state.version} will install on exit"
+        else "Linkpoint v${state.version} ready to install"
     is PcUpdateState.Failed -> "Update check failed — click to retry"
+}
+
+private fun defaultLaunchApplyScript(installDir: File, scriptText: String): Boolean {
+    val script = File(installDir, "apply-update.bat")
+    AtomicFiles.writeText(script, scriptText)
+    AppLog.info("apply-update.bat written; launching handover script")
+    return try {
+        ProcessBuilder("cmd", "/c", "apply-update.bat")
+            .directory(installDir)
+            .start()
+        true
+    } catch (e: Exception) {
+        AppLog.error("apply-update.bat could not be launched — update staged but NOT applied", e)
+        false
+    }
 }
 
 /**
  * Self-update controller (mirror cycle 76, C4 — the Android
  * UpdateController port, Swing-shaped). One instance per login window;
  * the session window shares its login window's instance (passed at
- * construction). Network runs on daemon threads, dialogs and state
+ * construction) and passes it back on logout so a staged update
+ * survives logout without re-downloading. Network and extraction run
+ * on daemon threads without blocking UI input; dialogs and state
  * notifications come back on the EDT.
  *
  *  - [checkAuto]: once per launch, 6 h throttle keyed on
@@ -718,9 +821,13 @@ fun pcUpdateStatusText(state: PcUpdateState): String = when (state) {
  *    still counts as checked for the next six hours — the manual
  *    button always works.
  *  - [checkManual]: ignores the throttle and the skip list, reports
- *    UpToDate or plain-language Failed with Retry.
+ *    UpToDate or plain-language Failed with Retry (or re-opens the
+ *    ready prompt if an update is already staged).
  *  - [skip] records the tag; a newer tag is never hidden by a skip.
- *  - [dismiss] closes the gate (never during a download).
+ *  - [dismiss] closes the gate (never during a download) and cleans up
+ *    any dismissed staged update.
+ *  - [cancelDownload] stops an in-flight download, deletes partial
+ *    files, and returns to Idle.
  *  - [retry] re-downloads when the failure had a release, else
  *    re-checks.
  *  - [busy] blocks overlapping check/download, mirroring Android.
@@ -733,13 +840,52 @@ fun shouldShowUpdateGatePrompt(manual: Boolean, canShowPrompt: Boolean): Boolean
 class PcUpdateController(
     private val getConfig: () -> AppConfig,
     private val saveConfig: (AppConfig) -> Unit,
+    private val launchApplyScript: (File, String) -> Boolean = ::defaultLaunchApplyScript,
+    private val exitApp: (Int) -> Unit = {
+        AppConfig.flush()
+        kotlin.system.exitProcess(it)
+    },
+    private val logoutTimeoutMs: Long = UPDATE_LOGOUT_TIMEOUT_MS,
+    private val showErrorMessage: (java.awt.Component?, String, String) -> Unit = { owner, message, title ->
+        if (!java.awt.GraphicsEnvironment.isHeadless()) {
+            JOptionPane.showMessageDialog(owner, message, title, JOptionPane.ERROR_MESSAGE)
+        }
+    },
 ) {
     @Volatile
     var state: PcUpdateState = PcUpdateState.Idle
         private set
 
-    /** The session window's inline status line, notified on the EDT after every state change; null on the login window. */
+    /** Inline status listener notified on the EDT after every state change. */
     var statusListener: ((PcUpdateState) -> Unit)? = null
+
+    /**
+     * Active session graceful shutdown hook registered by [SessionWindow]
+     * on open and cleared on logout or window disposal. Invoked before
+     * launching `apply-update.bat` and exiting when the user chooses
+     * Restart now.
+     */
+    @Volatile
+    private var sessionShutdownHook: ((timeoutMs: Long, onComplete: () -> Unit) -> Unit)? = null
+
+    @Volatile
+    private var activeCancelFlag: AtomicBoolean? = null
+
+    @Volatile
+    var pendingInstallOnExit: Boolean = false
+        private set
+
+    private val applyInProgress = AtomicBoolean(false)
+
+    fun registerSessionShutdownHook(hook: (timeoutMs: Long, onComplete: () -> Unit) -> Unit) {
+        sessionShutdownHook = hook
+    }
+
+    fun clearSessionShutdownHook() {
+        sessionShutdownHook = null
+    }
+
+    fun hasSessionShutdownHook(): Boolean = sessionShutdownHook != null
 
     fun busy(): Boolean = state is PcUpdateState.Checking || state is PcUpdateState.Downloading
 
@@ -756,7 +902,7 @@ class PcUpdateController(
         owner: java.awt.Component?,
         canShowPrompt: () -> Boolean = { true },
     ) {
-        if (busy()) return
+        if (busy() || state is PcUpdateState.ReadyToInstall) return
         val now = System.currentTimeMillis()
         if (!shouldAutoCheck(now)) return
         saveConfig(getConfig().copy(updateLastCheckMs = now))
@@ -766,17 +912,170 @@ class PcUpdateController(
     /** Manual check: ignores the throttle and the skip list. Wired to both "Check for Updates" buttons. */
     fun checkManual(owner: java.awt.Component?) {
         if (busy()) return
+        val ready = state as? PcUpdateState.ReadyToInstall
+        if (ready != null) {
+            promptReadyToInstall(owner)
+            return
+        }
         runCheck(owner, manual = true)
     }
 
     fun skip(tag: String) {
         saveConfig(getConfig().copy(updateSkippedTag = tag))
+        pendingInstallOnExit = false
         setState(PcUpdateState.Idle)
     }
 
     fun dismiss() {
         if (state is PcUpdateState.Downloading) return
+        val ready = state as? PcUpdateState.ReadyToInstall
+        if (ready != null) {
+            runCatching { ready.stagingDir.deleteRecursively() }
+            runCatching { ready.zipFile.delete() }
+        }
+        pendingInstallOnExit = false
         setState(PcUpdateState.Idle)
+    }
+
+    /** Cancel an active background download, delete partial files, and return to Idle. */
+    fun cancelDownload(): Boolean {
+        if (state !is PcUpdateState.Downloading) return false
+        activeCancelFlag?.set(true)
+        activeCancelFlag = null
+        pendingInstallOnExit = false
+        setState(PcUpdateState.Idle)
+        AppLog.info("update download cancelled by user")
+        return true
+    }
+
+    /** Mark the verified staged update to be applied when the user exits naturally. */
+    fun deferInstallOnExit(): Boolean {
+        val ready = state as? PcUpdateState.ReadyToInstall ?: return false
+        pendingInstallOnExit = true
+        setState(ready.copy(installOnExit = true))
+        AppLog.info("update ${ready.version} deferred to install on exit")
+        return true
+    }
+
+    /**
+     * Launch the deferred `apply-update.bat` in no-relaunch mode if the user
+     * previously selected Install on exit. Called by `windowClosing` AFTER
+     * graceful session teardown and `ChatHistoryArchiveStore.saveAll` finish.
+     */
+    fun applyDeferredOnExit(): Boolean {
+        if (!pendingInstallOnExit) return false
+        val ready = state as? PcUpdateState.ReadyToInstall ?: return false
+        if (!applyInProgress.compareAndSet(false, true)) return false
+        pendingInstallOnExit = false
+        val scriptText = Updater.applyScriptText(
+            ProcessHandle.current().pid(),
+            ready.stagingDir.name,
+            ready.zipFile.name,
+            ready.version,
+            relaunch = false,
+        )
+        AppLog.info("update ${ready.version} staged; handing over to apply-update.bat on exit (no relaunch)")
+        val launched = launchApplyScript(ready.installDir, scriptText)
+        if (!launched) {
+            applyInProgress.set(false)
+        }
+        return launched
+    }
+
+    /**
+     * Immediately apply the staged update: if an active session shutdown hook
+     * is registered, runs graceful session teardown (with bounded logout
+     * timeout) first, then launches `apply-update.bat` (with relaunch) and
+     * exits cleanly.
+     */
+    fun applyNow(owner: java.awt.Component?) {
+        val ready = state as? PcUpdateState.ReadyToInstall ?: return
+        if (!applyInProgress.compareAndSet(false, true)) return
+        pendingInstallOnExit = false
+        val performHandover = {
+            val scriptText = Updater.applyScriptText(
+                ProcessHandle.current().pid(),
+                ready.stagingDir.name,
+                ready.zipFile.name,
+                ready.version,
+                relaunch = true,
+            )
+            AppLog.info("update ${ready.version} staged; handing over to apply-update.bat")
+            val launched = launchApplyScript(ready.installDir, scriptText)
+            if (launched) {
+                AppLog.info("apply-update.bat launched; exiting so it can swap the files")
+                exitApp(0)
+            } else {
+                applyInProgress.set(false)
+                showErrorMessage(
+                    owner,
+                    "The update is downloaded, but the install script could not be started.\n" +
+                        "Linkpoint will stay on $LINKPOINT_PC_VERSION. The staged update is kept in\n" +
+                        "the update-staging folder — see linkpoint-pc.log for the launch error.",
+                    "Update not applied",
+                )
+            }
+        }
+        val hook = sessionShutdownHook
+        if (hook != null) {
+            val completed = AtomicBoolean(false)
+            hook(logoutTimeoutMs) {
+                if (completed.compareAndSet(false, true)) {
+                    performHandover()
+                }
+            }
+        } else {
+            performHandover()
+        }
+    }
+
+    /** Show the ready-to-install choices for the currently staged update. */
+    fun promptReadyToInstall(owner: java.awt.Component?) {
+        val ready = state as? PcUpdateState.ReadyToInstall ?: return
+        if (java.awt.GraphicsEnvironment.isHeadless()) return
+        if (hasSessionShutdownHook()) {
+            val options = arrayOf("Restart now", "Install on exit", "Later")
+            val choice = JOptionPane.showOptionDialog(
+                owner,
+                "Linkpoint ${ready.version} is downloaded and verified.\n" +
+                    "Restart now to install it after saving chat history and logging out, " +
+                    "or choose Install on exit to apply it when you close Linkpoint.",
+                "Update ready", JOptionPane.DEFAULT_OPTION, JOptionPane.INFORMATION_MESSAGE,
+                null, options, options[0],
+            )
+            when (choice) {
+                0 -> applyNow(owner)
+                1 -> deferInstallOnExit()
+                else -> Unit
+            }
+        } else {
+            val options = arrayOf("Restart now", "Install on exit", "Dismiss")
+            val choice = JOptionPane.showOptionDialog(
+                owner,
+                "Linkpoint ${ready.version} is downloaded and verified.\n" +
+                    "Restart now to install it, install on exit, or dismiss the staged update.",
+                "Update ready", JOptionPane.DEFAULT_OPTION, JOptionPane.INFORMATION_MESSAGE,
+                null, options, options[0],
+            )
+            when (choice) {
+                0 -> applyNow(owner)
+                1 -> deferInstallOnExit()
+                2 -> dismiss()
+                else -> Unit
+            }
+        }
+    }
+
+    internal fun setReadyToInstallForTest(ready: PcUpdateState.ReadyToInstall) {
+        pendingInstallOnExit = ready.installOnExit
+        setState(ready)
+    }
+
+    internal fun setDownloadingForTest(release: PcReleaseInfo, downloaded: Long, total: Long): AtomicBoolean {
+        val flag = AtomicBoolean(false)
+        activeCancelFlag = flag
+        setState(PcUpdateState.Downloading(release, downloaded, total))
+        return flag
     }
 
     fun retry(owner: java.awt.Component?) {
@@ -978,6 +1277,12 @@ class PcUpdateController(
         }
     }
 
+    /**
+     * Download [release], verify size + SHA-256, and extract into
+     * `update-staging/` on a background thread without blocking the UI.
+     * Transitions to [PcUpdateState.ReadyToInstall] on success so the user
+     * can restart now or install on exit.
+     */
     fun downloadRelease(owner: java.awt.Component?, release: PcReleaseInfo) {
         if (busy()) return
         val info = release.toUpdateInfo()
@@ -989,22 +1294,115 @@ class PcUpdateController(
             showUpdateFailedDialog(owner, message)
             return
         }
+        if (!isValidReleaseVersion(info.version)) {
+            AppLog.info("update refused: invalid release version '${info.version}'")
+            setState(PcUpdateState.Failed("Update refused: invalid release version.", release))
+            return
+        }
         val installDir = AppDataPaths.installDir()
-        setState(PcUpdateState.Downloading(release, 0, release.zip?.sizeBytes ?: -1))
-        downloadAndApply(
-            owner, installDir, info,
-            expectedSizeBytes = release.zip?.sizeBytes ?: -1,
-            onProgressBytes = { done, total -> setState(PcUpdateState.Downloading(release, done, total)) },
-            onFailed = {
-                setState(
-                    PcUpdateState.Failed(
-                        "The update could not be downloaded or did not verify — nothing was changed.",
-                        release,
-                    ),
+        val zipFile = File(installDir, "linkpoint-update-${info.version}.zip")
+        val zipInsideInstallDir = runCatching {
+            zipFile.canonicalFile.parentFile == installDir.canonicalFile
+        }.getOrDefault(false)
+        if (!zipInsideInstallDir) {
+            AppLog.info("update refused: zip path escapes install directory")
+            setState(PcUpdateState.Failed("Update refused: zip path escapes install directory.", release))
+            return
+        }
+        val stagingDir = File(installDir, "update-staging")
+        val expectedSizeBytes = release.zip?.sizeBytes ?: -1L
+        val cancelFlag = AtomicBoolean(false)
+        activeCancelFlag = cancelFlag
+        pendingInstallOnExit = false
+        setState(PcUpdateState.Downloading(release, 0, expectedSizeBytes))
+        Thread {
+            var ok = Updater.download(
+                info.downloadUrl,
+                zipFile,
+                onProgress = {},
+                onBytes = { done, total ->
+                    if (!cancelFlag.get()) {
+                        setState(PcUpdateState.Downloading(release, done, total))
+                    }
+                },
+                isCancelled = { cancelFlag.get() },
+            )
+            if (cancelFlag.get()) {
+                runCatching { zipFile.delete() }
+                runCatching { stagingDir.deleteRecursively() }
+                if (activeCancelFlag === cancelFlag) activeCancelFlag = null
+                setState(PcUpdateState.Idle)
+                return@Thread
+            }
+            if (ok && expectedSizeBytes >= 0 && zipFile.length() != expectedSizeBytes) {
+                AppLog.info(
+                    "update download size mismatch — got ${zipFile.length()} bytes, expected $expectedSizeBytes — refusing to apply it",
                 )
-            },
-            onRetry = { downloadRelease(owner, release) },
-        )
+                zipFile.delete()
+                ok = false
+            }
+            if (ok && !cancelFlag.get() && sha256Hex(zipFile) != info.sha256) {
+                AppLog.info("update download failed its SHA-256 check — refusing to apply it")
+                zipFile.delete()
+                ok = false
+            }
+            if (ok && !cancelFlag.get()) {
+                val payloadViolations = payloadStateViolationsInZip(zipFile)
+                if (payloadViolations.isNotEmpty()) {
+                    AppLog.info(
+                        "update download failed payload audit (${payloadViolations.size} disallowed entry/entries, first=${payloadViolations.first()}) — refusing to apply it",
+                    )
+                    zipFile.delete()
+                    ok = false
+                }
+            }
+            if (ok && !cancelFlag.get()) {
+                ok = Updater.extractZip(zipFile, stagingDir)
+            }
+            if (cancelFlag.get()) {
+                runCatching { zipFile.delete() }
+                runCatching { stagingDir.deleteRecursively() }
+                if (activeCancelFlag === cancelFlag) activeCancelFlag = null
+                setState(PcUpdateState.Idle)
+                return@Thread
+            }
+            val staged = ok
+            SwingUtilities.invokeLater {
+                if (activeCancelFlag === cancelFlag) activeCancelFlag = null
+                if (cancelFlag.get()) {
+                    runCatching { zipFile.delete() }
+                    runCatching { stagingDir.deleteRecursively() }
+                    setState(PcUpdateState.Idle)
+                    return@invokeLater
+                }
+                if (!staged) {
+                    runCatching { zipFile.delete() }
+                    runCatching { stagingDir.deleteRecursively() }
+                    val message =
+                        "The update could not be downloaded or did not verify — nothing was changed.\n" +
+                            "Your current Linkpoint $LINKPOINT_PC_VERSION is untouched."
+                    setState(
+                        PcUpdateState.Failed(
+                            "The update could not be downloaded or did not verify — nothing was changed.",
+                            release,
+                        ),
+                    )
+                    showUpdateFailedDialog(owner, message)
+                } else {
+                    val ready = PcUpdateState.ReadyToInstall(
+                        release = release,
+                        version = info.version,
+                        installDir = installDir,
+                        stagingDir = stagingDir,
+                        zipFile = zipFile,
+                        installOnExit = false,
+                    )
+                    AppLog.info("update ${info.version} downloaded, verified, and staged in ${stagingDir.name}")
+                    setState(ready)
+                    promptReadyToInstall(owner)
+                }
+            }
+        }.apply { isDaemon = true; name = "linkpoint-update-download" }.start()
     }
 }
 
@@ -1088,150 +1486,6 @@ class PcUpdateController(
             false
         }
     }
-
-/**
- * Download [info], verify it, and hand the swap to the apply script.
- * Safe to call from any window: the download runs off the EDT, dialogs
- * come back on it. On a confirmed, verified update the app exits and
- * the apply script finishes the swap and relaunches.
- *
- * [expectedSizeBytes] (≥ 0) is the Android size check the bridge
- * lacked: the downloaded byte count must equal the API-reported size,
- * or the partial file is deleted and the update fails. [onFailed] runs
- * on the EDT when the download/verify/extract fails; [onRetry] runs
- * when the user picks Retry on the failure dialog.
- */
-private fun downloadAndApply(
-    owner: java.awt.Component?,
-    installDir: File,
-    info: UpdateInfo,
-    expectedSizeBytes: Long = -1,
-    onProgressBytes: ((Long, Long) -> Unit)? = null,
-    onFailed: (() -> Unit)? = null,
-    onRetry: (() -> Unit)? = null,
-) {
-    if (!isValidReleaseVersion(info.version)) {
-        AppLog.info("update refused: invalid release version '${info.version}'")
-        onFailed?.invoke()
-        return
-    }
-    val zipFile = File(installDir, "linkpoint-update-${info.version}.zip")
-    val zipInsideInstallDir = runCatching {
-        zipFile.canonicalFile.parentFile == installDir.canonicalFile
-    }.getOrDefault(false)
-    if (!zipInsideInstallDir) {
-        AppLog.info("update refused: zip path escapes install directory")
-        onFailed?.invoke()
-        return
-    }
-    val stagingDir = File(installDir, "update-staging")
-    val bar = JProgressBar(0, 100).apply { isIndeterminate = true }
-    val dialog = JDialog(
-        javax.swing.SwingUtilities.getWindowAncestor(owner) as? java.awt.Frame,
-        "Updating Linkpoint", true,
-    )
-    dialog.contentPane.add(locLabel("pc.tpl.downloading_update", info.version), java.awt.BorderLayout.NORTH)
-    dialog.contentPane.add(bar, java.awt.BorderLayout.SOUTH)
-    dialog.setSize(360, 90)
-    dialog.setLocationRelativeTo(owner)
-    Thread {
-        var ok = Updater.download(info.downloadUrl, zipFile, { fraction ->
-            SwingUtilities.invokeLater {
-                if (fraction == null) {
-                    bar.isIndeterminate = true
-                } else {
-                    bar.isIndeterminate = false
-                    bar.value = (fraction * 100).toInt()
-                }
-            }
-        }, { done, total ->
-            onProgressBytes?.invoke(done, total)
-        })
-        if (ok && expectedSizeBytes >= 0 && zipFile.length() != expectedSizeBytes) {
-            AppLog.info(
-                "update download size mismatch — got ${zipFile.length()} bytes, expected $expectedSizeBytes — refusing to apply it",
-            )
-            zipFile.delete()
-            ok = false
-        }
-        if (ok && sha256Hex(zipFile) != info.sha256) {
-            AppLog.info("update download failed its SHA-256 check — refusing to apply it")
-            zipFile.delete()
-            ok = false
-        }
-        if (ok) {
-            val payloadViolations = payloadStateViolationsInZip(zipFile)
-            if (payloadViolations.isNotEmpty()) {
-                AppLog.info(
-                    "update download failed payload audit (${payloadViolations.size} disallowed entry/entries, first=${payloadViolations.first()}) — refusing to apply it",
-                )
-                zipFile.delete()
-                ok = false
-            }
-        }
-        if (ok) ok = Updater.extractZip(zipFile, stagingDir)
-        val applied = ok
-        SwingUtilities.invokeLater {
-            dialog.isVisible = false
-            dialog.dispose()
-            if (!applied) {
-                zipFile.delete()
-                onFailed?.invoke()
-                val options = arrayOf("Retry", "Dismiss")
-                val choice = JOptionPane.showOptionDialog(
-                    owner,
-                    "The update could not be downloaded or did not verify — nothing was changed.\n" +
-                        "Your current Linkpoint $LINKPOINT_PC_VERSION is untouched.",
-                    "Update failed", JOptionPane.DEFAULT_OPTION, JOptionPane.ERROR_MESSAGE,
-                    null, options, options[0],
-                )
-                if (choice == 0) onRetry?.invoke()
-            } else {
-                val script = File(installDir, "apply-update.bat")
-                AtomicFiles.writeText(script,
-                    Updater.applyScriptText(ProcessHandle.current().pid(), stagingDir.name, zipFile.name, info.version),
-                )
-                AppLog.info("update ${info.version} staged; handing over to apply-update.bat")
-                JOptionPane.showMessageDialog(
-                    owner,
-                    "Linkpoint ${info.version} is downloaded and verified.\n" +
-                        "Linkpoint will now close, install it, and restart.",
-                    "Update ready", JOptionPane.INFORMATION_MESSAGE,
-                )
-                // The handover itself is logged only once it is proven:
-                // before 6.0.2 the "handing over" line was written BEFORE
-                // this launch and a failed launch was swallowed by
-                // runCatching, so the app exited, nothing applied, and the
-                // log still read as if the update had been handed over
-                // (Joe's 2026-11-30 log, 14:44:19 — no relaunch followed).
-                // A failed launch now keeps the app running and says so.
-                val launched = try {
-                    ProcessBuilder("cmd", "/c", "apply-update.bat")
-                        .directory(installDir)
-                        .start()
-                    true
-                } catch (e: Exception) {
-                    AppLog.error("apply-update.bat could not be launched — update staged but NOT applied", e)
-                    false
-                }
-                if (launched) {
-                    AppLog.info("apply-update.bat launched; exiting so it can swap the files")
-                    AppConfig.flush()
-                    kotlin.system.exitProcess(0)
-                } else {
-                    JOptionPane.showMessageDialog(
-                        owner,
-                        "The update is downloaded, but the install script could not be started.\n" +
-                            "Linkpoint will stay on $LINKPOINT_PC_VERSION. The staged update is kept in\n" +
-                            "the update-staging folder — see linkpoint-pc.log for the launch error.",
-                        "Update not applied", JOptionPane.ERROR_MESSAGE,
-                    )
-                }
-            }
-        }
-    }.apply { isDaemon = true; name = "linkpoint-update-download" }.start()
-    dialog.isVisible = true
-}
 
 // ---- O6 first-run marker + kept-copy rollback (D-O6-6, pass 2) ---------------
 //
