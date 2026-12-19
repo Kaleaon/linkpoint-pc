@@ -461,6 +461,7 @@ class ProfilePanel(
     private val session: ViewerSession,
     private val onStatus: (String) -> Unit = {},
     private val onPayResident: (Uuid) -> Unit = {},
+    private val onShareWithResident: (Uuid, String) -> Unit = { _, _ -> },
     private val onTeleportPick: ((ProfilePickDetail) -> TeleportResolution)? = null,
 ) : JPanel(BorderLayout()) {
 
@@ -469,6 +470,7 @@ class ProfilePanel(
     private val uuidField = PcAccessibleControls.accessibleTextField("Avatar UUID")
     private val loadButton = JButton(PcStrings.desktop("Load profile"))
     private val payButton = JButton(PcStrings.desktop("Pay L$…"))
+    private val shareButton = JButton(PcStrings.desktop("Share item…"))
     private val profileArea = JTextArea()
     private val pickModel = DefaultListModel<String>()
     private val pickList = JList(pickModel)
@@ -488,6 +490,7 @@ class ProfilePanel(
         val formEast = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0))
         formEast.add(loadButton)
         formEast.add(payButton)
+        formEast.add(shareButton)
         form.add(formEast, BorderLayout.EAST)
         add(form, BorderLayout.NORTH)
 
@@ -528,6 +531,11 @@ class ProfilePanel(
         payButton.addActionListener {
             val id = currentAvatar ?: return@addActionListener
             onPayResident(id)
+        }
+        shareButton.isEnabled = false
+        shareButton.addActionListener {
+            val id = currentAvatar ?: return@addActionListener
+            onShareWithResident(id, session.nameOf(id) ?: id.toString())
         }
         pickList.addListSelectionListener { e ->
             if (e.valueIsAdjusting) return@addListSelectionListener
@@ -605,6 +613,7 @@ class ProfilePanel(
                     loading = false
                     loadButton.isEnabled = true
                     payButton.isEnabled = currentAvatar != null
+                    shareButton.isEnabled = currentAvatar != null
                 }
             }
         }
