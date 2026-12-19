@@ -2553,6 +2553,7 @@ object SelfTest {
         runO3LoginScreenChecks()
         runModernizationChecks()
         runO4NewPanelsChecks()
+        runOutfitsAndInventoryParityChecks()
         runSessionShellChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
@@ -4526,6 +4527,235 @@ object SelfTest {
             )
             check("slurl c74: SLurl destination label is Region (x, y, z)", TeleportPanel.slurlDestinationLabel(sl) == "Welcome Hub (100, 200, 35)")
         }
+        fun runProtocolIpcChecks() {
+            // ---- CLI parsing: --slurl <url>, --slurl=<url>, bare positional URIs, protocol flags ----
+            val pFlagSpace = parseLaunchArgs(arrayOf("--slurl", "secondlife://Ahern/10/20/30"))
+            check("protocol cli: --slurl <url> parses", pFlagSpace.slurl == "secondlife://Ahern/10/20/30")
+            val pFlagEq = parseLaunchArgs(arrayOf("--slurl=sl://Welcome%20Hub/128/128/25"))
+            check("protocol cli: --slurl=<url> parses", pFlagEq.slurl == "sl://Welcome%20Hub/128/128/25")
+            val pPosSl = parseLaunchArgs(arrayOf("secondlife://Ahern/1/2/3"))
+            check("protocol cli: bare positional secondlife:// parses", pPosSl.slurl == "secondlife://Ahern/1/2/3")
+            val pPosShort = parseLaunchArgs(arrayOf("SL://Ahern/1/2/3"))
+            check("protocol cli: bare positional SL:// parses case-insensitively", pPosShort.slurl == "SL://Ahern/1/2/3")
+            val pPosHop = parseLaunchArgs(arrayOf("hop://grid.osgrid.org:8002/Wright%20Plaza/128/128/24"))
+            check("protocol cli: bare positional hop:// parses", pPosHop.slurl == "hop://grid.osgrid.org:8002/Wright%20Plaza/128/128/24")
+            val pPosNonSlurl = parseLaunchArgs(arrayOf("Ahern", "https://example.com/foo"))
+            check("protocol cli: non-SLurl positional args are ignored", pPosNonSlurl.slurl == null)
+            val pReg = parseLaunchArgs(arrayOf("--register-protocols"))
+            check("protocol cli: --register-protocols flag parsed", pReg.registerProtocols && !pReg.unregisterProtocols)
+            val pUnreg = parseLaunchArgs(arrayOf("--unregister-protocols"))
+            check("protocol cli: --unregister-protocols flag parsed", pUnreg.unregisterProtocols && !pUnreg.registerProtocols)
+
+            // ---- Registry command formatting, .reg escaping, ownership & fake backend ----
+            val exePath = """C:\Users\Alice\AppData\Local\LinkpointPC\LinkpointPC.exe"""
+            val expectedCmd = "\"$exePath\" --slurl \"%1\""
+            check("protocol reg: command format matches \"<exe>\" --slurl \"%1\"", PcProtocolRegistrar.formatRegistryCommand(exePath) == expectedCmd)
+            val regFile = PcProtocolRegistrar.buildRegisterRegFile(exePath)
+            check(
+                "protocol reg: .reg script writes HKCU\\Software\\Classes for secondlife, sl, hop with URL Protocol",
+                regFile.contains("Windows Registry Editor Version 5.00") &&
+                    regFile.contains("[HKEY_CURRENT_USER\\Software\\Classes\\secondlife\\shell\\open\\command]") &&
+                    regFile.contains("[HKEY_CURRENT_USER\\Software\\Classes\\sl\\shell\\open\\command]") &&
+                    regFile.contains("[HKEY_CURRENT_USER\\Software\\Classes\\hop\\shell\\open\\command]") &&
+                    regFile.contains("\"URL Protocol\"=\"\"") &&
+                    regFile.contains(PcProtocolRegistrar.escapeRegString(expectedCmd)),
+            )
+            check(
+                "protocol reg: reg query parser extracts REG_SZ value across locales",
+                RegExeRegistryBackend.parseRegQueryDefaultValue(
+                    "HKEY_CURRENT_USER\\Software\\Classes\\secondlife\\shell\\open\\command\n" +
+                        "    (Standard)    REG_SZ    $expectedCmd\n",
+                ) == expectedCmd,
+            )
+            check(
+                "protocol reg: ownership recognizes LinkpointPC.exe and ignores Firestorm",
+                PcProtocolRegistrar.isOwnedByLinkpoint(expectedCmd) &&
+                    PcProtocolRegistrar.isOwnedByLinkpoint("\"D:\\Portable\\LinkpointPC.exe\" --slurl \"%1\"") &&
+                    !PcProtocolRegistrar.isOwnedByLinkpoint("\"C:\\Program Files\\FirestormOS\\FirestormOS-Releasex64.exe\" -url \"%1\""),
+            )
+            // Fake in-memory registry backend to verify registerUnclaimed, moved install, and unregisterOwned.
+            val hkcuStore = linkedMapOf<String, String>()
+            val hkcrStore = linkedMapOf<String, String>()
+            val fakeBackend = object : WindowsRegistryBackend {
+                override val isWindows: Boolean = true
+                override fun queryCommand(root: String, scheme: String): String? = when (root) {
+                    PcProtocolRegistrar.HKCU_CLASSES_ROOT -> hkcuStore[scheme]
+                    PcProtocolRegistrar.HKCR_ROOT -> hkcuStore[scheme] ?: hkcrStore[scheme]
+                    else -> null
+                }
+                override fun importRegFile(regContent: String): Boolean {
+                    val headerRe = Regex("""\[HKEY_CURRENT_USER\\Software\\Classes\\([^\\\]]+)\\shell\\open\\command]""")
+                    val lines = regContent.lines()
+                    var currentScheme: String? = null
+                    for (line in lines) {
+                        val m = headerRe.matchEntire(line.trim())
+                        if (m != null) {
+                            currentScheme = m.groupValues[1]
+                        } else if (currentScheme != null && line.startsWith("@=\"") && line.endsWith("\"")) {
+                            val raw = line.substring(3, line.length - 1)
+                                .replace("\\\"", "\"")
+                                .replace("\\\\", "\\")
+                            hkcuStore[currentScheme] = raw
+                            currentScheme = null
+                        }
+                    }
+                    return true
+                }
+                override fun deleteHkcuScheme(scheme: String): Boolean = hkcuStore.remove(scheme) != null
+            }
+            // Pre-seed secondlife as owned by Firestorm in HKCR; sl and hop are unclaimed.
+            hkcrStore["secondlife"] = "\"C:\\Program Files\\Firestorm\\Firestorm.exe\" -url \"%1\""
+            val unclaimedRes = PcProtocolRegistrar.registerUnclaimed(exePath, fakeBackend)
+            check(
+                "protocol reg: first-run registerUnclaimed skips Firestorm-owned scheme and registers sl + hop",
+                unclaimedRes.ok &&
+                    unclaimedRes.affectedSchemes == listOf("sl", "hop") &&
+                    hkcuStore["secondlife"] == null &&
+                    hkcuStore["sl"] == expectedCmd &&
+                    hkcuStore["hop"] == expectedCmd,
+            )
+            // Explicit registerAll claims all three schemes.
+            val allRes = PcProtocolRegistrar.registerAll(exePath, fakeBackend)
+            val statusCurrent = PcProtocolRegistrar.inspectStatus(exePath, fakeBackend)
+            check(
+                "protocol reg: registerAll sets all three schemes to current exe path",
+                allRes.ok && statusCurrent.schemes.values.all { it == PcSchemeRegistrationState.REGISTERED_CURRENT },
+            )
+            // Moving portable folder detects REGISTERED_MOVED.
+            val movedExe = """D:\Portable\LinkpointPC\LinkpointPC.exe"""
+            val statusMoved = PcProtocolRegistrar.inspectStatus(movedExe, fakeBackend)
+            check(
+                "protocol reg: moved portable install reports REGISTERED_MOVED",
+                statusMoved.schemes.values.all { it == PcSchemeRegistrationState.REGISTERED_MOVED },
+            )
+            // Overwrite secondlife with Firestorm in HKCU, then unregisterOwned must leave Firestorm untouched.
+            hkcuStore["secondlife"] = "\"C:\\Program Files\\Firestorm\\Firestorm.exe\" -url \"%1\""
+            val unregRes = PcProtocolRegistrar.unregisterOwned(fakeBackend)
+            check(
+                "protocol reg: unregisterOwned removes only Linkpoint-owned keys and preserves Firestorm",
+                unregRes.ok &&
+                    unregRes.affectedSchemes == listOf("sl", "hop") &&
+                    hkcuStore["sl"] == null &&
+                    hkcuStore["hop"] == null &&
+                    hkcuStore["secondlife"]?.contains("Firestorm") == true,
+            )
+
+            // ---- Loopback IPC: valid handoff, token validation, malformed URI, >4 KiB cap, stale lockfile ----
+            val ipcDir = java.nio.file.Files.createTempDirectory("linkpoint-ipc-selftest").toFile()
+            val lockFile = java.io.File(ipcDir, PcIpcLockInfo.LOCK_FILE_NAME)
+            try {
+                // 1. Stale lockfile (unreachable closed port) is cleaned up and reported as STALE_CLEANED.
+                val deadPort = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
+                val staleToken = PcIpcLockInfo.generateToken()
+                check("protocol ipc: generated token is 64 hex chars (256-bit)", staleToken.length == 64)
+                AtomicFiles.writeText(lockFile, PcIpcLockInfo(port = deadPort, token = staleToken, pid = 999999L).serialize())
+                val staleRes = PcLoopbackIpcClient.tryForward("secondlife://Ahern/128/128/30", lockFile, timeoutMs = 500)
+                check(
+                    "protocol ipc: stale lockfile is cleaned up on failed connect",
+                    staleRes.status == PcIpcForwardStatus.STALE_CLEANED && !lockFile.exists(),
+                )
+
+                // 2. Corrupt lockfile is also cleaned up.
+                AtomicFiles.writeText(lockFile, "not-valid-lockfile")
+                val corruptRes = PcLoopbackIpcClient.tryForward("secondlife://Ahern/128/128/30", lockFile, timeoutMs = 500)
+                check(
+                    "protocol ipc: corrupt lockfile is cleaned up",
+                    corruptRes.status == PcIpcForwardStatus.STALE_CLEANED && !lockFile.exists(),
+                )
+
+                // 3. Live loopback server round-trip + security rejections.
+                val received = java.util.concurrent.CopyOnWriteArrayList<Pair<String, PcSlurlDestination>>()
+                val rejected = java.util.concurrent.CopyOnWriteArrayList<String>()
+                val server = PcLoopbackIpcServer(
+                    lockFile = lockFile,
+                    onSlurl = { raw, dest -> received.add(raw to dest) },
+                    onRejected = { reason -> rejected.add(reason) },
+                )
+                check("protocol ipc: server starts and writes lockfile", server.start() && lockFile.isFile && server.port > 0)
+                try {
+                    val parsedLock = PcIpcLockInfo.readFile(lockFile)
+                    check("protocol ipc: lockfile parses back port and token", parsedLock != null && parsedLock.port == server.port && parsedLock.token == server.token)
+
+                    // Valid token + valid SLurl -> FORWARDED.
+                    val okFwd = PcLoopbackIpcClient.tryForward("secondlife://Welcome%20Hub/100/200/35", lockFile, timeoutMs = 2000)
+                    check(
+                        "protocol ipc: valid token + SLurl forwards and dispatches parsed destination",
+                        okFwd.status == PcIpcForwardStatus.FORWARDED &&
+                            received.size == 1 &&
+                            received[0].second.region == "Welcome Hub" &&
+                            received[0].second.x == 100 && received[0].second.y == 200 && received[0].second.z == 35,
+                    )
+
+                    // Wrong token -> rejected (unauthorized), callback not invoked.
+                    val badTokenResp = java.net.Socket("127.0.0.1", server.port).use { sock ->
+                        sock.soTimeout = 2000
+                        sock.getOutputStream().write(("0".repeat(64) + "\tsecondlife://Ahern/10/20/30\n").toByteArray(Charsets.UTF_8))
+                        sock.getOutputStream().flush()
+                        sock.getInputStream().bufferedReader().readLine()
+                    }
+                    check(
+                        "protocol ipc: wrong token is rejected without invoking handler",
+                        badTokenResp == "ERR unauthorized" && received.size == 1,
+                    )
+
+                    // Valid token + malformed URI -> rejected (invalid_slurl), callback not invoked.
+                    val badUriFwd = PcLoopbackIpcClient.tryForward("javascript:alert(1)", lockFile, timeoutMs = 2000)
+                    check(
+                        "protocol ipc: malformed URI is rejected safely",
+                        badUriFwd.status == PcIpcForwardStatus.REJECTED_INVALID && received.size == 1,
+                    )
+
+                    // Payload > 4 KiB -> rejected (payload_too_large).
+                    val hugeResp = java.net.Socket("127.0.0.1", server.port).use { sock ->
+                        sock.soTimeout = 2000
+                        val huge = server.token + "\tsecondlife://Ahern/" + "a".repeat(PcLoopbackIpcServer.MAX_PAYLOAD_BYTES + 128) + "\n"
+                        sock.getOutputStream().write(huge.toByteArray(Charsets.UTF_8))
+                        sock.getOutputStream().flush()
+                        sock.getInputStream().bufferedReader().readLine()
+                    }
+                    check(
+                        "protocol ipc: payload exceeding 4 KiB is rejected",
+                        hugeResp == "ERR payload_too_large" && received.size == 1,
+                    )
+                } finally {
+                    server.stop()
+                }
+                check("protocol ipc: server stop deletes its own lockfile", !lockFile.exists())
+            } finally {
+                runCatching { lockFile.delete() }
+                runCatching { ipcDir.delete() }
+            }
+
+            // ---- External teleport confirmation prompt & grid mismatch warning ----
+            val agniDest = PcSlurlParser.parseUrl("secondlife://Ahern/128/128/25")!!
+            val sameGridPrompt = buildExternalTeleportPrompt(agniDest, "agni")
+            check(
+                "protocol prompt: unqualified SLurl has title 'Teleport to SLurl?' and no mismatch warning",
+                sameGridPrompt.title == "Teleport to SLurl?" &&
+                    !sameGridPrompt.hasGridMismatch &&
+                    sameGridPrompt.message.contains("Ahern (128, 128, 25)"),
+            )
+            val osgridDest = PcSlurlParser.parseUrl("hop://grid.osgrid.org:8002/Wright%20Plaza/128/128/24")!!
+            val mismatchPrompt = buildExternalTeleportPrompt(osgridDest, "agni")
+            check(
+                "protocol prompt: cross-grid hop SLurl includes grid mismatch warning",
+                mismatchPrompt.title == "Teleport to SLurl?" &&
+                    mismatchPrompt.hasGridMismatch &&
+                    mismatchPrompt.message.contains("Wright Plaza (128, 128, 24)") &&
+                    mismatchPrompt.message.contains("grid.osgrid.org:8002") &&
+                    mismatchPrompt.message.contains("agni"),
+            )
+            val matchedHopPrompt = buildExternalTeleportPrompt(osgridDest, "osgrid")
+            check("protocol prompt: matching hop grid has no mismatch warning", !matchedHopPrompt.hasGridMismatch)
+
+            // ---- AppConfig protocolAutoRegisterDone persistence ----
+            val cfgDefault = AppConfig.fromProperties(java.util.Properties())
+            val cfgDone = AppConfig.fromProperties(AppConfig(protocolAutoRegisterDone = true).toProperties())
+            check(
+                "protocol config: protocolAutoRegisterDone defaults false and round-trips true",
+                !cfgDefault.protocolAutoRegisterDone && cfgDone.protocolAutoRegisterDone,
+            )
+        }
         fun runChatComposerAndSlurlLinkChecks() {
             // ---- LocalChatComposer: channel parsing, macro precedence, range dispatch ----
             check(
@@ -4670,16 +4900,24 @@ object SelfTest {
             // The base has no requestPayPrice builder yet — this pins the
             // shape the base follow-up must produce.
             val payObj = Uuid(1111L, 1L)
-            check("payment c77: a PayPrice request body is one UUID, 16 bytes",
-                WireWriter().uuid(payObj).toByteArray().size == 16 &&
-                    WireReader(WireWriter().uuid(payObj).toByteArray()).uuid() == payObj)
-            // BASE GAP, pinned honestly: linkpoint-base main has no PayPriceReply
-            // decode yet, so a real reply body parses as Unhandled today.
+            val payPriceReq = PcPayPriceWire.buildRequestPayPrice(payObj)
+            check("payment c77: RequestPayPrice builder is Low 161, reliable, 16-byte ObjectID",
+                payPriceReq.id == Msg.RequestPayPrice && payPriceReq.reliable &&
+                    payPriceReq.body.size == 16 &&
+                    WireReader(payPriceReq.body).uuid() == payObj)
+            // PayPriceReply (Low 162) decodes via PcPayPriceWire.
             val replyBody = WireWriter().uuid(payObj).s32(PcObjectPayPrice.PAY_HIDE)
                 .u8(4).s32(50).s32(100).s32(PcObjectPayPrice.PAY_HIDE).s32(PcObjectPayPrice.PAY_DEFAULT)
                 .toByteArray()
-            check("payment c77: a PayPriceReply body has NO base decode yet — it parses as Unhandled (base follow-up)",
-                Messages.parse(Msg.PayPriceReply, replyBody) is Incoming.Unhandled)
+            val decodedReply = PcPayPriceWire.parsePayPriceReply(replyBody)
+            check("payment c77: PayPriceReply decodes ObjectID, DefaultPayPrice, and 4 button slots",
+                decodedReply != null &&
+                    decodedReply.objectId == payObj &&
+                    decodedReply.defaultPayPrice == PcObjectPayPrice.PAY_HIDE &&
+                    decodedReply.rawButtons == listOf(50, 100, PcObjectPayPrice.PAY_HIDE, PcObjectPayPrice.PAY_DEFAULT))
+            val truncatedReply = WireWriter().uuid(payObj).s32(25).u8(2).s32(10).toByteArray()
+            check("payment c77: truncated PayPriceReply returns null",
+                PcPayPriceWire.parsePayPriceReply(truncatedReply) == null)
             // Buy L$ URL resolution & headless fallback (no credentials in-app).
             check("payment buy-linden: agni resolves to LindeX HTTPS URL",
                 PcBuyLinden.resolve("agni") == PcBuyLindenResolution.OpenUrl(PcBuyLinden.AGNI_BUY_LINDEN_URL) &&
@@ -6203,7 +6441,7 @@ object SelfTest {
                         it.statusBadgeText == "CRT OFF" && !it.crtOverlayVisible
                     })
             // Live preview card — POLISHED × ink: plain title, "Dark" badge (info), border coerced from 1.0, no overlay.
-            check("appearance c350: live card POLISHED/ink — title \"Polished / Glass · Ink Terminal\", Dark badge, border 1.0, corner 16, no overlay",
+            check("appearance c350: live card POLISHED/ink — title \"Polished / Glass · Ink Terminal\", Dark badge, GLASS ON badge, border 1.0, corner 16, no overlay",
                 PcAppearancePicker.liveDesignPreviewCard(PcLayoutPacks.POLISHED, PcPalettes.byKey("ink"), colors350, true).let {
                     it.title == "Polished / Glass · Ink Terminal" &&
                         it.statusBadgeText == "Dark" &&
@@ -8685,6 +8923,7 @@ object SelfTest {
                 ).maxAvatarComplexity == 200_000)
         }
         runMirrorCycle74SlurlChecks()
+        runProtocolIpcChecks()
         runChatComposerAndSlurlLinkChecks()
         runMirrorCycle77PaymentChecks()
         runMirrorCycle78WorldInputChecks()
@@ -10792,6 +11031,7 @@ object SelfTest {
                 "Sets the interface language for this desktop app, the core, and the WinUI shell. " +
                 "Visible labels update immediately when you click Apply." &&
                 !LANGUAGE_HONEST_LINE.contains("stays in English"))
+        runI18nCatalogAndLiveBindingChecks()
 
         // Unified localization catalog + PcStrings resolver + Swing coverage guardrail.
         run {
@@ -12171,16 +12411,40 @@ object SelfTest {
         val bridge = GameControlBridge(session, scope, pollerFactory = { fake })
         check("gamepad: the bridge starts with the gate closed and the poll loop stopped",
             !bridge.isGateOpen && !bridge.isPolling)
-        val isWindows = System.getProperty("os.name", "").lowercase().contains("windows")
-        val xinputPoller = XInputGamepadPoller()
-        check(
-            if (isWindows) {
-                "gamepad: the XInput poller is available on Windows builds (linkpoint-xinput.dll loaded)"
-            } else {
-                "gamepad: the XInput poller is unavailable on non-Windows hosts"
-            },
-            xinputPoller.available == isWindows,
+        val candidateOrder = XInputGamepadPoller.candidateDllFiles(
+            codeSourceLocation = java.io.File("/opt/linkpoint/app/linkpoint-pc.jar"),
+            userDir = java.io.File("/opt/linkpoint"),
         )
+        check("gamepad: XInput fallback search order checks JAR dir, user.dir/app (deduplicated), then user.dir",
+            candidateOrder.size == 2 &&
+                candidateOrder[0].name == XInputGamepadPoller.NATIVE_DLL_NAME &&
+                candidateOrder[0].parentFile?.name == "app" &&
+                candidateOrder[1].name == XInputGamepadPoller.NATIVE_DLL_NAME &&
+                candidateOrder[1].parentFile?.name == "linkpoint")
+        val xinputPoller = XInputGamepadPoller()
+        val isWindows = System.getProperty("os.name", "").lowercase().contains("win")
+        val hasBundledDll = isWindows && (
+            XInputGamepadPoller.candidateDllFiles().any { it.isFile } ||
+                (System.getProperty("java.library.path") ?: "")
+                    .split(java.io.File.pathSeparator)
+                    .filter { it.isNotBlank() }
+                    .any { java.io.File(it, XInputGamepadPoller.NATIVE_DLL_NAME).isFile }
+            )
+        if (hasBundledDll) {
+            check("gamepad: the XInput poller loads linkpoint-xinput.dll on Windows",
+                xinputPoller.available)
+            val nativeCallsOk = runCatching {
+                xinputPoller.verifyNativeEntryPoints()
+                xinputPoller.poll()
+                xinputPoller.rumble(0, 0)
+                true
+            }.getOrDefault(false)
+            check("gamepad: XInput poller poll() and rumble(0, 0) succeed without UnsatisfiedLinkError",
+                nativeCallsOk)
+        } else {
+            check("gamepad: the XInput poller is unavailable on non-Windows hosts",
+                !xinputPoller.available)
+        }
         val unavailablePoller = object : GamepadPoller {
             override val name = "Unavailable"
             override val available = false
@@ -29832,6 +30096,231 @@ object SelfTest {
         }
     }
 
+    private fun runOutfitsAndInventoryParityChecks() {
+        val rootId = Uuid.fromString("00000000-0000-0000-0000-000000000001")
+        val trashId = Uuid.fromString("00000000-0000-0000-0000-000000000002")
+        val outfitsRootId = Uuid.fromString("00000000-0000-0000-0000-000000000003")
+        val savedOutfitId = Uuid.fromString("00000000-0000-0000-0000-000000000004")
+        val clothingDirId = Uuid.fromString("00000000-0000-0000-0000-000000000005")
+        val subDirId = Uuid.fromString("00000000-0000-0000-0000-000000000006")
+        val shapeId = Uuid.fromString("10000000-0000-0000-0000-000000000001")
+        val oldShirtId = Uuid.fromString("10000000-0000-0000-0000-000000000002")
+        val newJacketId = Uuid.fromString("10000000-0000-0000-0000-000000000003")
+        val linkJacketId = Uuid.fromString("10000000-0000-0000-0000-000000000004")
+        val hatObjId = Uuid.fromString("10000000-0000-0000-0000-000000000005")
+        val linkHatId = Uuid.fromString("10000000-0000-0000-0000-000000000006")
+        val selfId = Uuid.fromString("20000000-0000-0000-0000-000000000001")
+        val sessionId = Uuid.fromString("20000000-0000-0000-0000-000000000002")
+
+        val folders = mapOf(
+            rootId to InventoryFolder(rootId, null, "My Inventory", 8, 1),
+            trashId to InventoryFolder(trashId, rootId, "Trash", FOLDER_TYPE_TRASH, 1),
+            outfitsRootId to InventoryFolder(outfitsRootId, rootId, "My Outfits", FOLDER_TYPE_MY_OUTFITS, 1),
+            savedOutfitId to InventoryFolder(savedOutfitId, outfitsRootId, "Evening Look", -1, 1),
+            clothingDirId to InventoryFolder(clothingDirId, rootId, "Clothing", -1, 1),
+            subDirId to InventoryFolder(subDirId, clothingDirId, "Jackets", -1, 1),
+        )
+        val newJacket = InventoryItem(
+            id = newJacketId, parentId = subDirId, name = "Leather Jacket",
+            assetType = PcInventoryActionLogic.ASSET_CLOTHING, invType = 18,
+            description = "", assetId = Uuid.fromString("30000000-0000-0000-0000-000000000003"),
+            flags = 8, // Jacket
+        )
+        val hatObj = InventoryItem(
+            id = hatObjId, parentId = clothingDirId, name = "Top Hat",
+            assetType = PcInventoryActionLogic.ASSET_OBJECT, invType = 6,
+            description = "", assetId = Uuid.fromString("30000000-0000-0000-0000-000000000005"),
+        )
+        val linkJacket = InventoryItem(
+            id = linkJacketId, parentId = savedOutfitId, name = "Leather Jacket",
+            assetType = ASSET_LINK, invType = 18, description = "", assetId = newJacketId,
+        )
+        val linkHat = InventoryItem(
+            id = linkHatId, parentId = savedOutfitId, name = "Top Hat",
+            assetType = ASSET_LINK, invType = 6, description = "", assetId = hatObjId,
+        )
+        val invState = app.linkpoint.core.model.InventoryState(
+            rootId = rootId,
+            folders = folders,
+            items = mapOf(
+                subDirId to listOf(newJacket),
+                clothingDirId to listOf(hatObj),
+                savedOutfitId to listOf(linkJacket, linkHat),
+            ),
+            loaded = setOf(savedOutfitId, clothingDirId, subDirId),
+        )
+
+        // 1. Outfit link resolution, Wear (Replace), Add, and Detach rules.
+        val resolved = resolveOutfitFolderItems(invState, savedOutfitId)
+        check(
+            "outfits parity: resolveOutfitFolderItems dereferences ASSET_LINK wearables and attachments",
+            resolved.wearables.map { it.id } == listOf(newJacketId) &&
+                resolved.attachments.map { it.id } == listOf(hatObjId),
+        )
+        val currentWearables = listOf(
+            app.linkpoint.core.net.WearableEntry(shapeId, Uuid.ZERO, WEARABLE_TYPE_SHAPE),
+            app.linkpoint.core.net.WearableEntry(oldShirtId, Uuid.ZERO, WEARABLE_TYPE_SHIRT),
+        )
+        val replacePlan = planOutfitReplace(currentWearables, emptyList(), resolved, selfId)
+        check(
+            "outfits parity: Wear (Replace) keeps base body parts, replaces clothing, and sets firstDetachAllAttachments",
+            replacePlan.nextWearables.map { it.itemId } == listOf(shapeId, newJacketId) &&
+                replacePlan.firstDetachAllAttachments &&
+                replacePlan.attachmentsToRez.map { it.itemId } == listOf(hatObjId),
+        )
+        val addPlan = planOutfitAdd(currentWearables, resolved, selfId)
+        check(
+            "outfits parity: Add to Outfit keeps existing clothing and sets firstDetachAllAttachments=false",
+            addPlan.nextWearables.map { it.itemId } == listOf(shapeId, oldShirtId, newJacketId) &&
+                !addPlan.firstDetachAllAttachments &&
+                addPlan.attachmentsToRez.map { it.itemId } == listOf(hatObjId),
+        )
+        check(
+            "outfits parity: Detach removes clothing wearable and refuses required body part",
+            planDetachSingleWearable(currentWearables, oldShirtId).getOrNull()?.map { it.itemId } == listOf(shapeId) &&
+                planDetachSingleWearable(currentWearables, shapeId).isFailure,
+        )
+
+        // 2. Unpack protocol wire encoding, task inventory parser, and error cleanup.
+        val rezPkt = PcUnpackWire.buildRezObject(selfId, sessionId, hatObj, floatArrayOf(128f, 128f, 25f), floatArrayOf(129.5f, 128f, 25f))
+        val reqInvPkt = PcUnpackWire.buildRequestTaskInventory(selfId, sessionId, 42L)
+        val moveInvPkt = PcUnpackWire.buildMoveTaskInventory(selfId, sessionId, 42L, clothingDirId, newJacketId)
+        val derezPkt = PcUnpackWire.buildDeRezObject(selfId, sessionId, 42L)
+        val parsedTaskInv = PcUnpackWire.parseTaskInventoryText(
+            """
+            inv_object
+            {
+                obj_id 00000000-0000-0000-0000-000000000099
+                name Box|
+            }
+            inv_item
+            {
+                item_id 10000000-0000-0000-0000-000000000003
+                name Leather Jacket|
+            }
+            inv_item
+            {
+                item_id 10000000-0000-0000-0000-000000000005
+                name Top Hat|
+            }
+            """.trimIndent(),
+        )
+        check(
+            "unpack parity: wire builders produce reliable SL packets and parseTaskInventoryText extracts inv_item entries",
+            rezPkt.id == PcUnpackWire.MSG_REZ_OBJECT && rezPkt.reliable && rezPkt.body.size > 100 &&
+                reqInvPkt.id == PcUnpackWire.MSG_REQUEST_TASK_INVENTORY &&
+                moveInvPkt.id == PcUnpackWire.MSG_MOVE_TASK_INVENTORY &&
+                derezPkt.id == PcUnpackWire.MSG_DEREZ_OBJECT &&
+                parsedTaskInv.map { it.itemId to it.name } == listOf(newJacketId to "Leather Jacket", hatObjId to "Top Hat"),
+        )
+        run {
+            var deletedLocalId: Long? = null
+            val failingCopySession = object : PcUnpackSession {
+                override val connected = true
+                override val selfId = selfId
+                private var rezzed = false
+                override fun sceneSnapshot(): List<app.linkpoint.core.scene.SimObject> =
+                    if (!rezzed) emptyList() else listOf(
+                        app.linkpoint.core.scene.SimObject(
+                            localId = 777L, fullId = Uuid.fromString("40000000-0000-0000-0000-000000000777"),
+                            parentId = 0L, pcode = app.linkpoint.core.scene.PCode.PRIM,
+                            position = app.linkpoint.core.scene.Vec3(129f, 128f, 25f),
+                            rotation = app.linkpoint.core.scene.Quat.IDENTITY,
+                            scale = app.linkpoint.core.scene.Vec3(1f, 1f, 1f),
+                        ),
+                    )
+                override suspend fun objectProps(fullId: Uuid) = PcObjectProps("Top Hat", selfId)
+                override suspend fun rezInventoryItem(item: InventoryItem) { rezzed = true }
+                override suspend fun inspectObject(localId: Long) {}
+                override suspend fun requestTaskInventory(localId: Long) {}
+                override fun taskInventory(fullId: Uuid) = listOf(PcTaskInventoryItem(newJacketId, "Leather Jacket"))
+                override suspend fun createInventoryFolder(parentId: Uuid, name: String) = subDirId
+                override suspend fun copyTaskInventoryToFolder(localId: Long, folderId: Uuid, itemId: Uuid) {
+                    throw IllegalStateException("simulated copy failure")
+                }
+                override suspend fun deleteObject(localId: Long) { deletedLocalId = localId }
+                override suspend fun fetchInventoryFolder(folderId: Uuid) {}
+            }
+            val result = kotlinx.coroutines.runBlocking {
+                PcUnpackFlow.run(hatObj, failingCopySession, {}, delayMs = {})
+            }
+            check(
+                "unpack parity: PcUnpackFlow cleans up temporary rezzed box on mid-flow error",
+                result is PcUnpackProgressState.Error && deletedLocalId == 777L,
+            )
+        }
+
+        // 3. Notecard ViewerAsset read and two-step UpdateNotecardAgentInventory save.
+        run {
+            val savedAssetId = Uuid.fromString("50000000-0000-0000-0000-000000000001")
+            var capturedUploadedBody = ""
+            val mockHttp = object : app.linkpoint.core.net.Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): app.linkpoint.core.net.HttpResponse {
+                    val encoded = app.linkpoint.core.inventory.NotecardParser.encodeLindenNotecard("Hello from Grid")
+                    return app.linkpoint.core.net.HttpResponse(200, encoded)
+                }
+                override suspend fun post(
+                    url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int,
+                ): app.linkpoint.core.net.HttpResponse {
+                    return if (url == "https://sim.example/cap/update-nc") {
+                        val xml = app.linkpoint.core.llsd.Llsd.toXml(mapOf("uploader" to "https://sim.example/upload/1"))
+                        app.linkpoint.core.net.HttpResponse(200, xml.encodeToByteArray())
+                    } else {
+                        capturedUploadedBody = app.linkpoint.core.inventory.NotecardParser.extractBodyText(body)
+                        val xml = app.linkpoint.core.llsd.Llsd.toXml(mapOf("state" to "complete", "new_asset" to savedAssetId))
+                        app.linkpoint.core.net.HttpResponse(200, xml.encodeToByteArray())
+                    }
+                }
+            }
+            val readAndSavedOk = kotlinx.coroutines.runBlocking {
+                val readText = PcNotecardService.fetchNotecardText(mockHttp, "https://sim.example/cap/asset", savedAssetId)
+                val newAsset = PcNotecardService.saveNotecardText(mockHttp, "https://sim.example/cap/update-nc", newJacketId, "Updated line")
+                readText == "Hello from Grid" && newAsset == savedAssetId && capturedUploadedBody == "Updated line"
+            }
+            check("notecard parity: ViewerAsset read and two-step UpdateNotecardAgentInventory save round-trip", readAndSavedOk)
+        }
+
+        // 4. WORN & RECENT inventory tabs + PcRecentInventoryIndex.
+        val tree = buildInventoryTree(invState)
+        val recentIdx = PcRecentInventoryIndex(recentWindowSec = 3600)
+        recentIdx.observe(invState, nowEpochSec = 10_000L)
+        recentIdx.markRecent(hatObjId)
+        val wornFiltered = filterInventoryTreeByTab(tree, PcInventoryFilterTab.WORN, emptySet(), wornItemIds = setOf(newJacketId))
+        val recentFiltered = filterInventoryTreeByTab(tree, PcInventoryFilterTab.RECENT, emptySet(), recentItemIds = recentIdx.recentIds())
+        fun collectIds(nodes: List<InventoryTreeNode>): List<Uuid> =
+            nodes.flatMap { it.items.map { i -> i.id } + collectIds(it.children) }
+        check(
+            "inventory parity: WORN and RECENT filter tabs retain only matching items and their ancestor folders",
+            collectIds(wornFiltered) == listOf(newJacketId) && collectIds(recentFiltered) == listOf(hatObjId),
+        )
+
+        // 5. Multi-select drag-and-drop validation & system folder protection.
+        check(
+            "inventory parity: canDropInventoryPayload allows multi-item drop and blocks descendant/self or system folder drops",
+            canDropInventoryPayload(invState, PcInventoryDragPayload(itemIds = listOf(newJacketId, hatObjId)), clothingDirId) &&
+                !canDropInventoryPayload(invState, PcInventoryDragPayload(folderIds = listOf(clothingDirId)), subDirId) &&
+                !canDropInventoryPayload(invState, PcInventoryDragPayload(folderIds = listOf(clothingDirId)), clothingDirId) &&
+                !canDropInventoryPayload(invState, PcInventoryDragPayload(folderIds = listOf(trashId)), clothingDirId) &&
+                !canDropInventoryPayload(invState, PcInventoryDragPayload(folderIds = listOf(outfitsRootId)), clothingDirId),
+        )
+
+        // 6. Safe Trash workflow & protected system folders.
+        val tracker = PcTrashTracker()
+        tracker.recordItemOrigin(hatObjId, clothingDirId)
+        check(
+            "inventory parity: safe Trash helpers identify Trash, protect root/Trash/My Outfits, and track restore origins",
+            findTrashFolder(invState)?.id == trashId &&
+                isProtectedSystemFolder(folders[rootId]!!, rootId) &&
+                isProtectedSystemFolder(folders[trashId]!!, rootId) &&
+                isProtectedSystemFolder(folders[outfitsRootId]!!, rootId) &&
+                !isProtectedSystemFolder(folders[clothingDirId]!!, rootId) &&
+                isInsideTrash(folders, trashId, trashId) &&
+                !isInsideTrash(folders, clothingDirId, trashId) &&
+                tracker.consumeItemOrigin(hatObjId) == clothingDirId &&
+                tracker.peekItemOrigin(hatObjId) == null,
+        )
+    }
+
     /** Recovery surfaces: connection banner state machine, teleport recovery, and 3D circuit breaker. */
     private fun runRecoverySurfaceChecks() {
         val conn = ConnectionRecoveryController()
@@ -33190,5 +33679,63 @@ object SelfTest {
             !unsafeParcelUi.playStopButtonForTest.isEnabled &&
                 !unsafeParcelUi.openMediaButtonForTest.isEnabled &&
                 playedUrl.isEmpty())
+    }
+
+    /**
+     * Desktop Swing localization catalogue parity and WeakReference live locale switching.
+     */
+    private fun runI18nCatalogAndLiveBindingChecks() {
+        check("i18n: PcStringsCatalog has non-empty English catalogue", PcStringsCatalog.EN.size >= 700, "count=${PcStringsCatalog.EN.size}")
+        for (lang in listOf("fr", "ja")) {
+            val missing = PcStringsCatalog.missing(lang)
+            val extra = PcStringsCatalog.extra(lang)
+            val badPlaceholders = PcStringsCatalog.placeholderMismatches(lang)
+            check("i18n: PcStringsCatalog[$lang] has 0 missing keys", missing.isEmpty(), "missing=${missing.take(5)}")
+            check("i18n: PcStringsCatalog[$lang] has 0 extra keys", extra.isEmpty(), "extra=${extra.take(5)}")
+            check("i18n: PcStringsCatalog[$lang] has 0 placeholder mismatches", badPlaceholders.isEmpty(), "mismatches=${badPlaceholders.take(5)}")
+        }
+
+        // Live locale switching across Swing widgets and JTabbedPane via PcStrings -> PcLocale sync
+        val prevLang = PcStrings.currentLanguage
+        var listenerCalls = 0
+        val listener: () -> Unit = { listenerCalls++ }
+        PcLocale.addListener(listener)
+        try {
+            PcStrings.setLanguage("en", "en-US")
+            val lbl = locLabel("pc.language.honest_line")
+            val btn = locButton("pc.ui.apply_language_settings")
+            val cb = locCheckBox("pc.ui.share_my_language_with_scripts_llgetagentlanguag")
+            val tabs = javax.swing.JTabbedPane()
+            tabs.addLocTab("pc.ui.offers", javax.swing.JPanel())
+            tabs.addLocTab("pc.ui.settings", javax.swing.JPanel())
+
+            val enLbl = lbl.text
+            val enBtn = btn.text
+            val enTab = tabs.getTitleAt(0)
+
+            PcStrings.setLanguage("fr", "en-US")
+            val frOk = lbl.text == pcStr("pc.language.honest_line", "fr") &&
+                lbl.text != enLbl &&
+                btn.text == pcStr("pc.ui.apply_language_settings", "fr") &&
+                btn.text != enBtn &&
+                cb.text == pcStr("pc.ui.share_my_language_with_scripts_llgetagentlanguag", "fr") &&
+                tabs.getTitleAt(0) == pcStr("pc.ui.offers", "fr") &&
+                tabs.indexOfLocTab("Offers") == 0 &&
+                tabs.indexOfLocTab("pc.ui.offers") == 0
+            check("i18n: PcStrings.setLanguage('fr') updates bound Swing widgets and tabs live", frOk)
+
+            PcStrings.setLanguage("ja", "en-US")
+            val jaOk = lbl.text == pcStr("pc.language.honest_line", "ja") &&
+                lbl.text != enLbl &&
+                btn.text == pcStr("pc.ui.apply_language_settings", "ja") &&
+                tabs.getTitleAt(0) == pcStr("pc.ui.offers", "ja") &&
+                tabs.getTitleAt(0) != enTab &&
+                tabs.indexOfLocTab("Offers") == 0
+            check("i18n: PcStrings.setLanguage('ja') updates bound Swing widgets and tabs live", jaOk)
+            check("i18n: PcLocale.addListener notified on live locale switches", listenerCalls >= 3, "calls=$listenerCalls")
+        } finally {
+            PcLocale.removeListener(listener)
+            PcStrings.setLanguage(prevLang, "en-US")
+        }
     }
 }
