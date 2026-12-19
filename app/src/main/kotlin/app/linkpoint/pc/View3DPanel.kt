@@ -340,10 +340,7 @@ class View3DPanel(
      * 3D view then draws every face diffuse-only, exactly as before.
      */
     mediaPlayback: MediaPlaybackSession? = null,
-    private val rlvaEngine: PcRlvaEngine = PcRlvaEngine(),
 ) : JPanel(BorderLayout()) {
-
-    val visionSphereOverlay = PcRlvaVisionSphereOverlay()
 
     private val textureFetcher = TextureFetcher(http, scope, { session.capabilities.value["GetTexture"] })
     // Mesh LOD (design §6, mirror cycle 13): the bridge-side
@@ -509,6 +506,26 @@ class View3DPanel(
 
     /** Wired by Main: optional status bar message callback. */
     var onStatusMessage: ((String) -> Unit)? = null
+
+    /** Narrow RLVa gate provider (camera clamp, vision sphere, @fartouch). */
+    @Volatile var rlvaGates: PcRlvaGateProvider? = null
+
+    /** Strictly non-hit-test radial vision-sphere overlay rendered under toolbar/HUD controls. */
+    val visionSphereOverlay = PcRlvaVisionSphereOverlay()
+
+    /** Sync RLVa camera distance bounds and vision-sphere overlay state immediately. */
+    fun syncRlvaState() {
+        val gates = rlvaGates
+        camera.applyDistanceLimits(
+            minMeters = gates?.minCameraDistanceMeters(),
+            maxMeters = gates?.maxCameraDistanceMeters(),
+        )
+        val sphere = gates?.visionSphereState() ?: PcRlvaEngine.inactiveSphere()
+        val dist = camera.distance
+        SwingUtilities.invokeLater {
+            visionSphereOverlay.updateState(sphere, dist)
+        }
+    }
 
     /**
      * Client-side AO locomotion feed (mirror cycle 339, feed rules
@@ -953,18 +970,18 @@ class View3DPanel(
         // Mirror cycle 347, W7: the camera cluster strip is the
         // second north row, hidden until the Cam toggle expands it.
         zoomOutButton.addActionListener {
-            camera.distance = PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = false)
-            syncRlvaCameraAndSphere()
+            camera.distance = camera.clampDistanceValue(PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = false))
+            syncRlvaState()
         }
         zoomInButton.addActionListener {
-            camera.distance = PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = true)
-            syncRlvaCameraAndSphere()
+            camera.distance = camera.clampDistanceValue(PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = true))
+            syncRlvaState()
         }
         cameraModeButton.addActionListener { cycleCameraMode() }
         cameraPresetApplyButton.addActionListener {
             val idx = cameraPresetCombo.selectedIndex.coerceIn(0, PcCameraSnapPreset.entries.lastIndex)
             applyCameraSnapPreset(PcCameraSnapPreset.entries[idx])
-            syncRlvaCameraAndSphere()
+            syncRlvaState()
         }
         hudSelectorCombo.addActionListener {
             if (updatingHudSelector) return@addActionListener
@@ -1005,11 +1022,17 @@ class View3DPanel(
             add(camStrip)
         }
         add(northBox, BorderLayout.NORTH)
-        val viewportLayer = javax.swing.JLayeredPane().apply {
-            layout = javax.swing.OverlayLayout(this)
-            add(visionSphereOverlay, javax.swing.JLayeredPane.PALETTE_LAYER)
-            add(canvas, javax.swing.JLayeredPane.DEFAULT_LAYER)
+        val viewportLayer = object : javax.swing.JLayeredPane() {
+            override fun doLayout() {
+                val w = width.coerceAtLeast(0)
+                val h = height.coerceAtLeast(0)
+                canvas.setBounds(0, 0, w, h)
+                visionSphereOverlay.setBounds(0, 0, w, h)
+            }
         }
+        viewportLayer.add(canvas, javax.swing.JLayeredPane.DEFAULT_LAYER)
+        viewportLayer.add(visionSphereOverlay, javax.swing.JLayeredPane.PALETTE_LAYER)
+        visionSphereOverlay.isVisible = false
         centerHost.add(viewportLayer, CARD_CANVAS)
         centerHost.add(recoveryOverlay, CARD_RECOVERY)
         centerCards.show(centerHost, CARD_CANVAS)
@@ -1023,13 +1046,9 @@ class View3DPanel(
         followButton.addActionListener { centreOnAvatar() }
         resetButton.addActionListener {
             resetCameraRig()
-            syncRlvaCameraAndSphere()
+            syncRlvaState()
         }
         worldInput.onAction = { action -> handleWorldAction(action) }
-        rlvaEngine.addChangeListener {
-            SwingUtilities.invokeLater { syncRlvaCameraAndSphere() }
-        }
-        syncRlvaCameraAndSphere()
         installInput()
     }
 
@@ -1185,7 +1204,7 @@ class View3DPanel(
         camera.mouselook = (snap.mode == PcCameraMode.MOUSELOOK)
         camera.yaw = snap.yaw
         camera.pitch = pcCameraClampPitch(snap.mode, snap.pitch)
-        camera.distance = snap.distanceMeters
+        camera.distance = camera.clampDistanceValue(snap.distanceMeters)
         lockedYawOffset = snap.lockedYawOffset
         val label = "Cam: ${cameraMode.label}"
         SwingUtilities.invokeLater { cameraModeButton.text = label }
@@ -1596,8 +1615,7 @@ class View3DPanel(
                 if (w > 0 && h > 0) {
                     val hit = pickAtCanvasPoint(w * 0.5f, h * 0.5f)
                     if (hit != null) {
-                        runCatching { session.touchObject(hit.localId, Messages.GrabSurfaceInfo.ZERO) }
-                        onStatusMessage?.invoke("Touched object ${hit.localId}.")
+                        tryTouchWorldObject(hit, "object ${hit.localId}")
                     }
                 }
             }
@@ -1630,14 +1648,47 @@ class View3DPanel(
         )
     }
 
+    private fun tryTouchWorldObject(hit: PcPickHit, label: String) {
+        val maxTouch = rlvaGates?.maxTouchDistanceMeters()
+        if (maxTouch != null) {
+            val selfId = session.selfId
+            val attachment = session.attachments.attachmentByLocalId(hit.localId)
+                ?: hit.fullId?.let { session.attachments.attachmentByObjectId(it) }
+            val isSelfAttached = attachment != null && selfId != null && attachment.agentId == selfId
+            val attachPoint = attachment?.point?.id ?: 0
+            val selfPos = selfId?.let { id ->
+                session.scene.findByFullId(id)?.let { session.scene.worldTransform(it)?.first }
+            }
+            val distance = if (selfPos != null) {
+                val dx = hit.hitPoint.x - selfPos.x
+                val dy = hit.hitPoint.y - selfPos.y
+                val dz = hit.hitPoint.z - selfPos.z
+                sqrt(dx * dx + dy * dy + dz * dz)
+            } else {
+                null
+            }
+            val check = PcRlvaUiGates.checkTouchDistance(
+                distanceMeters = distance,
+                maxTouchDistanceMeters = maxTouch,
+                attachmentPoint = attachPoint,
+                isSelfAttached = isSelfAttached,
+            )
+            if (!check.allowed) {
+                onStatusMessage?.invoke(check.reason ?: "Touch blocked by RLVa")
+                return
+            }
+        }
+        runCatching { session.touchObject(hit.localId, Messages.GrabSurfaceInfo.ZERO) }
+        onStatusMessage?.invoke("Touched $label.")
+    }
+
     private fun showWorldObjectContextMenu(hit: PcPickHit, x: Int, y: Int) {
         val objName = hit.fullId?.let { session.propertiesStore[it]?.name }?.takeIf { it.isNotBlank() }
             ?: "Object #${hit.localId}"
         val menu = JPopupMenu(objName)
         menu.add(JMenuItem(PcStrings.desktop("Touch")).apply {
             addActionListener {
-                runCatching { session.touchObject(hit.localId, Messages.GrabSurfaceInfo.ZERO) }
-                onStatusMessage?.invoke("Touched $objName.")
+                tryTouchWorldObject(hit, objName)
             }
         })
         menu.add(JMenuItem(PcStrings.desktop("Sit")).apply {
@@ -1891,23 +1942,13 @@ class View3DPanel(
      * run (it only centres once, at startup). No-op-safe when called
      * before the first frame; the FoV applies on the next frame.
      */
-    fun syncRlvaCameraAndSphere() {
-        camera.applyDistanceLimits(
-            rlvaEngine.minCameraDistanceMeters(),
-            rlvaEngine.maxCameraDistanceMeters(),
-        )
-        visionSphereOverlay.update(rlvaEngine.visionSphereState(), camera.distance)
-    }
-
     fun applyCameraState(state: CameraState) {
-        val clamped = rlvaEngine.clampCameraState(state)
-        camera.applyDistanceLimits(
-            rlvaEngine.minCameraDistanceMeters(),
-            rlvaEngine.maxCameraDistanceMeters(),
-        )
-        camera.lookFrom(clamped.position, clamped.focus)
-        renderer.fovRadians = clamped.fovRadians
-        visionSphereOverlay.update(rlvaEngine.visionSphereState(), camera.distance)
+        rlvaGates?.let { gates ->
+            camera.applyDistanceLimits(gates.minCameraDistanceMeters(), gates.maxCameraDistanceMeters())
+        }
+        camera.lookFrom(state.position, state.focus)
+        renderer.fovRadians = state.fovRadians
+        syncRlvaState()
     }
 
     private fun installInput() {
@@ -2022,12 +2063,11 @@ class View3DPanel(
             }
         })
         canvas.addMouseWheelListener { e: MouseWheelEvent ->
-            camera.applyDistanceLimits(
-                rlvaEngine.minCameraDistanceMeters(),
-                rlvaEngine.maxCameraDistanceMeters(),
-            )
+            rlvaGates?.let { gates ->
+                camera.applyDistanceLimits(gates.minCameraDistanceMeters(), gates.maxCameraDistanceMeters())
+            }
             camera.zoomBy(if (e.wheelRotation > 0) 1.12f else 1f / 1.12f)
-            visionSphereOverlay.update(rlvaEngine.visionSphereState(), camera.distance)
+            syncRlvaState()
         }
         canvas.addKeyListener(object : KeyAdapter() {
             override fun keyPressed(e: KeyEvent) {
@@ -2089,15 +2129,16 @@ class View3DPanel(
                 if (canvas.isDisplayable && canvas.isShowing) {
                     val frameStartNs = System.nanoTime()
                     if (!centredOnAvatar) centreOnAvatar()
-                    camera.applyDistanceLimits(
-                        rlvaEngine.minCameraDistanceMeters(),
-                        rlvaEngine.maxCameraDistanceMeters(),
-                    )
                     applyUnifiedInput(dt)
-                    tickPredictivePreloader(now)
-                    SwingUtilities.invokeLater {
-                        visionSphereOverlay.update(rlvaEngine.visionSphereState(), camera.distance)
+                    rlvaGates?.let { gates ->
+                        camera.applyDistanceLimits(gates.minCameraDistanceMeters(), gates.maxCameraDistanceMeters())
+                        val sphere = gates.visionSphereState()
+                        val dist = camera.distance
+                        if (sphere.active || visionSphereOverlay.isVisible) {
+                            SwingUtilities.invokeLater { visionSphereOverlay.updateState(sphere, dist) }
+                        }
                     }
+                    tickPredictivePreloader(now)
                     try {
                         canvas.render()
                         glSurfaceCreated = true

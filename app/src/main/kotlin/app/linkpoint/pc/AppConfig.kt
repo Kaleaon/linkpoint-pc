@@ -415,6 +415,8 @@ data class AppConfig(
     // entry decodes fail-open to the default profile (the codec
     // never throws). Pref scope follows the animesh pattern.
     val aoProfiles: Map<String, String> = emptyMap(),
+    // RLVa (opt-in, default OFF for new and existing installs).
+    val rlvaEnabled: Boolean = false,
     // Per-user Windows HKCU protocol registration: tracks whether first-run
     // automatic unclaimed-scheme registration has already run so an explicit
     // user Unregister is respected on subsequent launches.
@@ -441,6 +443,9 @@ data class AppConfig(
      * ViewerHost.setCrtEffectsEnabled (prefs write + StateFlow update). */
     fun withCrtEffectsEnabled(enabled: Boolean): AppConfig =
         copy(crtEffectsEnabled = enabled)
+
+    fun withRlvaEnabled(enabled: Boolean): AppConfig =
+        copy(rlvaEnabled = enabled)
 
     /** Glass toggle (mirror cycle 370): the Appearance-panel switch
      * row writes through here (copy + save), mirroring Android
@@ -709,6 +714,7 @@ data class AppConfig(
         p.setProperty("haptic_feedback_enabled", hapticFeedbackEnabled.toString())
         p.setProperty("movement_control_style", PcMovementControlStyle.fromKey(movementControlStyleKey).name)
         p.setProperty("joystick_horizontal_mode", PcJoystickHorizontalMode.fromKey(joystickHorizontalModeKey).name)
+        p.setProperty("rlva_enabled", rlvaEnabled.toString())
         // Client-side AO (mirror cycle 339): one `ao_profile_<slug>`
         // property per account, holding the PcAoCodec line-record
         // text (Android's `ao_profile_<safeKey>` key stem).
@@ -938,6 +944,7 @@ data class AppConfig(
             joystickHorizontalModeKey = PcJoystickHorizontalMode.fromKey(
                 p.getProperty("joystick_horizontal_mode", "TURN"),
             ).name,
+            rlvaEnabled = p.getProperty("rlva_enabled", "false") == "true",
             // Client-side AO (mirror cycle 339): every `ao_profile_*`
             // property is one account's PcAoCodec text; the slug in
             // the key is already properties-safe (see

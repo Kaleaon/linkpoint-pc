@@ -2472,10 +2472,6 @@ class SessionWindow(
 
     // Inventory tab: folder tree + item list over session.inventory.
     private var inventoryPanel: InventoryPanel? = null
-    private val rlvaEngine = PcRlvaEngine()
-    private var inventoryLockedPanel: PcRlvaLockedPanel? = null
-    private var mapLockedPanel: PcRlvaLockedPanel? = null
-    private var rlvaDialog: PcRlvaDialog? = null
 
     // Search / Profile / Area search tabs (U-25 / U-26 / U-51 shell wiring).
     private var searchPanel: SearchPanel? = null
@@ -2520,6 +2516,21 @@ class SessionWindow(
 
     // 3D view tab (Milestone 3): created in show(), stopped on logout/close.
     private var view3d: View3DPanel? = null
+
+    // Bridge-local RLVa engine adapter (opt-in, default OFF; behind PcRlvaSessionAdapter seam).
+    private val rlvaAdapter: PcBridgeRlvaSessionAdapter = PcBridgeRlvaSessionAdapter(
+        sink = PcViewerSessionRlvaSink(session) { msg ->
+            SwingUtilities.invokeLater { statusLabel.text = msg }
+        },
+        initialEnabled = AppConfig.load().rlvaEnabled,
+    )
+    private var rlvaStatusDialog: PcRlvaStatusDialog? = null
+    private var inventoryLockHost: PcRlvaLockedPanelHost? = null
+    private var mapLockHost: PcRlvaLockedPanelHost? = null
+    private var worldMapLockHost: PcRlvaLockedPanelHost? = null
+    private val rlvaEnabledBox = JCheckBox(PcStrings.desktop("Enable RLVa (RestrainedLove API) — opt-in, default OFF"))
+    private val rlvaOpenDialogButton = JButton(PcStrings.desktop("Open RLVa Status & Emergency Controls"))
+    private val rlvaStatusLabel = JLabel(PcStrings.desktop("RLVa is OFF."))
 
     // Sound (Milestone 4 Phase A): OpenAL Soft backend + pure-JVM parcel music & 7-channel audio mixer.
     private var soundScene: SoundScene? = null
@@ -3221,11 +3232,10 @@ class SessionWindow(
             ): java.awt.Component {
                 val c = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
                 (value as? NearbyAvatar)?.let { av ->
-                    text = if (!rlvaEngine.canShowNames()) {
-                        PcRlvaEngine.displayResidentName(hideNames = true, av.name ?: "")
-                    } else {
-                        nearbyLine(av, selfRegionPosition()?.third)
-                    }
+                    val masked = if (rlvaAdapter.canShowNames()) av else av.copy(
+                        name = PcRlvaUiGates.displayResidentName(av.name ?: "", canShowNames = false),
+                    )
+                    text = nearbyLine(masked, selfRegionPosition()?.third)
                 }
                 return c
             }
@@ -3318,10 +3328,15 @@ class SessionWindow(
                 }
             },
             dispatchTeleportHome = { onResult ->
-                sessionScope.launch {
-                    val res = runCatching { session.teleportHome() }
-                    res.onFailure { AppLog.error("teleport home failed", it) }
-                    onResult(res)
+                if (!rlvaAdapter.canTeleportHome()) {
+                    SwingUtilities.invokeLater { statusLabel.text = PcRlvaEngine.TELEPORT_HOME_RESTRICTED_NOTICE }
+                    onResult(Result.failure(IllegalStateException(PcRlvaEngine.TELEPORT_HOME_RESTRICTED_NOTICE)))
+                } else {
+                    sessionScope.launch {
+                        val res = runCatching { session.teleportHome() }
+                        res.onFailure { AppLog.error("teleport home failed", it) }
+                        onResult(res)
+                    }
                 }
             },
             dispatchTeleportToLandmark = { id, label, onResult ->
@@ -3366,22 +3381,14 @@ class SessionWindow(
             addTab(PcStrings.desktop("Minimap"), minimap)
             addTab(PcStrings.desktop("World Map"), worldMap)
         }
-        val mapLocked = PcRlvaLockedPanel(
+        val mapLocked = PcRlvaLockedPanelHost(
             content = mapTabContainer,
-            lockedTitle = PcRlvaEngine.WORLD_MAP_LOCKED_TITLE,
-            lockedMessage = PcRlvaEngine.WORLD_MAP_LOCKED_MESSAGE,
-            isUnlocked = { rlvaEngine.canOpenWorldMap() },
-            onEmergencyClear = {
-                rlvaEngine.clearAll()
-                statusLabel.text = "RLVa: emergency cleared all restrictions."
-            },
-            onDisableRlva = {
-                rlvaEngine.clearAll()
-                rlvaEngine.enabled = false
-                statusLabel.text = "RLVa disabled and all restrictions cleared."
-            },
+            lockedTitle = PcStrings.desktop(PcRlvaEngine.WORLD_MAP_LOCKED_TITLE),
+            lockedMessage = PcStrings.desktop(PcRlvaEngine.WORLD_MAP_LOCKED_MESSAGE),
+            onEmergencyClear = { emergencyClearRlva() },
+            onDisableRlva = { disableRlvaFromUi() },
         )
-        mapLockedPanel = mapLocked
+        mapLockHost = mapLocked
 
         // ---- Offers & Persistent Notification Center tab ------------------------
         notificationCenter.restoreForAgent(loginResult.agentId)
@@ -3741,22 +3748,6 @@ class SessionWindow(
             onStatus = { msg -> statusLabel.text = msg },
         )
         inventoryPanel = inventory
-        val inventoryLocked = PcRlvaLockedPanel(
-            content = inventory,
-            lockedTitle = PcRlvaEngine.INVENTORY_LOCKED_TITLE,
-            lockedMessage = PcRlvaEngine.INVENTORY_LOCKED_MESSAGE,
-            isUnlocked = { rlvaEngine.canOpenInventory() },
-            onEmergencyClear = {
-                rlvaEngine.clearAll()
-                statusLabel.text = "RLVa: emergency cleared all restrictions."
-            },
-            onDisableRlva = {
-                rlvaEngine.clearAll()
-                rlvaEngine.enabled = false
-                statusLabel.text = "RLVa disabled and all restrictions cleared."
-            },
-        )
-        inventoryLockedPanel = inventoryLocked
 
         // ---- Search / Profile / Area search tabs (U-25 / U-26 / U-51) ------------------
         // Profile is built first: the Search tab's "View profile" hands the
@@ -4011,7 +4002,10 @@ class SessionWindow(
         ) { msg -> statusLabel.text = msg }
         gesturesPanel = gestures
         val photoTools = PhotoToolsPanel(
-            session, gridKey, poserAccount.username,
+            session,
+            gridKey,
+            poserAccount.username,
+            canSetEnvironment = { rlvaAdapter.canSetEnvironment() },
         ) { msg -> statusLabel.text = msg }
         photoToolsPanel = photoTools
         val snapshot = SnapshotPanel(
@@ -4889,6 +4883,31 @@ class SessionWindow(
             addNote("Text mode applies at your next login. The asset gate takes effect on the next fetch; the nearby list keeps flowing.")
         }
 
+        // ---- Advanced and Cache: RLVa (RestrainedLove API, opt-in) ----
+        rlvaEnabledBox.isSelected = AppConfig.load().rlvaEnabled
+        rlvaEnabledBox.addActionListener {
+            val enabled = rlvaEnabledBox.isSelected
+            AppConfig.load().withRlvaEnabled(enabled).save()
+            rlvaAdapter.setEnabled(enabled)
+            refreshRlvaUiGates()
+            statusLabel.text = if (enabled) "RLVa enabled." else "RLVa disabled and restrictions cleared."
+        }
+        rlvaOpenDialogButton.addActionListener { openRlvaStatusDialog() }
+        val rlvaRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(rlvaEnabledBox)
+            add(rlvaOpenDialogButton)
+        }
+        preferenceSections += buildPreferenceSection(
+            id = "rlva",
+            category = PcPreferenceCategory.ADVANCED_CACHE,
+            title = "RLVa (RestrainedLove API)",
+            keywords = listOf("rlva", "rlv", "restrainedlove", "restrictions", "emergency", "clear", "llOwnerSay"),
+        ) {
+            addRow(rlvaRow)
+            addRow(rlvaStatusLabel)
+            addNote("Off by default. When enabled, worn scripts can query #RLV outfits and apply camera, touch, vision, or panel restrictions. Emergency Clear All and Disable RLVa remain reachable at all times.")
+        }
+
         // ---- Advanced and Cache: SLurl protocol handlers (HKCU) ----
         refreshProtocolStatus()
         protocolRegisterButton.addActionListener {
@@ -4933,7 +4952,7 @@ class SessionWindow(
         // gestures/animations). The WinUI 3 text-mode window (spec
         // §1) translates this tab into its six-tab + two-menu shape;
         // this panel is the parity reference, not a second text shell.
-        val textMode = TextModePanel(session, appScope, { msg -> statusLabel.text = msg }, rlvaEngine)
+        val textMode = TextModePanel(session, appScope, rlvaGates = rlvaAdapter) { msg -> statusLabel.text = msg }
         textModePanel = textMode
 
         // ---- 3D view tab ------------------------------------------------------------
@@ -4944,11 +4963,13 @@ class SessionWindow(
         // note and the rest of the session window still opens, instead of
         // the failure escaping show() and taking the whole login with it.
         val panel3d = guarded("3D view") {
-            View3DPanel(session, http, appScope, mediaPlayback = mediaPlayback, rlvaEngine = rlvaEngine)
+            View3DPanel(session, http, appScope, mediaPlayback = mediaPlayback)
         }
         if (panel3d != null) {
             val panel3dConfig = AppConfig.load()
             view3d = panel3d
+            panel3d.rlvaGates = rlvaAdapter
+            panel3d.syncRlvaState()
             panel3d.onFpsSample = { fps -> onAdaptiveFpsSample(fps) }
             panel3d.hasSharedMedia = { fullId ->
                 sharedMediaEnabled && PcSharedMediaLogic.listMediaFaces(mediaTracker, fullId).isNotEmpty()
@@ -5104,7 +5125,7 @@ class SessionWindow(
             panel3d.onVoiceChipClick = { selectSessionPanel("voice") }
             panel3d.onToolsMenuEntry = { entry ->
                 if (entry.id == "rlva") {
-                    openRlvaDialog()
+                    openRlvaStatusDialog()
                 } else {
                     val registryId = entry.dockedRegistryId
                     if (registryId == "snapshot") {
@@ -5112,14 +5133,6 @@ class SessionWindow(
                     } else if (registryId != null) {
                         selectSessionPanel(registryId)
                     }
-                }
-            }
-            rlvaEngine.addChangeListener {
-                SwingUtilities.invokeLater {
-                    inventoryLockedPanel?.refreshLockState()
-                    mapLockedPanel?.refreshLockState()
-                    nearbyList.repaint()
-                    updateHeader()
                 }
             }
             panel3d.onSnapshotClick = { openSnapshotFloater() }
@@ -5272,6 +5285,24 @@ class SessionWindow(
             onStatus = { msg -> statusLabel.text = msg },
         )
         teleportPanel = teleportPanelComp
+        val inventoryGated = PcRlvaLockedPanelHost(
+            content = inventory,
+            lockedTitle = PcStrings.desktop(PcRlvaEngine.INVENTORY_LOCKED_TITLE),
+            lockedMessage = PcStrings.desktop(PcRlvaEngine.INVENTORY_LOCKED_MESSAGE),
+            onEmergencyClear = { emergencyClearRlva() },
+            onDisableRlva = { disableRlvaFromUi() },
+        )
+        inventoryLockHost = inventoryGated
+        val worldMapGated = PcRlvaLockedPanelHost(
+            content = teleportPanelComp,
+            lockedTitle = PcStrings.desktop(PcRlvaEngine.WORLD_MAP_LOCKED_TITLE),
+            lockedMessage = PcStrings.desktop(PcRlvaEngine.WORLD_MAP_LOCKED_MESSAGE),
+            onEmergencyClear = { emergencyClearRlva() },
+            onDisableRlva = { disableRlvaFromUi() },
+        )
+        worldMapLockHost = worldMapGated
+        rlvaAdapter.addListener { SwingUtilities.invokeLater { refreshRlvaUiGates() } }
+        refreshRlvaUiGates()
         val cachePanelComp = JPanel(java.awt.BorderLayout()).also { host ->
             val section = PcCacheSettingsSection(cacheManager, scope = appScope) { msg -> statusLabel.text = msg }
             val rows = JPanel()
@@ -5484,7 +5515,7 @@ class SessionWindow(
                 "groups" to { groupsTab },
                 "transactions" to { transactionsTab },
                 "mute_list" to { muteTab },
-                "inventory" to { inventoryLocked },
+                "inventory" to { inventoryGated },
                 "search" to { search },
                 "profile" to { profile },
                 "area_search" to { areaSearch },
@@ -5511,7 +5542,7 @@ class SessionWindow(
                 "voice" to { voice },
                 // O4 new-code panels (pass 3).
                 "notices" to { noticesPanel },
-                "teleport" to { teleportPanelComp },
+                "teleport" to { worldMapGated },
                 "cache" to { cachePanelComp },
                 "diagnostics" to { diagnosticsPanel },
                 "objects" to { objectsPanel },
@@ -5557,7 +5588,7 @@ class SessionWindow(
                 "world_3d" to panel3dFallback(),
                 "radar" to nearbyTab,
                 "map" to mapLocked,
-                "teleport" to teleportPanelComp,
+                "teleport" to worldMapGated,
                 "parcel" to parcelPanel,
                 "objects" to objectsPanel,
                 "search" to search,
@@ -5576,7 +5607,7 @@ class SessionWindow(
                 "profile" to profile,
                 "mute_list" to muteTab,
                 "transactions" to transactionsTab,
-                "inventory" to inventoryLocked,
+                "inventory" to inventoryGated,
                 "outfits" to outfitsPanel,
                 "body_shape" to bodyShape,
                 "animation_explorer" to animationExplorer,
@@ -5671,10 +5702,16 @@ class SessionWindow(
             onRefreshBalance = {
                 runSessionAction("Balance refresh requested") { session.refreshBalance() }
             },
-            onTeleportHome = { session.teleportHome() },
+            onTeleportHome = {
+                if (!rlvaAdapter.canTeleportHome()) {
+                    statusLabel.text = PcRlvaEngine.TELEPORT_HOME_RESTRICTED_NOTICE
+                } else {
+                    session.teleportHome()
+                }
+            },
             onOpenDirector = {
                 val account = AppConfig.load()
-                openDirectorEditor(frame, session, account.gridKey, account.username) { state ->
+                openDirectorEditor(frame, session, account.gridKey, account.username, rlvaGates = rlvaAdapter) { state ->
                     view3d?.applyCameraState(state)
                 }
             },
@@ -5933,7 +5970,7 @@ class SessionWindow(
         // playback or a live lock is active.
         directorButton.addActionListener {
             val account = AppConfig.load()
-            openDirectorEditor(frame, session, account.gridKey, account.username, rlvaEngine) { state ->
+            openDirectorEditor(frame, session, account.gridKey, account.username, rlvaGates = rlvaAdapter) { state ->
                 view3d?.applyCameraState(state)
             }
         }
@@ -6170,6 +6207,8 @@ class SessionWindow(
                         }
                     }
                 }
+            } else if (offer is PendingOffer.Lure && !rlvaAdapter.canAcceptTeleportLure(offer.fromId.toString())) {
+                statusLabel.text = PcRlvaEngine.LURE_RESTRICTED_NOTICE
             } else {
                 runSessionAction("${offerKindLabel(offer)} accepted") {
                     session.acceptOffer(offer)
@@ -6736,6 +6775,9 @@ class SessionWindow(
         dockedWindow?.disposeFloatingDialogs()
         dockedLayoutSaver?.flushAndShutdown()
         view3d?.stop()
+        rlvaStatusDialog?.dispose()
+        rlvaStatusDialog = null
+        rlvaAdapter.clearAll()
         inventoryPanel?.stop()
         searchPanel?.stop()
         profilePanel?.stop()
@@ -7168,8 +7210,9 @@ class SessionWindow(
         sessionScope.launch { session.balance.collect { SwingUtilities.invokeLater { updateHeader(); assetUploadPanel?.refreshSessionState() } } }
         sessionScope.launch {
             session.chat.collect { entries ->
+                val consumedRlvaIds = rlvaAdapter.onChatSnapshot(entries)
                 SwingUtilities.invokeLater {
-                    appendFreshLocalEntries(entries)
+                    appendFreshLocalEntries(entries, consumedRlvaIds)
                     // Mirror cycle 90 (PR #12): polite coalesced chat
                     // announcements (scrollback suppressed on mount).
                     chatAnnouncer.onChatSnapshot(entries)
@@ -7421,12 +7464,19 @@ class SessionWindow(
         localChatPane.caretPosition = doc.length
     }
 
-    private fun appendFreshLocalEntries(entries: List<ChatEntry>) {
+    private fun appendFreshLocalEntries(entries: List<ChatEntry>, suppressedIds: Set<Long> = emptySet()) {
         val fresh = entries.filter { it.kind != ChatKind.IM && it.id !in shownLocalIds }
         if (fresh.isEmpty()) return
         shownLocalIds.addAll(fresh.map { it.id })
+        val canShowNames = rlvaAdapter.canShowNames()
         for (entry in fresh) {
-            val line = formatLocalChatLine(entry)
+            if (entry.id in suppressedIds) continue
+            val displayEntry = if (!canShowNames && entry.kind == ChatKind.LOCAL && !entry.outgoing) {
+                entry.copy(fromName = PcRlvaUiGates.displayResidentName(entry.fromName, canShowNames = false))
+            } else {
+                entry
+            }
+            val line = formatLocalChatLine(displayEntry)
             val mentioned = entry.kind != ChatKind.SYSTEM && MentionDetector.isMentionFor(entry, loginResult.fullName)
             val attrs = when {
                 mentioned -> mentionAttrs()
@@ -8142,10 +8192,12 @@ class SessionWindow(
                 nearbyInChatRange = diff.currentInRange
                 val rangeMetres = PcRadarScreen.SAY_RANGE_METERS.toInt()
                 for (change in diff.entered) {
-                    appendLocalLine("* ${change.displayName} entered chat range ($rangeMetres m).", systemAttrs())
+                    val who = PcRlvaUiGates.displayResidentName(change.displayName, rlvaAdapter.canShowNames())
+                    appendLocalLine("* $who entered chat range ($rangeMetres m).", systemAttrs())
                 }
                 for (change in diff.left) {
-                    appendLocalLine("* ${change.displayName} left chat range ($rangeMetres m).", systemAttrs())
+                    val who = PcRlvaUiGates.displayResidentName(change.displayName, rlvaAdapter.canShowNames())
+                    appendLocalLine("* $who left chat range ($rangeMetres m).", systemAttrs())
                 }
             }
         }
@@ -9379,7 +9431,19 @@ class SessionWindow(
         // all come from the OfferCards helpers.
         offerDetailArea.text = offer?.let { offerDetailText(it, session.groups.value) }
             ?: "Friend requests, teleport offers and other requests land here. Pick one to see its message, then Accept or Decline."
-        acceptOfferButton.text = offer?.let { offerAcceptLabel(it) } ?: "Accept"
+        val lureAllowed = offer !is PendingOffer.Lure || rlvaAdapter.canAcceptTeleportLure(offer.fromId.toString())
+        val baseAcceptLabel = offer?.let { offerAcceptLabel(it) } ?: "Accept"
+        acceptOfferButton.text = if (offer is PendingOffer.Lure) {
+            PcRlvaUiGates.lureAcceptLabel(lureAllowed, baseAcceptLabel)
+        } else {
+            baseAcceptLabel
+        }
+        acceptOfferButton.isEnabled = offer != null && lureAllowed
+        acceptOfferButton.toolTipText = if (offer is PendingOffer.Lure && !lureAllowed) {
+            PcRlvaUiGates.LURE_LOCKED_TOOLTIP
+        } else {
+            null
+        }
         offerBlockButton.isEnabled = offer != null && offerBlockableSenderId(offer, session.selfId) != null
         offerCounterLabel.text = offerCounterText(offersList.selectedIndex, offersModel.size())
     }
@@ -9560,29 +9624,68 @@ class SessionWindow(
         }.isVisible = true
     }
 
-    private fun openRlvaDialog() {
-        val existing = rlvaDialog
+    private fun openRlvaStatusDialog() {
+        val existing = rlvaStatusDialog
         if (existing != null && existing.isDisplayable) {
             existing.refresh()
-            existing.toFront()
             existing.isVisible = true
+            existing.toFront()
             return
         }
-        rlvaDialog = PcRlvaDialog(frame, rlvaEngine) { msg -> statusLabel.text = msg }.apply {
-            isVisible = true
+        val dlg = PcRlvaStatusDialog(
+            owner = frame,
+            adapter = rlvaAdapter,
+            onEmergencyClear = { emergencyClearRlva() },
+            onDisableRlva = { disableRlvaFromUi() },
+        )
+        rlvaStatusDialog = dlg
+        dlg.isVisible = true
+    }
+
+    private fun emergencyClearRlva() {
+        rlvaAdapter.clearAll()
+        refreshRlvaUiGates()
+        statusLabel.text = "RLVa emergency clear: all active restrictions cleared."
+    }
+
+    private fun disableRlvaFromUi() {
+        AppConfig.load().withRlvaEnabled(false).save()
+        rlvaAdapter.setEnabled(false)
+        rlvaEnabledBox.isSelected = false
+        refreshRlvaUiGates()
+        statusLabel.text = "RLVa disabled and all active restrictions cleared."
+    }
+
+    private fun refreshRlvaUiGates() {
+        val enabled = rlvaAdapter.enabled
+        val count = rlvaAdapter.activeCount()
+        rlvaEnabledBox.isSelected = enabled
+        rlvaStatusLabel.text = if (enabled) {
+            PcStrings.desktop("RLVa is ON ($count active restrictions).")
+        } else {
+            PcStrings.desktop("RLVa is OFF.")
         }
+        inventoryLockHost?.setLocked(!rlvaAdapter.canOpenInventory())
+        mapLockHost?.setLocked(!rlvaAdapter.canOpenWorldMap())
+        worldMapLockHost?.setLocked(!rlvaAdapter.canOpenWorldMap())
+        view3d?.syncRlvaState()
+        updateHeader()
+        updateOfferDetail()
+        nearbyList.repaint()
+        rlvaStatusDialog?.refresh()
     }
 
     private fun updateHeader() {
-        val rawRegion = session.region.value?.name
-        val displayedRegion = PcRlvaEngine.locationTitle(
-            hideLocation = !rlvaEngine.canShowLocation(),
-            regionName = if (rawRegion.isNullOrBlank()) "region …" else rawRegion,
-        )
+        val regionName = session.region.value?.name
+        val visibleRegion = if (regionName.isNullOrBlank()) {
+            "region …"
+        } else {
+            PcRlvaUiGates.displayLocationTitle(regionName, rlvaAdapter.canShowLocation())
+        }
         headerLabel.text = buildString {
             append(loginResult.fullName)
             append("  —  ")
-            append(displayedRegion)
+            append(visibleRegion)
             session.balance.value?.let { append("  —  L\$").append(it) }
         }
     }
