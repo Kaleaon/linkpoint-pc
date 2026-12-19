@@ -11031,6 +11031,7 @@ object SelfTest {
                 "Sets the interface language for this desktop app, the core, and the WinUI shell. " +
                 "Visible labels update immediately when you click Apply." &&
                 !LANGUAGE_HONEST_LINE.contains("stays in English"))
+        runI18nCatalogAndLiveBindingChecks()
 
         // Unified localization catalog + PcStrings resolver + Swing coverage guardrail.
         run {
@@ -33603,5 +33604,63 @@ object SelfTest {
             !unsafeParcelUi.playStopButtonForTest.isEnabled &&
                 !unsafeParcelUi.openMediaButtonForTest.isEnabled &&
                 playedUrl.isEmpty())
+    }
+
+    /**
+     * Desktop Swing localization catalogue parity and WeakReference live locale switching.
+     */
+    private fun runI18nCatalogAndLiveBindingChecks() {
+        check("i18n: PcStringsCatalog has non-empty English catalogue", PcStringsCatalog.EN.size >= 700, "count=${PcStringsCatalog.EN.size}")
+        for (lang in listOf("fr", "ja")) {
+            val missing = PcStringsCatalog.missing(lang)
+            val extra = PcStringsCatalog.extra(lang)
+            val badPlaceholders = PcStringsCatalog.placeholderMismatches(lang)
+            check("i18n: PcStringsCatalog[$lang] has 0 missing keys", missing.isEmpty(), "missing=${missing.take(5)}")
+            check("i18n: PcStringsCatalog[$lang] has 0 extra keys", extra.isEmpty(), "extra=${extra.take(5)}")
+            check("i18n: PcStringsCatalog[$lang] has 0 placeholder mismatches", badPlaceholders.isEmpty(), "mismatches=${badPlaceholders.take(5)}")
+        }
+
+        // Live locale switching across Swing widgets and JTabbedPane via PcStrings -> PcLocale sync
+        val prevLang = PcStrings.currentLanguage
+        var listenerCalls = 0
+        val listener: () -> Unit = { listenerCalls++ }
+        PcLocale.addListener(listener)
+        try {
+            PcStrings.setLanguage("en", "en-US")
+            val lbl = locLabel("pc.language.honest_line")
+            val btn = locButton("pc.ui.apply_language_settings")
+            val cb = locCheckBox("pc.ui.share_my_language_with_scripts_llgetagentlanguag")
+            val tabs = javax.swing.JTabbedPane()
+            tabs.addLocTab("pc.ui.offers", javax.swing.JPanel())
+            tabs.addLocTab("pc.ui.settings", javax.swing.JPanel())
+
+            val enLbl = lbl.text
+            val enBtn = btn.text
+            val enTab = tabs.getTitleAt(0)
+
+            PcStrings.setLanguage("fr", "en-US")
+            val frOk = lbl.text == pcStr("pc.language.honest_line", "fr") &&
+                lbl.text != enLbl &&
+                btn.text == pcStr("pc.ui.apply_language_settings", "fr") &&
+                btn.text != enBtn &&
+                cb.text == pcStr("pc.ui.share_my_language_with_scripts_llgetagentlanguag", "fr") &&
+                tabs.getTitleAt(0) == pcStr("pc.ui.offers", "fr") &&
+                tabs.indexOfLocTab("Offers") == 0 &&
+                tabs.indexOfLocTab("pc.ui.offers") == 0
+            check("i18n: PcStrings.setLanguage('fr') updates bound Swing widgets and tabs live", frOk)
+
+            PcStrings.setLanguage("ja", "en-US")
+            val jaOk = lbl.text == pcStr("pc.language.honest_line", "ja") &&
+                lbl.text != enLbl &&
+                btn.text == pcStr("pc.ui.apply_language_settings", "ja") &&
+                tabs.getTitleAt(0) == pcStr("pc.ui.offers", "ja") &&
+                tabs.getTitleAt(0) != enTab &&
+                tabs.indexOfLocTab("Offers") == 0
+            check("i18n: PcStrings.setLanguage('ja') updates bound Swing widgets and tabs live", jaOk)
+            check("i18n: PcLocale.addListener notified on live locale switches", listenerCalls >= 3, "calls=$listenerCalls")
+        } finally {
+            PcLocale.removeListener(listener)
+            PcStrings.setLanguage(prevLang, "en-US")
+        }
     }
 }
