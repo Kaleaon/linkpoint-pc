@@ -18072,6 +18072,130 @@ object SelfTest {
         } finally {
             dir9.deleteRecursively()
         }
+
+        // c75-10 Reopening PcAssetCacheManager over populated 5-bucket directories
+        // preserves all valid .dat entries and enforces configured limits on restart.
+        val dir10 = java.nio.file.Files.createTempDirectory("pc-cache-c75-10").toFile()
+        try {
+            val totalLimit10 = 16L * 1024L * 1024L
+            val manager10a = PcAssetCacheManager(dir10, totalLimit10)
+            val payloads10 = mapOf(
+                PcCacheBucket.SOUNDS to ("sound_reopen" to ByteArray(1024) { 11 }),
+                PcCacheBucket.TEXTURES to ("tex_reopen" to ByteArray(2048) { 22 }),
+                PcCacheBucket.MESHES_ASSETS to ("mesh_reopen" to ByteArray(3072) { 33 }),
+                PcCacheBucket.GLTF_ASSETS to ("gltf_reopen" to ByteArray(4096) { 44 }),
+                PcCacheBucket.DOWNLOADS to ("dl_reopen" to ByteArray(512) { 55 }),
+            )
+            for ((bucket, pair) in payloads10) {
+                manager10a.bucketFor(bucket)!!.put(pair.first, pair.second)
+            }
+            val expectedTotalBytes10 = payloads10.values.sumOf { it.second.size.toLong() }
+
+            val manager10b = PcAssetCacheManager(dir10, totalLimit10)
+            val overview10b = manager10b.overview()
+            val allPreserved = payloads10.all { (bucket, pair) ->
+                val disk = manager10b.bucketFor(bucket)!!
+                disk.entryCount == 1 &&
+                    disk.bytesUsed == pair.second.size.toLong() &&
+                    disk.get(pair.first)?.contentEquals(pair.second) == true
+            }
+            check("cache c75-10: reopening PcAssetCacheManager preserves all 5 disk buckets with exact bytesUsed and entryCount",
+                allPreserved &&
+                    overview10b.totalBytesUsed == expectedTotalBytes10 &&
+                    overview10b.buckets.sumOf { it.entryCount } == 5)
+
+            // Reopening with downloads disabled and a tight cap enforces limits on startup.
+            val disabledDownloads = PcCacheBucket.entries.associateWith { it != PcCacheBucket.DOWNLOADS }
+            val manager10c = PcAssetCacheManager(
+                rootDir = dir10,
+                totalLimitBytes = totalLimit10,
+                bucketEnabled = disabledDownloads,
+            )
+            check("cache c75-10: reopening PcAssetCacheManager with downloads disabled trims downloads to 0 while preserving enabled buckets",
+                manager10c.downloads.entryCount == 0 &&
+                    manager10c.downloads.bytesUsed == 0L &&
+                    manager10c.downloads.get("dl_reopen") == null &&
+                    manager10c.textures.entryCount == 1 &&
+                    manager10c.gltfAssets.entryCount == 1)
+        } finally {
+            dir10.deleteRecursively()
+        }
+
+        // c75-11 Deferred startup indexing: early reads and writes remain safe before
+        // completeInitialScan() finishes, and totals converge accurately afterwards.
+        val dir11 = java.nio.file.Files.createTempDirectory("pc-cache-c75-11").toFile()
+        try {
+            val seedManager = PcAssetCacheManager(dir11, 16L * 1024L * 1024L)
+            val seededSound = ByteArray(1500) { 0x2A }
+            val seededTex = ByteArray(2500) { 0x3B }
+            seedManager.sounds.put("sound_pre", seededSound)
+            seedManager.textures.put("tex_pre", seededTex)
+
+            val deferredManager = PcAssetCacheManager(
+                rootDir = dir11,
+                totalLimitBytes = 16L * 1024L * 1024L,
+                deferInitialScan = true,
+            )
+            // Before completeInitialScan(), synchronous directory scan has not populated counts yet,
+            // but early reads still hit disk and early writes succeed safely.
+            val unindexedCount = deferredManager.textures.entryCount
+            val earlyReadOk = deferredManager.sounds.get("sound_pre")?.contentEquals(seededSound) == true
+            val earlyWriteData = ByteArray(700) { 0x4C }
+            val earlyWriteOk = deferredManager.textures.put("tex_early", earlyWriteData)
+            deferredManager.completeInitialScan()
+            val afterScanOk = deferredManager.sounds.entryCount == 1 &&
+                deferredManager.sounds.bytesUsed == seededSound.size.toLong() &&
+                deferredManager.textures.entryCount == 2 &&
+                deferredManager.textures.bytesUsed == (seededTex.size + earlyWriteData.size).toLong() &&
+                deferredManager.textures.get("tex_pre")?.contentEquals(seededTex) == true &&
+                deferredManager.textures.get("tex_early")?.contentEquals(earlyWriteData) == true
+            check("cache c75-11: deferred startup indexing serves early reads/writes safely and converges after completeInitialScan()",
+                unindexedCount == 0 && earlyReadOk && earlyWriteOk && afterScanOk)
+        } finally {
+            dir11.deleteRecursively()
+        }
+
+        // c75-12 mtime touch throttling on rapid reads + ThreadLocal sha256Hex concurrency check.
+        val dir12 = java.nio.file.Files.createTempDirectory("pc-cache-c75-12").toFile()
+        try {
+            val cache12 = PcDiskByteCache(dir12, 1024L * 1024L, mtimeTouchIntervalMs = 60_000L)
+            val staleTs = System.currentTimeMillis() - 120_000L
+            val payload12 = ByteArray(256) { 0x7E }
+            cache12.put("mtime-key", payload12, timestampMs = staleTs)
+            val file12 = java.io.File(dir12, pcCacheFileName("mtime-key"))
+            val mtimeBeforeRead = file12.lastModified()
+            val firstRead = cache12.get("mtime-key")
+            val mtimeAfterFirstRead = file12.lastModified()
+            // Rewind disk mtime slightly without resetting in-memory lastMtimeTouchMs to prove
+            // rapid repeated reads do not issue redundant setLastModified() syscalls.
+            val probeMtime = mtimeAfterFirstRead - 5_000L
+            file12.setLastModified(probeMtime)
+            val rapidReadsOk = (0 until 20).all { cache12.get("mtime-key")?.contentEquals(payload12) == true }
+            val mtimeSkipped = file12.lastModified() == probeMtime
+            val emptySha = sha256Hex(ByteArray(0)) ==
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            val abcSha = sha256Hex("abc".encodeToByteArray()) ==
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            val concurrentShaOk = kotlinx.coroutines.runBlocking {
+                (0 until 16).map { worker ->
+                    async(Dispatchers.Default) {
+                        val expected = sha256Hex("worker-$worker".encodeToByteArray())
+                        (0 until 50).all {
+                            sha256Hex("worker-$worker".encodeToByteArray()) == expected &&
+                                expected.length == 64 &&
+                                expected.all { ch -> ch in '0'..'9' || ch in 'a'..'f' }
+                        }
+                    }
+                }.awaitAll().all { it }
+            }
+            check("cache c75-12: rapid reads throttle disk setLastModified() and ThreadLocal sha256Hex stays exact across threads",
+                firstRead?.contentEquals(payload12) == true &&
+                    mtimeAfterFirstRead > mtimeBeforeRead &&
+                    rapidReadsOk && mtimeSkipped &&
+                    emptySha && abcSha && concurrentShaOk)
+        } finally {
+            dir12.deleteRecursively()
+        }
     }
 
     private fun runMirrorCycle76UpdateChecks() {

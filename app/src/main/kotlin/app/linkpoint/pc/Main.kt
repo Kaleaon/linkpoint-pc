@@ -649,8 +649,12 @@ fun main(args: Array<String>) {
     // public, unauthenticated callers (map tiles, playlists, public web
     // images) only. Keep `http` uncached so login, session capabilities,
     // media playback, and bug reports never write to Cache/downloads/.
-    cacheManager = PcAssetCacheManager.fromConfig(startupConfig)
+    cacheManager = PcAssetCacheManager.fromConfig(startupConfig, deferInitialScan = true)
     publicCachingHttp = PcCachingHttp(http, cacheManager.downloads)
+    appScope.launch(Dispatchers.IO) {
+        runCatching { cacheManager.completeInitialScan() }
+            .onFailure { AppLog.error("cache startup index failed", it) }
+    }
     AppLog.info(startupLogLine())
     // Start the single-instance loopback IPC listener on 127.0.0.1 if no
     // other live instance currently holds the lockfile.
