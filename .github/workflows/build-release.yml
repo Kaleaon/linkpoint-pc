@@ -85,7 +85,15 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - name: Cache the Kotlin compiler
+        id: kotlinc-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/kotlinc
+          key: ${{ runner.os }}-kotlin-compiler-2.4.21
+
       - name: Install Kotlin compiler 2.4.21
+        if: steps.kotlinc-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $manifest = "linkpoint-pc\app\deps.sha256"
@@ -94,14 +102,21 @@ jobs:
           $parts = $entry.Trim() -split '\s+'
           $expectedSha = $parts[0].ToLowerInvariant()
           $url = $parts[2]
-          Invoke-WebRequest $url -OutFile kotlin.zip
-          $actualSha = (Get-FileHash -Path kotlin.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zip = Join-Path $env:RUNNER_TEMP "kotlin.zip"
+          Invoke-WebRequest $url -OutFile $zip
+          $actualSha = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actualSha -ne $expectedSha) {
-            Remove-Item -Force -ErrorAction SilentlyContinue kotlin.zip
+            Remove-Item -Force -ErrorAction SilentlyContinue $zip
             throw "SHA-256 mismatch for kotlin-compiler-2.4.21.zip: expected $expectedSha, got $actualSha"
           }
-          Expand-Archive kotlin.zip -DestinationPath . -Force
-          "KOTLINC=$PWD\kotlinc\bin\kotlinc.bat" >> $env:GITHUB_ENV
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP -Force
+          Remove-Item -Force -ErrorAction SilentlyContinue $zip
+
+      - name: Cache Maven dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: linkpoint-pc/app/.deps
+          key: maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256', 'linkpoint-pc/app/build-windows.ps1') }}
 
       - name: Set up x64 MSVC toolchain
         uses: ilammy/msvc-dev-cmd@v1
@@ -111,7 +126,7 @@ jobs:
       - name: Build the jar and run the full selftest (native Windows build)
         shell: pwsh
         run: |
-          & linkpoint-pc\app\build-windows.ps1 -BaseSeed "$env:GITHUB_WORKSPACE\linkpoint-base" -KotlincHome "$env:GITHUB_WORKSPACE\kotlinc"
+          & linkpoint-pc\app\build-windows.ps1 -BaseSeed "$env:GITHUB_WORKSPACE\linkpoint-base" -KotlincHome "${{ runner.temp }}\kotlinc"
 
       - name: Prepare Authenticode signing certificate from protected secrets
         id: signing
