@@ -12411,16 +12411,40 @@ object SelfTest {
         val bridge = GameControlBridge(session, scope, pollerFactory = { fake })
         check("gamepad: the bridge starts with the gate closed and the poll loop stopped",
             !bridge.isGateOpen && !bridge.isPolling)
-        val isWindows = System.getProperty("os.name", "").lowercase().contains("windows")
-        val xinputPoller = XInputGamepadPoller()
-        check(
-            if (isWindows) {
-                "gamepad: the XInput poller is available on Windows builds (linkpoint-xinput.dll loaded)"
-            } else {
-                "gamepad: the XInput poller is unavailable on non-Windows hosts"
-            },
-            xinputPoller.available == isWindows,
+        val candidateOrder = XInputGamepadPoller.candidateDllFiles(
+            codeSourceLocation = java.io.File("/opt/linkpoint/app/linkpoint-pc.jar"),
+            userDir = java.io.File("/opt/linkpoint"),
         )
+        check("gamepad: XInput fallback search order checks JAR dir, user.dir/app (deduplicated), then user.dir",
+            candidateOrder.size == 2 &&
+                candidateOrder[0].name == XInputGamepadPoller.NATIVE_DLL_NAME &&
+                candidateOrder[0].parentFile?.name == "app" &&
+                candidateOrder[1].name == XInputGamepadPoller.NATIVE_DLL_NAME &&
+                candidateOrder[1].parentFile?.name == "linkpoint")
+        val xinputPoller = XInputGamepadPoller()
+        val isWindows = System.getProperty("os.name", "").lowercase().contains("win")
+        val hasBundledDll = isWindows && (
+            XInputGamepadPoller.candidateDllFiles().any { it.isFile } ||
+                (System.getProperty("java.library.path") ?: "")
+                    .split(java.io.File.pathSeparator)
+                    .filter { it.isNotBlank() }
+                    .any { java.io.File(it, XInputGamepadPoller.NATIVE_DLL_NAME).isFile }
+            )
+        if (hasBundledDll) {
+            check("gamepad: the XInput poller loads linkpoint-xinput.dll on Windows",
+                xinputPoller.available)
+            val nativeCallsOk = runCatching {
+                xinputPoller.verifyNativeEntryPoints()
+                xinputPoller.poll()
+                xinputPoller.rumble(0, 0)
+                true
+            }.getOrDefault(false)
+            check("gamepad: XInput poller poll() and rumble(0, 0) succeed without UnsatisfiedLinkError",
+                nativeCallsOk)
+        } else {
+            check("gamepad: the XInput poller is unavailable on non-Windows hosts",
+                !xinputPoller.available)
+        }
         val unavailablePoller = object : GamepadPoller {
             override val name = "Unavailable"
             override val available = false

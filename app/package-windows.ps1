@@ -97,7 +97,7 @@ $CdsWorkDir = Join-Path $DistDir "appcds-work"
 if (Test-Path $DistDir) { Remove-Item -Recurse -Force $DistDir }
 New-Item -ItemType Directory -Force $InputDir, $CdsWorkDir | Out-Null
 
-# jpackage input: the app jar, native XInput DLL, plus every dependency jar, flat.
+# jpackage input: the app jar, native XInput DLL, and every dependency jar, flat.
 Copy-Item (Join-Path $AppDir "build\linkpoint-pc.jar") $InputDir
 $xinputDll = Join-Path $AppDir "build\linkpoint-xinput.dll"
 if (-not (Test-Path $xinputDll)) { throw "Native XInput DLL not found: $xinputDll (run app/build-windows.ps1 first)" }
