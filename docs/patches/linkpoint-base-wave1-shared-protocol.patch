@@ -1,0 +1,1756 @@
+From d61d06714513c726968efa86be1263b5da2f56a4 Mon Sep 17 00:00:00 2001
+From: "google-labs-stitch[bot]"
+ <315546542+google-labs-stitch[bot]@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 14:36:43 +0000
+Subject: [PATCH] feat(core): add shared build, commerce, unpack, and script
+ protocol surfaces in commonMain
+
+---
+ .../app/linkpoint/core/ViewerSession.kt       | 567 +++++++++++++++++
+ .../core/money/TransactionHistory.kt          |   1 +
+ .../kotlin/app/linkpoint/core/net/Messages.kt | 576 ++++++++++++++++++
+ .../kotlin/app/linkpoint/core/net/Wire.kt     |  19 +
+ .../app/linkpoint/core/scene/BuildModels.kt   | 291 +++++++++
+ .../app/linkpoint/core/scene/Objects.kt       |   5 +
+ .../app/linkpoint/core/scene/SceneStore.kt    |  17 +
+ .../app/linkpoint/core/scene/TextureEntry.kt  | 118 ++++
+ 8 files changed, 1594 insertions(+)
+ create mode 100644 src/commonMain/kotlin/app/linkpoint/core/scene/BuildModels.kt
+
+diff --git a/src/commonMain/kotlin/app/linkpoint/core/ViewerSession.kt b/src/commonMain/kotlin/app/linkpoint/core/ViewerSession.kt
+index 6b96566..4aac880 100644
+--- a/src/commonMain/kotlin/app/linkpoint/core/ViewerSession.kt
++++ b/src/commonMain/kotlin/app/linkpoint/core/ViewerSession.kt
+@@ -716,6 +716,13 @@ class ViewerSession(
+     /** Convenience lookup for Swift/Kotlin callers reading one object's fetched task inventory. */
+     fun taskInventoryFor(taskId: Uuid): List<TaskInventoryItem>? = _taskInventories.value[taskId]
+ 
++    private val _scriptRunningStates = MutableStateFlow<Map<Pair<Uuid, Uuid>, app.linkpoint.core.scene.ScriptRunStatus>>(emptyMap())
++    /** Reactive map of known task script running states keyed by (objectId, itemId). */
++    val scriptRunningStates: StateFlow<Map<Pair<Uuid, Uuid>, app.linkpoint.core.scene.ScriptRunStatus>> = _scriptRunningStates
++
++    private val payPriceCache = SynchronizedMap<Uuid, app.linkpoint.core.scene.PayPriceInfo>()
++    private val payPriceWaiters = SynchronizedMap<Uuid, CompletableDeferred<app.linkpoint.core.scene.PayPriceInfo>>()
++
+     /** Pending `CreateInventoryItem` waiters keyed by transaction UUID. */
+     private val createItemWaiters = SynchronizedMap<Uuid, CompletableDeferred<InventoryItem>>()
+ 
+@@ -1708,6 +1715,15 @@ class ViewerSession(
+                     }
+                 }
+             }
++            is Incoming.ScriptRunningReply -> {
++                val status = app.linkpoint.core.scene.ScriptRunStatus(m.objectId, m.itemId, m.running, m.mono)
++                _scriptRunningStates.value = _scriptRunningStates.value + ((m.objectId to m.itemId) to status)
++            }
++            is Incoming.PayPriceReply -> {
++                val info = app.linkpoint.core.scene.PayPriceInfo(m.objectId, m.defaultPayPrice, m.buttons)
++                payPriceCache[m.objectId] = info
++                payPriceWaiters.remove(m.objectId)?.complete(info)
++            }
+             is Incoming.UpdateCreateInventoryItem -> {
+                 if (m.simApproved && m.items.isNotEmpty()) {
+                     mergeLiveInventoryUpdate(emptyList(), m.items)
+@@ -4739,6 +4755,557 @@ class ViewerSession(
+         return true
+     }
+ 
++    /** Request full object selection/properties for [localId] (`ObjectSelect`, Low 110). */
++    fun inspectObject(localId: Long): Boolean {
++        if (_state.value != ConnectionState.CONNECTED) return false
++        val c = circuit ?: return false
++        c.send(Messages.objectSelect(agentId, sessionId, listOf(localId)))
++        scene.get(localId)?.fullId?.let { fullId ->
++            c.send(Messages.requestObjectPropertiesFamily(agentId, sessionId, 0L, fullId))
++        }
++        return true
++    }
++
++    /** Deselect [localId] (`ObjectDeselect`, Low 111). */
++    fun deselectObject(localId: Long) {
++        if (_state.value != ConnectionState.CONNECTED) return
++        circuit?.send(Messages.objectDeselect(agentId, sessionId, listOf(localId)))
++    }
++
++    /** Take an in-world object into inventory (`DeRezObject`, Low 291, destination 4). */
++    fun takeObject(localId: Long): Boolean = sendDeRez(localId, Messages.DEST_TAKE_TO_INVENTORY, folderType = 6)
++
++    /** Take a copy of an in-world object into inventory (`DeRezObject`, Low 291, destination 1). */
++    fun takeCopyObject(localId: Long): Boolean = sendDeRez(localId, Messages.DEST_TAKE_COPY, folderType = 6)
++
++    /** Move an in-world object to Trash (`DeRezObject`, Low 291, destination 6). */
++    fun trashObject(localId: Long): Boolean = sendDeRez(localId, Messages.DEST_TRASH, folderType = 14)
++
++    /** Return an in-world object to its owner (`DeRezObject`, Low 291, destination 9). */
++    fun returnObject(localId: Long): Boolean = sendDeRez(localId, Messages.DEST_RETURN_TO_OWNER, folderType = null)
++
++    private fun sendDeRez(localId: Long, destination: Int, folderType: Int?): Boolean {
++        if (_state.value != ConnectionState.CONNECTED) return false
++        val c = circuit ?: return false
++        val destFolder = if (folderType != null) {
++            _inventory.value.folders.values.firstOrNull { it.typeDefault == folderType }?.id ?: Uuid.ZERO
++        } else {
++            Uuid.ZERO
++        }
++        c.send(Messages.deRezObject(agentId, sessionId, listOf(localId), destination, destFolder))
++        return true
++    }
++
++    /**
++     * Rez an inventory object/mesh into the world (`RezObject`, Low 293) at [targetPosition]
++     * (or 2 m in front of the avatar when [targetPosition] is null or non-finite).
++     */
++    fun rezInventoryItem(
++        item: InventoryItem,
++        targetPosition: Vec3? = null,
++        rayStart: Vec3? = null,
++        rayTargetId: Uuid? = null,
++        rayEndIsIntersection: Boolean = false,
++    ): Vec3 {
++        requireConnected()
++        val c = circuit ?: throw IllegalStateException("No active circuit.")
++        val selfPos = selfPosition()
++        val fallbackEnd = Vec3(
++            selfPos.x + kotlin.math.cos(bodyYaw) * 2.0f,
++            selfPos.y + kotlin.math.sin(bodyYaw) * 2.0f,
++            selfPos.z,
++        )
++        val hasValidTarget = targetPosition != null &&
++            targetPosition.x.isFinite() && targetPosition.y.isFinite() && targetPosition.z.isFinite()
++        val rezPos = if (hasValidTarget) targetPosition!! else fallbackEnd
++        val start = rayStart?.takeIf { it.x.isFinite() && it.y.isFinite() && it.z.isFinite() }
++            ?: Vec3(selfPos.x, selfPos.y, selfPos.z + 0.5f)
++        c.send(
++            Messages.rezObject(
++                agentId = agentId,
++                sessionId = sessionId,
++                itemId = item.id,
++                folderId = item.parentId,
++                assetId = item.assetId ?: Uuid.ZERO,
++                invType = item.invType,
++                assetType = item.assetType,
++                rayStart = start,
++                rayEnd = rezPos,
++                name = item.name,
++                description = item.description,
++                itemGroupId = item.groupId,
++                creatorId = item.creatorId,
++                ownerId = item.ownerId,
++                baseMask = item.baseMask.toLong() and 0xFFFFFFFFL,
++                ownerMask = item.ownerMask.toLong() and 0xFFFFFFFFL,
++                groupMask = item.groupMask.toLong() and 0xFFFFFFFFL,
++                everyoneMask = item.everyoneMask.toLong() and 0xFFFFFFFFL,
++                nextOwnerMask = item.nextOwnerMask.toLong() and 0xFFFFFFFFL,
++                groupOwned = item.groupOwned,
++                flags = item.flags,
++                saleType = item.saleType,
++                salePrice = item.salePrice,
++                creationDate = item.creationDate,
++                bypassRaycast = !rayEndIsIntersection,
++                rayTargetId = rayTargetId ?: Uuid.ZERO,
++                rayEndIsIntersection = rayEndIsIntersection,
++            ),
++        )
++        return rezPos
++    }
++
++    /**
++     * Buy an in-world object marked for sale (`ObjectBuy`, Low 102) with local balance validation,
++     * destination folder resolution (including creating a named folder for `Contents` purchases),
++     * and balance refresh.
++     */
++    suspend fun buyObjectAsync(
++        localId: Long,
++        saleType: Int,
++        salePrice: Int,
++        objectName: String = "",
++        objectId: Uuid? = null,
++    ): app.linkpoint.core.scene.BuyObjectResult {
++        val c = circuit
++        if (_state.value != ConnectionState.CONNECTED || c == null) {
++            return app.linkpoint.core.scene.BuyObjectResult.Disconnected
++        }
++        if (saleType !in 1..3 || salePrice < 0) {
++            return app.linkpoint.core.scene.BuyObjectResult.InvalidSale("Object is not validly listed for sale.")
++        }
++        val currentBalance = _balance.value
++        if (salePrice > 0 && currentBalance != null && currentBalance < salePrice) {
++            return app.linkpoint.core.scene.BuyObjectResult.InsufficientBalance(currentBalance, salePrice)
++        }
++        val rawObj = scene.get(localId)
++        val rootObj = rawObj?.let { scene.linkRoot(it) }
++        val targetLocalId = rootObj?.localId ?: localId
++        val resolvedObjectId = (if (rootObj != null && rootObj.localId != localId) rootObj.fullId else null)
++            ?: objectId ?: rawObj?.fullId
++        val resolvedName = objectName.ifBlank {
++            resolvedObjectId?.let { propertiesStore[it]?.name?.takeIf { n -> n.isNotBlank() } } ?: "Object"
++        }
++        val inv = _inventory.value
++        val receivedFolder = inv.folders.values.firstOrNull { it.typeDefault == 50 }?.id
++        val objectsFolder = inv.folders.values.firstOrNull { it.typeDefault == 6 }?.id
++        val baseFolder = receivedFolder ?: objectsFolder ?: inv.rootId ?: Uuid.ZERO
++        val destFolderId = when (saleType) {
++            3 -> if (baseFolder != Uuid.ZERO) {
++                runCatching { createInventoryFolder(baseFolder, resolvedName) }.getOrElse { baseFolder }
++            } else {
++                baseFolder
++            }
++            2 -> baseFolder
++            else -> objectsFolder ?: baseFolder
++        }
++        c.send(
++            Messages.objectBuy(
++                agentId = agentId,
++                sessionId = sessionId,
++                localId = targetLocalId,
++                saleType = saleType,
++                salePrice = salePrice,
++                categoryId = destFolderId,
++            ),
++        )
++        c.send(Messages.moneyBalanceRequest(agentId, sessionId))
++        return app.linkpoint.core.scene.BuyObjectResult.Sent(destFolderId)
++    }
++
++    /** Query an object's scripted L$ pay price options (`RequestPayPrice`, Low 161 -> `PayPriceReply`, Low 162). */
++    suspend fun requestObjectPayPrice(
++        objectId: Uuid,
++        forceRefresh: Boolean = false,
++        timeoutMs: Long = 5_000L,
++    ): app.linkpoint.core.scene.PayPriceInfo {
++        if (!forceRefresh) {
++            payPriceCache[objectId]?.let { return it }
++        }
++        requireConnected()
++        val c = circuit ?: throw IllegalStateException("No active circuit.")
++        val deferred = CompletableDeferred<app.linkpoint.core.scene.PayPriceInfo>()
++        payPriceWaiters[objectId] = deferred
++        c.send(Messages.requestPayPrice(objectId))
++        return try {
++            withTimeout(timeoutMs) { deferred.await() }
++        } finally {
++            payPriceWaiters.remove(objectId)
++        }
++    }
++
++    // ---- Build Studio, Prim Shape, TextureEntry, Task Inventory, & Script Control -------------
++
++    private fun selfPosition(): Vec3 {
++        val selfObj = selfId?.let { scene.findByFullId(it) }
++        return selfObj?.position ?: Vec3(128f, 128f, 30f)
++    }
++
++    /** Rez a new primitive 2 meters ahead of the avatar (or at [targetPosition]) using [preset]. */
++    fun rezPrim(preset: app.linkpoint.core.scene.PrimPreset, targetPosition: Vec3? = null) {
++        requireConnected()
++        val c = circuit ?: return
++        val p = selfPosition()
++        val end = targetPosition?.takeIf { it.x.isFinite() && it.y.isFinite() && it.z.isFinite() }
++            ?: Vec3(p.x + kotlin.math.cos(bodyYaw) * 2.0f, p.y + kotlin.math.sin(bodyYaw) * 2.0f, p.z)
++        c.send(
++            Messages.objectAdd(
++                agentId = agentId,
++                sessionId = sessionId,
++                rayStartX = p.x,
++                rayStartY = p.y,
++                rayStartZ = p.z + 0.5f,
++                rayEndX = end.x,
++                rayEndY = end.y,
++                rayEndZ = end.z,
++                pathCurve = preset.pathCurve,
++                profileCurve = preset.profileCurve,
++                pathScaleX = preset.pathScaleX,
++                pathScaleY = preset.pathScaleY,
++            ),
++        )
++    }
++
++    /** Duplicate an in-world object with an offset (`ObjectDuplicate`, Low 90). */
++    fun duplicateObject(localId: Long, offset: Vec3 = Vec3(0.5f, 0f, 0f)) {
++        requireConnected()
++        circuit?.send(Messages.objectDuplicate(agentId, sessionId, listOf(localId), offset))
++    }
++
++    /** Link two or more prims into a linkset (`ObjectLink`, Low 115). First ID becomes root. */
++    fun linkObjects(localIds: List<Long>) {
++        requireConnected()
++        if (localIds.size < 2) return
++        circuit?.send(Messages.objectLink(agentId, sessionId, localIds))
++    }
++
++    /** Delink one or more prims (`ObjectDelink`, Low 116). */
++    fun delinkObjects(localIds: List<Long>) {
++        requireConnected()
++        if (localIds.isEmpty()) return
++        circuit?.send(Messages.objectDelink(agentId, sessionId, localIds))
++    }
++
++    /** Edit an object's position, rotation, and/or scale (`MultipleObjectUpdate`, Medium 2). */
++    fun editObjectTransform(
++        localId: Long,
++        position: Vec3? = null,
++        rotationXyz: Vec3? = null,
++        scale: Vec3? = null,
++    ) {
++        requireConnected()
++        if (position == null && rotationXyz == null && scale == null) return
++        circuit?.send(Messages.multipleObjectUpdate(agentId, sessionId, localId, position, rotationXyz, scale))
++        scene.updateObjectLocal(localId) { obj ->
++            obj.copy(
++                position = position ?: obj.position,
++                rotation = rotationXyz?.let { Quat.fromPacked(it.x, it.y, it.z) } ?: obj.rotation,
++                scale = scale ?: obj.scale,
++            )
++        }
++    }
++
++    /** Rename an in-world object (`ObjectName`, Low 107). */
++    fun updateObjectName(localId: Long, name: String) {
++        requireConnected()
++        circuit?.send(Messages.objectName(agentId, sessionId, localId, name))
++        scene.get(localId)?.fullId?.let { oid ->
++            propertiesStore[oid]?.let { cur ->
++                val next = cur.copy(name = name)
++                propertiesStore.put(next)
++                _objectProperties.value = _objectProperties.value + (oid to next)
++            }
++        }
++    }
++
++    /** Update an in-world object's description (`ObjectDescription`, Low 108). */
++    fun updateObjectDescription(localId: Long, description: String) {
++        requireConnected()
++        circuit?.send(Messages.objectDescription(agentId, sessionId, localId, description))
++        scene.get(localId)?.fullId?.let { oid ->
++            propertiesStore[oid]?.let { cur ->
++                val next = cur.copy(description = description)
++                propertiesStore.put(next)
++                _objectProperties.value = _objectProperties.value + (oid to next)
++            }
++        }
++    }
++
++    /** Update a permission field on an in-world object (`ObjectPermissions`, Low 105). */
++    fun updateObjectPermissions(
++        localId: Long,
++        field: Int,
++        set: Boolean,
++        mask: Long,
++        override: Boolean = false,
++    ) {
++        requireConnected()
++        if (mask == 0L) return
++        circuit?.send(Messages.objectPermissions(agentId, sessionId, listOf(localId), field, set, mask, override))
++        scene.get(localId)?.fullId?.let { oid ->
++            propertiesStore[oid]?.let { cur ->
++                val next = when (field) {
++                    app.linkpoint.core.scene.ObjectPermissionsField.FIELD_OWNER ->
++                        cur.copy(ownerMask = if (set) (cur.ownerMask or mask) else (cur.ownerMask and mask.inv()))
++                    app.linkpoint.core.scene.ObjectPermissionsField.FIELD_GROUP ->
++                        cur.copy(groupMask = if (set) (cur.groupMask or mask) else (cur.groupMask and mask.inv()))
++                    app.linkpoint.core.scene.ObjectPermissionsField.FIELD_EVERYONE ->
++                        cur.copy(everyoneMask = if (set) (cur.everyoneMask or mask) else (cur.everyoneMask and mask.inv()))
++                    app.linkpoint.core.scene.ObjectPermissionsField.FIELD_NEXT_OWNER ->
++                        cur.copy(nextOwnerMask = if (set) (cur.nextOwnerMask or mask) else (cur.nextOwnerMask and mask.inv()))
++                    else -> cur
++                }
++                propertiesStore.put(next)
++                _objectProperties.value = _objectProperties.value + (oid to next)
++            }
++        }
++    }
++
++    /** Update an object's click action (`ObjectClickAction`, Low 95). */
++    fun updateObjectClickAction(localId: Long, clickAction: Int) {
++        requireConnected()
++        val norm = clickAction and 0xFF
++        circuit?.send(Messages.objectClickAction(agentId, sessionId, listOf(localId), norm))
++        scene.updateObjectLocal(localId) { it.copy(clickAction = norm) }
++    }
++
++    /** Update physical, temporary, phantom, and cast-shadows flags (`ObjectFlagUpdate`, Low 94). */
++    fun updateObjectFlags(
++        localId: Long,
++        usePhysics: Boolean,
++        isTemporary: Boolean,
++        isPhantom: Boolean,
++        castShadows: Boolean,
++    ) {
++        requireConnected()
++        circuit?.send(Messages.objectFlagUpdate(agentId, sessionId, localId, usePhysics, isTemporary, isPhantom, castShadows))
++        scene.updateObjectLocal(localId) { obj ->
++            var flags = obj.updateFlags
++            flags = if (usePhysics) (flags or 0x00000001L) else (flags and 0x00000001L.inv())
++            flags = if (isTemporary) (flags or 0x00000010L) else (flags and 0x00000010L.inv())
++            flags = if (isPhantom) (flags or 0x00000400L) else (flags and 0x00000400L.inv())
++            flags = if (castShadows) (flags or 0x00800000L) else (flags and 0x00800000L.inv())
++            obj.copy(updateFlags = flags)
++        }
++    }
++
++    /** Update an object's sale type and price (`ObjectSaleInfo`, Low 106). */
++    fun updateObjectSale(localId: Long, saleType: Int, salePrice: Int) {
++        requireConnected()
++        val price = salePrice.coerceAtLeast(0)
++        circuit?.send(Messages.objectSaleInfo(agentId, sessionId, localId, saleType, price))
++        scene.get(localId)?.fullId?.let { oid ->
++            propertiesStore[oid]?.let { cur ->
++                val next = cur.copy(saleType = saleType, salePrice = price)
++                propertiesStore.put(next)
++                _objectProperties.value = _objectProperties.value + (oid to next)
++            }
++        }
++    }
++
++    /** Update prim shape parameters (`ObjectShape`, Low 98). */
++    fun updateObjectShape(localId: Long, params: app.linkpoint.core.scene.PrimParams) {
++        requireConnected()
++        circuit?.send(Messages.objectShape(agentId, sessionId, localId, params))
++        scene.updateObjectLocal(localId) { it.copy(params = params) }
++    }
++
++    /** Update prim face textures (`ObjectImage`, Low 96). */
++    fun updateObjectTextureEntry(localId: Long, textureEntry: app.linkpoint.core.scene.TextureEntry) {
++        requireConnected()
++        circuit?.send(Messages.objectImage(agentId, sessionId, localId, textureEntry.serialize()))
++        scene.updateObjectLocal(localId) { it.copy(textures = textureEntry) }
++    }
++
++    /** Enable, update, or clear a prim's point light (`ObjectExtraParams`, Low 99, 0x20). */
++    fun updateObjectLight(localId: Long, params: app.linkpoint.core.scene.LightParams?) {
++        requireConnected()
++        circuit?.send(
++            Messages.objectExtraParams(
++                agentId, sessionId, localId,
++                paramType = app.linkpoint.core.scene.LightParams.EXTRA_PARAM_LIGHT,
++                paramInUse = params != null,
++                paramData = params?.encode() ?: ByteArray(0),
++            ),
++        )
++        scene.updateObjectLocal(localId) { it.copy(hasLight = params != null, light = params) }
++    }
++
++    /** Enable, update, or clear a prim's projector light image (`ObjectExtraParams`, Low 99, 0x40). */
++    fun updateObjectLightImage(localId: Long, params: app.linkpoint.core.scene.LightImageParams?) {
++        requireConnected()
++        val active = params?.takeIf { it.isSpotlight }
++        circuit?.send(
++            Messages.objectExtraParams(
++                agentId, sessionId, localId,
++                paramType = app.linkpoint.core.scene.LightImageParams.EXTRA_PARAM_LIGHT_IMAGE,
++                paramInUse = active != null,
++                paramData = active?.encode() ?: ByteArray(0),
++            ),
++        )
++        scene.updateObjectLocal(localId) { it.copy(lightImage = active) }
++    }
++
++    /** Enable, update, or clear a prim's flexible path (`ObjectExtraParams`, Low 99, 0x10). */
++    fun updateObjectFlexible(localId: Long, params: app.linkpoint.core.scene.FlexibleParams?) {
++        requireConnected()
++        circuit?.send(
++            Messages.objectExtraParams(
++                agentId, sessionId, localId,
++                paramType = app.linkpoint.core.scene.FlexibleParams.EXTRA_PARAM_FLEXIBLE,
++                paramInUse = params != null,
++                paramData = params?.encode() ?: ByteArray(0),
++            ),
++        )
++        scene.updateObjectLocal(localId) { it.copy(hasFlexible = params != null, flexible = params) }
++    }
++
++    /** Update prim extra physics properties (`ObjectFlagUpdate`, Low 94 with ExtraPhysics block). */
++    fun updateObjectPhysics(localId: Long, physics: app.linkpoint.core.scene.ObjectPhysicsData) {
++        requireConnected()
++        val clamped = physics.clamped()
++        val flags = scene.get(localId)?.updateFlags ?: 0L
++        circuit?.send(
++            Messages.objectFlagUpdate(
++                agentId = agentId,
++                sessionId = sessionId,
++                localId = localId,
++                usePhysics = (flags and 0x00000001L) != 0L,
++                isTemporary = (flags and 0x00000010L) != 0L,
++                isPhantom = (flags and 0x00000400L) != 0L,
++                castShadows = (flags and 0x00800000L) != 0L,
++                extraPhysics = clamped,
++            ),
++        )
++        scene.updateObjectLocal(localId) { it.copy(physicsData = clamped) }
++    }
++
++    /** Rez a new default script inside an in-world prim (`RezScript`, Low 304) and refresh task inventory. */
++    fun createTaskScript(localId: Long, name: String = "New Script", enabled: Boolean = true): Boolean {
++        if (_state.value != ConnectionState.CONNECTED) return false
++        val c = circuit ?: return false
++        c.send(Messages.rezScript(agentId, sessionId, localId, enabled = enabled, name = name))
++        c.send(Messages.requestTaskInventory(agentId, sessionId, localId))
++        return true
++    }
++
++    /** Copy an inventory item into an in-world prim's contents (`UpdateTaskInventory`, Low 286). */
++    fun copyInventoryToTask(localId: Long, item: InventoryItem): Boolean {
++        if (_state.value != ConnectionState.CONNECTED) return false
++        val c = circuit ?: return false
++        c.send(Messages.updateTaskInventory(agentId, sessionId, localId, item))
++        c.send(Messages.requestTaskInventory(agentId, sessionId, localId))
++        return true
++    }
++
++    /** Remove an item from an in-world prim's contents (`RemoveTaskInventory`, Low 287). */
++    fun removeTaskInventoryItem(localId: Long, objectId: Uuid, itemId: Uuid): Boolean {
++        if (_state.value != ConnectionState.CONNECTED) return false
++        val c = circuit ?: return false
++        c.send(Messages.removeTaskInventory(agentId, sessionId, localId, itemId))
++        val cur = _taskInventories.value[objectId]
++        if (cur != null) {
++            _taskInventories.value = _taskInventories.value + (objectId to cur.filterNot { it.itemId == itemId })
++        }
++        return true
++    }
++
++    /** Query a task script's running state (`GetScriptRunning`, Low 243). */
++    fun queryScriptRunning(objectId: Uuid, itemId: Uuid) {
++        requireConnected()
++        circuit?.send(Messages.getScriptRunning(agentId, sessionId, objectId, itemId))
++    }
++
++    /** Toggle a task script's running state (`SetScriptRunning`, Low 244). */
++    fun setScriptRunning(objectId: Uuid, itemId: Uuid, running: Boolean) {
++        requireConnected()
++        val c = circuit ?: return
++        c.send(Messages.setScriptRunning(agentId, sessionId, objectId, itemId, running))
++        val key = objectId to itemId
++        val prev = _scriptRunningStates.value[key]
++        _scriptRunningStates.value = _scriptRunningStates.value + (
++            key to (prev?.copy(running = running) ?: app.linkpoint.core.scene.ScriptRunStatus(objectId, itemId, running, true))
++        )
++    }
++
++    /** Reset a task script (`ScriptReset`, Low 246). */
++    fun resetScript(objectId: Uuid, itemId: Uuid) {
++        requireConnected()
++        circuit?.send(Messages.scriptReset(agentId, sessionId, objectId, itemId))
++    }
++
++    /** Fetch the UTF-8 source text of a script asset (`assetType == 10`) via `ViewerAsset`. */
++    suspend fun fetchScriptText(assetId: Uuid): String {
++        requireConnected()
++        val cap = _capabilities.value["ViewerAsset"]
++            ?: throw IllegalStateException("This region does not offer the ViewerAsset capability.")
++        val sep = if ('?' in cap) "&" else "?"
++        val resp = http.get("$cap${sep}lsltext_id=$assetId", mapOf("Accept" to "application/octet-stream"), 30_000)
++        if (!resp.ok) throw IllegalStateException("Script fetch failed (HTTP ${resp.status}).")
++        return resp.body.decodeToString()
++    }
++
++    /**
++     * Upload and compile an LSL or SLua script via `UpdateScriptAgent` (inventory) or
++     * `UpdateScriptTask` (in-world object, when [taskId] is non-null).
++     * [target] is `"mono"`, `"lsl2"`, or `"slua"`.
++     */
++    suspend fun uploadScriptAsset(
++        itemId: Uuid,
++        source: String,
++        taskId: Uuid? = null,
++        isRunning: Boolean = true,
++        target: String = "mono",
++    ): app.linkpoint.core.scene.ScriptUploadResult {
++        requireConnected()
++        val capName = if (taskId != null) "UpdateScriptTask" else "UpdateScriptAgent"
++        val cap = _capabilities.value[capName]
++            ?: throw IllegalStateException("This region does not offer the $capName capability.")
++        val initPayload = buildMap<String, Any?> {
++            put("item_id", itemId)
++            put("target", target)
++            if (taskId != null) {
++                put("task_id", taskId)
++                put("is_script_running", if (isRunning) 1 else 0)
++            }
++        }
++        val initResp = http.post(
++            cap,
++            Llsd.toXml(initPayload).encodeToByteArray(),
++            "application/llsd+xml",
++            mapOf("Accept" to "application/llsd+xml"),
++            30_000,
++        )
++        if (!initResp.ok) throw IllegalStateException("$capName init failed (HTTP ${initResp.status}).")
++        val initMap = Llsd.parseXml(initResp.body).asLlsdMap()
++            ?: throw IllegalStateException("$capName returned an unreadable response.")
++        val uploaderUrl = (initMap["uploader"] as? String)?.takeIf { it.isNotBlank() }
++            ?: throw IllegalStateException((initMap["message"] as? String)?.ifBlank { null } ?: "$capName did not return an uploader URL.")
++        val uploadResp = http.post(
++            uploaderUrl,
++            source.encodeToByteArray(),
++            "application/octet-stream",
++            mapOf("Accept" to "application/llsd+xml"),
++            60_000,
++        )
++        if (!uploadResp.ok) throw IllegalStateException("Script upload failed (HTTP ${uploadResp.status}).")
++        val uploadMap = Llsd.parseXml(uploadResp.body).asLlsdMap()
++            ?: throw IllegalStateException("Script upload returned an unreadable response.")
++        val newAsset = (uploadMap["new_asset"] as? Uuid)
++            ?: (uploadMap["new_asset"] as? String)?.let { runCatching { Uuid.fromString(it) }.getOrNull() }
++            ?: Uuid.ZERO
++        val compiled = (uploadMap["compiled"] as? Boolean) ?: (uploadMap["state"] == "complete")
++        val errors = (uploadMap["errors"] as? List<*>)?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } }.orEmpty()
++        if (taskId == null && newAsset != Uuid.ZERO) {
++            findItem(itemId)?.let { existing -> replaceLocalItem(existing.copy(assetId = newAsset)) }
++        }
++        return app.linkpoint.core.scene.ScriptUploadResult(
++            assetId = newAsset,
++            itemId = itemId,
++            compiled = compiled,
++            errors = errors,
++        )
++    }
++
+     /**
+      * Upload updated plain-text body for an existing notecard via the
+      * `UpdateNotecardAgentInventory` two-step LLSD capability using the
+diff --git a/src/commonMain/kotlin/app/linkpoint/core/money/TransactionHistory.kt b/src/commonMain/kotlin/app/linkpoint/core/money/TransactionHistory.kt
+index 9bac68f..2b33bdc 100644
+--- a/src/commonMain/kotlin/app/linkpoint/core/money/TransactionHistory.kt
++++ b/src/commonMain/kotlin/app/linkpoint/core/money/TransactionHistory.kt
+@@ -44,6 +44,7 @@ data class TransactionHistoryEntry(
+     val balanceAfter: Int?,
+     val atEpochMs: Long,
+     val source: TransactionHistorySource = TransactionHistorySource.SESSION,
++    val transactionId: Uuid = Uuid.ZERO,
+ ) {
+     /** The named transaction type, or null for a code this build does not know. */
+     val type: MoneyTransactionType? get() = transaction.type
+diff --git a/src/commonMain/kotlin/app/linkpoint/core/net/Messages.kt b/src/commonMain/kotlin/app/linkpoint/core/net/Messages.kt
+index c1ace49..afb9e20 100644
+--- a/src/commonMain/kotlin/app/linkpoint/core/net/Messages.kt
++++ b/src/commonMain/kotlin/app/linkpoint/core/net/Messages.kt
+@@ -13,6 +13,10 @@ import app.linkpoint.core.model.GroupNoticeSummary
+ import app.linkpoint.core.model.GroupProfile
+ import app.linkpoint.core.model.GroupRole
+ import app.linkpoint.core.model.GroupTitleChoice
++import app.linkpoint.core.scene.InventoryCrc32
++import app.linkpoint.core.scene.ObjectPhysicsData
++import app.linkpoint.core.scene.PrimParams
++import app.linkpoint.core.scene.Vec3
+ import kotlin.math.PI
+ 
+ /**
+@@ -370,6 +374,10 @@ sealed class Incoming {
+     ) : Incoming()
+     /** ReplyTaskInventory (Low 290): names the Xfer file carrying an object's task inventory (empty filename = empty task inventory). */
+     data class ReplyTaskInventory(val taskId: Uuid, val serial: Int, val filename: String) : Incoming()
++    /** ScriptRunningReply (Low 245): reports whether a script inside an object is running and compiled as Mono. */
++    data class ScriptRunningReply(val objectId: Uuid, val itemId: Uuid, val running: Boolean, val mono: Boolean) : Incoming()
++    /** PayPriceReply (Low 162): reports an object's scripted L$ pay price and up to four quick-pay button values. */
++    data class PayPriceReply(val objectId: Uuid, val defaultPayPrice: Int, val buttons: List<Int>) : Incoming()
+     /** UpdateCreateInventoryItem (Low 267): simulator confirmation of a newly created or updated inventory item. */
+     data class UpdateCreateInventoryItem(
+         val agentId: Uuid,
+@@ -1489,6 +1497,561 @@ object Messages {
+             true,
+         )
+ 
++    /** DeRezObject destination codes (`EDeRezDestination`). */
++    const val DEST_TAKE_COPY = 1
++    const val DEST_TAKE_TO_INVENTORY = 4
++    const val DEST_TRASH = 6
++    const val DEST_RETURN_TO_OWNER = 9
++
++    /** Select objects by local id (`ObjectSelect`, Low 110). */
++    fun objectSelect(agentId: Uuid, sessionId: Uuid, localIds: List<Long>): Outgoing {
++        require(localIds.size in 1..255) { "ObjectSelect requires 1..255 localIds" }
++        val w = agentData(agentId, sessionId).u8(localIds.size)
++        localIds.forEach { w.u32(it) }
++        return Outgoing(Msg.ObjectSelect, w.toByteArray(), true)
++    }
++
++    /** Deselect objects by local id (`ObjectDeselect`, Low 111). */
++    fun objectDeselect(agentId: Uuid, sessionId: Uuid, localIds: List<Long>): Outgoing {
++        require(localIds.size in 1..255) { "ObjectDeselect requires 1..255 localIds" }
++        val w = agentData(agentId, sessionId).u8(localIds.size)
++        localIds.forEach { w.u32(it) }
++        return Outgoing(Msg.ObjectDeselect, w.toByteArray(), true)
++    }
++
++    /** Take / return / trash objects (`DeRezObject`, Low 291). */
++    fun deRezObject(
++        agentId: Uuid,
++        sessionId: Uuid,
++        localIds: List<Long>,
++        destination: Int = DEST_TAKE_TO_INVENTORY,
++        destFolderId: Uuid = NULL_UUID,
++        groupId: Uuid = NULL_UUID,
++        transactionId: Uuid = Uuid.random(),
++    ): Outgoing {
++        require(localIds.size in 1..255) { "DeRezObject requires 1..255 localIds" }
++        val w = agentData(agentId, sessionId)
++            .uuid(groupId)
++            .u8(destination and 0xFF)
++            .uuid(destFolderId)
++            .uuid(transactionId)
++            .u8(1)
++            .u8(0)
++            .u8(localIds.size)
++        localIds.forEach { w.u32(it) }
++        return Outgoing(Msg.DeRezObject, w.toByteArray(), true)
++    }
++
++    /** Single object transform entry for [multipleObjectUpdateBatch]. */
++    data class ObjectTransformUpdate(
++        val localId: Long,
++        val position: Vec3? = null,
++        val rotationXyz: Vec3? = null,
++        val scale: Vec3? = null,
++    )
++
++    /** Update an object's position, rotation, and/or scale (`MultipleObjectUpdate`, Medium 2). */
++    fun multipleObjectUpdate(
++        agentId: Uuid,
++        sessionId: Uuid,
++        localId: Long,
++        position: Vec3? = null,
++        rotationXyz: Vec3? = null,
++        scale: Vec3? = null,
++    ): Outgoing {
++        var type = 0
++        val data = WireWriter()
++        if (position != null) {
++            type = type or 0x01
++            data.vec3(position.x, position.y, position.z)
++        }
++        if (rotationXyz != null) {
++            type = type or 0x02
++            data.quat(rotationXyz.x, rotationXyz.y, rotationXyz.z)
++        }
++        if (scale != null) {
++            type = type or 0x04
++            data.vec3(scale.x, scale.y, scale.z)
++        }
++        val w = agentData(agentId, sessionId)
++            .u8(1)
++            .u32(localId)
++            .u8(type)
++            .bin1(data.toByteArray())
++        return Outgoing(Msg.MultipleObjectUpdate, w.toByteArray(), true)
++    }
++
++    /** Encode multiple object transform updates into MTU-safe `MultipleObjectUpdate` packets. */
++    fun multipleObjectUpdateBatch(
++        agentId: Uuid,
++        sessionId: Uuid,
++        updates: List<ObjectTransformUpdate>,
++        maxBodyBytes: Int = 1100,
++    ): List<Outgoing> {
++        val entries = ArrayList<Triple<Long, Int, ByteArray>>(updates.size)
++        for (u in updates) {
++            var type = 0
++            val data = WireWriter()
++            if (u.position != null) { type = type or 0x01; data.vec3(u.position.x, u.position.y, u.position.z) }
++            if (u.rotationXyz != null) { type = type or 0x02; data.quat(u.rotationXyz.x, u.rotationXyz.y, u.rotationXyz.z) }
++            if (u.scale != null) { type = type or 0x04; data.vec3(u.scale.x, u.scale.y, u.scale.z) }
++            if (type != 0) entries.add(Triple(u.localId, type, data.toByteArray()))
++        }
++        if (entries.isEmpty()) return emptyList()
++        val packets = ArrayList<Outgoing>()
++        val chunk = ArrayList<Triple<Long, Int, ByteArray>>()
++        var bytes = 33
++        fun flush() {
++            if (chunk.isEmpty()) return
++            val w = agentData(agentId, sessionId).u8(chunk.size)
++            for ((lid, t, payload) in chunk) w.u32(lid).u8(t).bin1(payload)
++            packets.add(Outgoing(Msg.MultipleObjectUpdate, w.toByteArray(), true))
++            chunk.clear()
++            bytes = 33
++        }
++        for (e in entries) {
++            val entrySize = 4 + 1 + 1 + e.third.size
++            if (chunk.isNotEmpty() && (chunk.size >= 255 || bytes + entrySize > maxBodyBytes)) flush()
++            chunk.add(e)
++            bytes += entrySize
++        }
++        flush()
++        return packets
++    }
++
++    private fun truncateUtf8(s: String, maxBytes: Int): String {
++        val encoded = s.encodeToByteArray()
++        if (encoded.size <= maxBytes) return s
++        var end = s.length
++        while (end > 0 && s.substring(0, end).encodeToByteArray().size > maxBytes) end--
++        return s.substring(0, end)
++    }
++
++    /** Rez an inventory object into the world at [rayEnd] (`RezObject`, Low 293). */
++    fun rezObject(
++        agentId: Uuid,
++        sessionId: Uuid,
++        itemId: Uuid,
++        folderId: Uuid,
++        assetId: Uuid = NULL_UUID,
++        invType: Int = 6,
++        assetType: Int = 6,
++        rayStart: Vec3,
++        rayEnd: Vec3,
++        name: String,
++        description: String = "",
++        agentGroupId: Uuid = NULL_UUID,
++        itemGroupId: Uuid = NULL_UUID,
++        creatorId: Uuid = agentId,
++        ownerId: Uuid = agentId,
++        lastOwnerId: Uuid = NULL_UUID,
++        baseMask: Long = 0x7FFFFFFFL,
++        ownerMask: Long = 0x7FFFFFFFL,
++        groupMask: Long = 0L,
++        everyoneMask: Long = 0L,
++        nextOwnerMask: Long = 0x7FFFFFFFL,
++        groupOwned: Boolean = false,
++        flags: Int = 0,
++        saleType: Int = 0,
++        salePrice: Int = 0,
++        creationDate: Int = 0,
++        bypassRaycast: Boolean = true,
++        rezSelected: Boolean = false,
++        removeItem: Boolean = false,
++        rayTargetId: Uuid = NULL_UUID,
++        rayEndIsIntersection: Boolean = false,
++        transactionId: Uuid = Uuid.random(),
++    ): Outgoing {
++        val effCreator = if (creatorId == NULL_UUID) agentId else creatorId
++        val effOwner = if (ownerId == NULL_UUID) agentId else ownerId
++        val crc = InventoryCrc32.compute(
++            itemId = itemId, parentId = folderId, creatorId = effCreator, ownerId = effOwner,
++            lastOwnerId = lastOwnerId, groupId = itemGroupId,
++            baseMask = baseMask, ownerMask = ownerMask, everyoneMask = everyoneMask,
++            groupMask = groupMask, nextOwnerMask = nextOwnerMask,
++            assetId = assetId, assetType = assetType, invType = invType,
++            flags = flags, salePrice = salePrice, saleType = saleType, creationDate = creationDate,
++        )
++        return Outgoing(
++            Msg.RezObject,
++            agentData(agentId, sessionId)
++                .uuid(agentGroupId)
++                .uuid(NULL_UUID) // FromTaskID
++                .u8(if (bypassRaycast) 1 else 0)
++                .vec3(rayStart.x, rayStart.y, rayStart.z)
++                .vec3(rayEnd.x, rayEnd.y, rayEnd.z)
++                .uuid(rayTargetId)
++                .u8(if (rayEndIsIntersection) 1 else 0)
++                .u8(if (rezSelected) 1 else 0)
++                .u8(if (removeItem) 1 else 0)
++                .u32(flags.toLong() and 0xFFFFFFFFL)
++                .u32(groupMask and 0xFFFFFFFFL)
++                .u32(everyoneMask and 0xFFFFFFFFL)
++                .u32(nextOwnerMask and 0xFFFFFFFFL)
++                .uuid(itemId)
++                .uuid(folderId)
++                .uuid(effCreator)
++                .uuid(effOwner)
++                .uuid(itemGroupId)
++                .u32(baseMask and 0xFFFFFFFFL)
++                .u32(ownerMask and 0xFFFFFFFFL)
++                .u32(groupMask and 0xFFFFFFFFL)
++                .u32(everyoneMask and 0xFFFFFFFFL)
++                .u32(nextOwnerMask and 0xFFFFFFFFL)
++                .bool(groupOwned)
++                .uuid(transactionId)
++                .u8(assetType and 0xFF)
++                .u8(invType and 0xFF)
++                .u32(flags.toLong() and 0xFFFFFFFFL)
++                .u8(saleType and 0xFF)
++                .s32(salePrice)
++                .str1(truncateUtf8(name, 254))
++                .str1(truncateUtf8(description, 254))
++                .s32(creationDate)
++                .u32(crc)
++                .toByteArray(),
++            true,
++        )
++    }
++
++    /** Buy an in-world object marked for sale (`ObjectBuy`, Low 102). */
++    fun objectBuy(
++        agentId: Uuid,
++        sessionId: Uuid,
++        localId: Long,
++        saleType: Int,
++        salePrice: Int,
++        categoryId: Uuid = NULL_UUID,
++        groupId: Uuid = NULL_UUID,
++    ): Outgoing = Outgoing(
++        Msg.ObjectBuy,
++        agentData(agentId, sessionId)
++            .uuid(groupId)
++            .uuid(categoryId)
++            .u8(1)
++            .u32(localId)
++            .u8(saleType and 0xFF)
++            .s32(salePrice)
++            .toByteArray(),
++        true,
++    )
++
++    /** Rename an in-world object (`ObjectName`, Low 107). */
++    fun objectName(agentId: Uuid, sessionId: Uuid, localId: Long, name: String): Outgoing = Outgoing(
++        Msg.ObjectName,
++        agentData(agentId, sessionId).u8(1).u32(localId).str1(truncateUtf8(name, 63)).toByteArray(),
++        true,
++    )
++
++    /** Update an in-world object's description (`ObjectDescription`, Low 108). */
++    fun objectDescription(agentId: Uuid, sessionId: Uuid, localId: Long, description: String): Outgoing = Outgoing(
++        Msg.ObjectDescription,
++        agentData(agentId, sessionId).u8(1).u32(localId).str1(truncateUtf8(description, 127)).toByteArray(),
++        true,
++    )
++
++    /** Update prim shape parameters (`ObjectShape`, Low 98). */
++    fun objectShape(agentId: Uuid, sessionId: Uuid, localId: Long, params: PrimParams): Outgoing {
++        val pathBegin = (params.pathBegin / 0.00002f).toInt().coerceIn(0, 50000)
++        val pathEnd = (50000 - (params.pathEnd / 0.00002f).toInt()).coerceIn(0, 50000)
++        val pathScaleX = (200 - (params.pathScaleX * 100f).toInt()).coerceIn(0, 200)
++        val pathScaleY = (200 - (params.pathScaleY * 100f).toInt()).coerceIn(0, 200)
++        val pathShearX = (params.shearX * 100f).toInt().coerceIn(-128, 127) and 0xFF
++        val pathShearY = (params.shearY * 100f).toInt().coerceIn(-128, 127) and 0xFF
++        val pathTwist = (params.twist * 100f).toInt().coerceIn(-128, 127) and 0xFF
++        val pathTwistBegin = (params.twistBegin * 100f).toInt().coerceIn(-128, 127) and 0xFF
++        val pathRadiusOffset = (params.radiusOffset * 100f).toInt().coerceIn(-128, 127) and 0xFF
++        val pathTaperX = (params.taperX * 100f).toInt().coerceIn(-128, 127) and 0xFF
++        val pathTaperY = (params.taperY * 100f).toInt().coerceIn(-128, 127) and 0xFF
++        val pathRevolutions = (((params.revolutions - 1f) / 0.015f).toInt()).coerceIn(0, 255)
++        val pathSkew = (params.skew * 100f).toInt().coerceIn(-128, 127) and 0xFF
++        val profileBegin = (params.profileBegin / 0.00002f).toInt().coerceIn(0, 50000)
++        val profileEnd = (50000 - (params.profileEnd / 0.00002f).toInt()).coerceIn(0, 50000)
++        val profileHollow = (params.profileHollow / 0.00002f).toInt().coerceIn(0, 50000)
++        return Outgoing(
++            Msg.ObjectShape,
++            agentData(agentId, sessionId)
++                .u8(1)
++                .u32(localId)
++                .u8(params.pathCurve)
++                .u8(params.profileCurve)
++                .u16(pathBegin)
++                .u16(pathEnd)
++                .u8(pathScaleX)
++                .u8(pathScaleY)
++                .u8(pathShearX)
++                .u8(pathShearY)
++                .u8(pathTwist)
++                .u8(pathTwistBegin)
++                .u8(pathRadiusOffset)
++                .u8(pathTaperX)
++                .u8(pathTaperY)
++                .u8(pathRevolutions)
++                .u8(pathSkew)
++                .u16(profileBegin)
++                .u16(profileEnd)
++                .u16(profileHollow)
++                .toByteArray(),
++            true,
++        )
++    }
++
++    /** Update prim physical/temporary/phantom/shadows flags + optional ExtraPhysics (`ObjectFlagUpdate`, Low 94). */
++    fun objectFlagUpdate(
++        agentId: Uuid,
++        sessionId: Uuid,
++        localId: Long,
++        usePhysics: Boolean,
++        isTemporary: Boolean,
++        isPhantom: Boolean,
++        castShadows: Boolean,
++        extraPhysics: ObjectPhysicsData? = null,
++    ): Outgoing {
++        val w = agentData(agentId, sessionId)
++            .u32(localId)
++            .bool(usePhysics)
++            .bool(isTemporary)
++            .bool(isPhantom)
++            .bool(castShadows)
++        if (extraPhysics == null) {
++            w.u8(0)
++        } else {
++            val c = extraPhysics.clamped()
++            w.u8(1)
++                .u8(c.physicsShapeType)
++                .f32(c.density)
++                .f32(c.friction)
++                .f32(c.restitution)
++                .f32(c.gravityMultiplier)
++        }
++        return Outgoing(Msg.ObjectFlagUpdate, w.toByteArray(), true)
++    }
++
++    /** Update an object's click action (`ObjectClickAction`, Low 95). */
++    fun objectClickAction(agentId: Uuid, sessionId: Uuid, localIds: List<Long>, clickAction: Int): Outgoing {
++        require(localIds.size in 1..255) { "ObjectClickAction requires 1..255 localIds" }
++        val w = agentData(agentId, sessionId).u8(localIds.size)
++        for (id in localIds) w.u32(id).u8(clickAction and 0xFF)
++        return Outgoing(Msg.ObjectClickAction, w.toByteArray(), true)
++    }
++
++    /** Update an object's TextureEntry (`ObjectImage`, Low 96). */
++    fun objectImage(
++        agentId: Uuid,
++        sessionId: Uuid,
++        localId: Long,
++        textureEntry: ByteArray,
++        mediaUrl: String = "",
++    ): Outgoing = Outgoing(
++        Msg.ObjectImage,
++        agentData(agentId, sessionId)
++            .u8(1)
++            .u32(localId)
++            .str1(truncateUtf8(mediaUrl, 254))
++            .bin2(textureEntry)
++            .toByteArray(),
++        true,
++    )
++
++    /** Duplicate objects with an offset (`ObjectDuplicate`, Low 90). */
++    fun objectDuplicate(
++        agentId: Uuid,
++        sessionId: Uuid,
++        localIds: List<Long>,
++        offset: Vec3,
++        dupFlags: Long = 0L,
++        groupId: Uuid = NULL_UUID,
++    ): Outgoing {
++        require(localIds.size in 1..255) { "ObjectDuplicate requires 1..255 localIds" }
++        val w = agentData(agentId, sessionId)
++            .uuid(groupId)
++            .vec3(offset.x, offset.y, offset.z)
++            .u32(dupFlags)
++            .u8(localIds.size)
++        localIds.forEach { w.u32(it) }
++        return Outgoing(Msg.ObjectDuplicate, w.toByteArray(), true)
++    }
++
++    /** Link two or more prims into one linkset (`ObjectLink`, Low 115). First ID becomes root. */
++    fun objectLink(agentId: Uuid, sessionId: Uuid, localIds: List<Long>): Outgoing {
++        require(localIds.size in 2..255) { "ObjectLink requires 2..255 localIds" }
++        val w = agentData(agentId, sessionId).u8(localIds.size)
++        localIds.forEach { w.u32(it) }
++        return Outgoing(Msg.ObjectLink, w.toByteArray(), true)
++    }
++
++    /** Delink one or more prims (`ObjectDelink`, Low 116). */
++    fun objectDelink(agentId: Uuid, sessionId: Uuid, localIds: List<Long>): Outgoing {
++        require(localIds.size in 1..255) { "ObjectDelink requires 1..255 localIds" }
++        val w = agentData(agentId, sessionId).u8(localIds.size)
++        localIds.forEach { w.u32(it) }
++        return Outgoing(Msg.ObjectDelink, w.toByteArray(), true)
++    }
++
++    /** Update object permission masks (`ObjectPermissions`, Low 105). */
++    fun objectPermissions(
++        agentId: Uuid,
++        sessionId: Uuid,
++        localIds: List<Long>,
++        field: Int,
++        set: Boolean,
++        mask: Long,
++        override: Boolean = false,
++    ): Outgoing {
++        require(localIds.size in 1..255) { "ObjectPermissions requires 1..255 localIds" }
++        val w = agentData(agentId, sessionId).bool(override).u8(localIds.size)
++        for (id in localIds) {
++            w.u32(id).u8(field and 0xFF).u8(if (set) 1 else 0).u32(mask and 0xFFFFFFFFL)
++        }
++        return Outgoing(Msg.ObjectPermissions, w.toByteArray(), true)
++    }
++
++    /** Update object sale type and price (`ObjectSaleInfo`, Low 106). */
++    fun objectSaleInfo(agentId: Uuid, sessionId: Uuid, localId: Long, saleType: Int, salePrice: Int): Outgoing = Outgoing(
++        Msg.ObjectSaleInfo,
++        agentData(agentId, sessionId).u8(1).u32(localId).u8(saleType and 0xFF).s32(salePrice).toByteArray(),
++        true,
++    )
++
++    /** Rez a new default script inside an in-world prim (`RezScript`, Low 304). */
++    fun rezScript(
++        agentId: Uuid,
++        sessionId: Uuid,
++        localId: Long,
++        groupId: Uuid = NULL_UUID,
++        enabled: Boolean = true,
++        itemId: Uuid = NULL_UUID,
++        folderId: Uuid = NULL_UUID,
++        name: String = "New Script",
++        description: String = "",
++        baseMask: Long = 0x7FFFFFFFL,
++        ownerMask: Long = 0x7FFFFFFFL,
++        groupMask: Long = 0L,
++        everyoneMask: Long = 0L,
++        nextOwnerMask: Long = 0x0008E000L,
++        groupOwned: Boolean = false,
++        creationDate: Int = 0,
++    ): Outgoing {
++        val crc = InventoryCrc32.compute(
++            itemId = itemId, parentId = folderId, creatorId = agentId, ownerId = agentId,
++            lastOwnerId = NULL_UUID, groupId = groupId,
++            baseMask = baseMask, ownerMask = ownerMask, everyoneMask = everyoneMask,
++            groupMask = groupMask, nextOwnerMask = nextOwnerMask,
++            assetId = NULL_UUID, assetType = 10, invType = 10,
++            flags = 0, salePrice = 0, saleType = 0, creationDate = creationDate,
++        )
++        val w = agentData(agentId, sessionId)
++            .uuid(groupId)
++            .u32(localId)
++            .u8(if (enabled) 1 else 0)
++            .uuid(itemId)
++            .uuid(folderId)
++            .uuid(agentId)
++            .uuid(agentId)
++            .uuid(groupId)
++            .u32(baseMask and 0xFFFFFFFFL)
++            .u32(ownerMask and 0xFFFFFFFFL)
++            .u32(groupMask and 0xFFFFFFFFL)
++            .u32(everyoneMask and 0xFFFFFFFFL)
++            .u32(nextOwnerMask and 0xFFFFFFFFL)
++            .bool(groupOwned)
++            .uuid(NULL_UUID)
++            .u8(10)
++            .u8(10)
++            .u32(0L)
++            .u8(0)
++            .s32(0)
++            .str1(truncateUtf8(name, 254))
++            .str1(truncateUtf8(description, 254))
++            .s32(creationDate)
++            .u32(crc)
++        return Outgoing(Msg.RezScript, w.toByteArray(), true)
++    }
++
++    /** Copy/insert an inventory item into a prim's contents (`UpdateTaskInventory`, Low 286). */
++    fun updateTaskInventory(
++        agentId: Uuid,
++        sessionId: Uuid,
++        localId: Long,
++        item: InventoryItem,
++        key: Int = 0,
++    ): Outgoing {
++        val effCreator = if (item.creatorId == NULL_UUID) agentId else item.creatorId
++        val effOwner = if (item.ownerId == NULL_UUID) agentId else item.ownerId
++        val crc = InventoryCrc32.compute(
++            itemId = item.id, parentId = item.parentId, creatorId = effCreator, ownerId = effOwner,
++            lastOwnerId = NULL_UUID, groupId = item.groupId,
++            baseMask = item.baseMask.toLong() and 0xFFFFFFFFL,
++            ownerMask = item.ownerMask.toLong() and 0xFFFFFFFFL,
++            everyoneMask = item.everyoneMask.toLong() and 0xFFFFFFFFL,
++            groupMask = item.groupMask.toLong() and 0xFFFFFFFFL,
++            nextOwnerMask = item.nextOwnerMask.toLong() and 0xFFFFFFFFL,
++            assetId = item.assetId ?: NULL_UUID,
++            assetType = item.assetType, invType = item.invType, flags = item.flags,
++            salePrice = item.salePrice, saleType = item.saleType, creationDate = item.creationDate,
++        )
++        val w = agentData(agentId, sessionId)
++            .u32(localId)
++            .u8(key and 0xFF)
++            .uuid(item.id)
++            .uuid(item.parentId)
++            .uuid(effCreator)
++            .uuid(effOwner)
++            .uuid(item.groupId)
++            .u32(item.baseMask.toLong() and 0xFFFFFFFFL)
++            .u32(item.ownerMask.toLong() and 0xFFFFFFFFL)
++            .u32(item.groupMask.toLong() and 0xFFFFFFFFL)
++            .u32(item.everyoneMask.toLong() and 0xFFFFFFFFL)
++            .u32(item.nextOwnerMask.toLong() and 0xFFFFFFFFL)
++            .bool(item.groupOwned)
++            .uuid(NULL_UUID)
++            .u8(item.assetType and 0xFF)
++            .u8(item.invType and 0xFF)
++            .u32(item.flags.toLong() and 0xFFFFFFFFL)
++            .u8(item.saleType and 0xFF)
++            .s32(item.salePrice)
++            .str1(truncateUtf8(item.name, 254))
++            .str1(truncateUtf8(item.description, 254))
++            .s32(item.creationDate)
++            .u32(crc)
++        return Outgoing(Msg.UpdateTaskInventory, w.toByteArray(), true)
++    }
++
++    /** Remove an item from a prim's contents (`RemoveTaskInventory`, Low 287). */
++    fun removeTaskInventory(agentId: Uuid, sessionId: Uuid, localId: Long, itemId: Uuid): Outgoing = Outgoing(
++        Msg.RemoveTaskInventory,
++        agentData(agentId, sessionId).u32(localId).uuid(itemId).toByteArray(),
++        true,
++    )
++
++    /** Query a task script's running state (`GetScriptRunning`, Low 243). */
++    fun getScriptRunning(agentId: Uuid, sessionId: Uuid, objectId: Uuid, itemId: Uuid): Outgoing = Outgoing(
++        Msg.GetScriptRunning,
++        agentData(agentId, sessionId).uuid(objectId).uuid(itemId).toByteArray(),
++        true,
++    )
++
++    /** Toggle a task script's running state (`SetScriptRunning`, Low 244). */
++    fun setScriptRunning(agentId: Uuid, sessionId: Uuid, objectId: Uuid, itemId: Uuid, running: Boolean): Outgoing = Outgoing(
++        Msg.SetScriptRunning,
++        agentData(agentId, sessionId).uuid(objectId).uuid(itemId).bool(running).toByteArray(),
++        true,
++    )
++
++    /** Reset a task script (`ScriptReset`, Low 246). */
++    fun scriptReset(agentId: Uuid, sessionId: Uuid, objectId: Uuid, itemId: Uuid): Outgoing = Outgoing(
++        Msg.ScriptReset,
++        agentData(agentId, sessionId).uuid(objectId).uuid(itemId).toByteArray(),
++        true,
++    )
++
++    /** Query an object's scripted L$ pay price buttons (`RequestPayPrice`, Low 161). */
++    fun requestPayPrice(objectId: Uuid): Outgoing = Outgoing(
++        Msg.RequestPayPrice,
++        WireWriter().uuid(objectId).toByteArray(),
++        true,
++    )
++
+     /**
+      * Build the 17-byte binary bucket for `ImprovedInstantMessage` dialog 4
+      * (`IM_INVENTORY_OFFERED`): 1-byte asset type followed by 16-byte item UUID.
+@@ -1937,6 +2500,19 @@ object Messages {
+             }
+             Msg.GenericStreamingMessage -> Incoming.GenericStreaming(r.u16(), r.bin2())
+             Msg.ReplyTaskInventory -> Incoming.ReplyTaskInventory(r.uuid(), r.s16(), r.str1())
++            Msg.ScriptRunningReply -> Incoming.ScriptRunningReply(
++                objectId = r.uuid(),
++                itemId = r.uuid(),
++                running = r.bool(),
++                mono = if (r.remaining > 0) r.bool() else false,
++            )
++            Msg.PayPriceReply -> {
++                val objId = r.uuid()
++                val defPrice = r.s32()
++                val count = if (r.remaining > 0) r.u8() else 0
++                val btns = List(count) { r.s32() }
++                Incoming.PayPriceReply(objId, defPrice, btns)
++            }
+             Msg.UpdateCreateInventoryItem -> {
+                 val agentId = r.uuid()
+                 val simApproved = r.bool()
+diff --git a/src/commonMain/kotlin/app/linkpoint/core/net/Wire.kt b/src/commonMain/kotlin/app/linkpoint/core/net/Wire.kt
+index d78038a..95c3ba8 100644
+--- a/src/commonMain/kotlin/app/linkpoint/core/net/Wire.kt
++++ b/src/commonMain/kotlin/app/linkpoint/core/net/Wire.kt
+@@ -85,9 +85,20 @@ object Msg {
+     val AgentThrottle = low(81)
+     /** Delete objects by local id (ObjectDelete, Low 89): AgentData (Force BOOL) + one ObjectData block per id. */
+     val ObjectDelete = low(89)
++    val ObjectDuplicate = low(90)
++    val ObjectFlagUpdate = low(94)
++    val ObjectClickAction = low(95)
++    val ObjectImage = low(96)
+     val ObjectShape = low(98)
+     /** Set an object's extra parameters (ObjectExtraParams, Low 99): one ObjectData block per object. */
+     val ObjectExtraParams = low(99)
++    val ObjectOwner = low(100)
++    val ObjectGroup = low(101)
++    val ObjectBuy = low(102)
++    val ObjectPermissions = low(105)
++    val ObjectSaleInfo = low(106)
++    val ObjectName = low(107)
++    val ObjectDescription = low(108)
+     val ObjectSelect = low(110)
+     val ObjectDeselect = low(111)
+     /** Attach an in-world object to our avatar (ObjectAttach, Low 112): AgentData (AttachmentPoint U8) + ObjectData (ObjectLocalID U32, Rotation LLQuaternion, 12 bytes packed). */
+@@ -133,6 +144,10 @@ object Msg {
+     val ParcelBuy = low(213)
+     val UUIDNameRequest = low(235)
+     val UUIDNameReply = low(236)
++    val GetScriptRunning = low(243)
++    val SetScriptRunning = low(244)
++    val ScriptRunningReply = low(245)
++    val ScriptReset = low(246)
+     val CompleteAgentMovement = low(249)
+     val AgentMovementComplete = low(250)
+     val LogoutRequest = low(252)
+@@ -154,13 +169,17 @@ object Msg {
+     val RemoveInventoryFolder = low(276)
+     val BulkUpdateInventory = low(281)
+     val RemoveInventoryObjects = low(284)
++    val UpdateTaskInventory = low(286)
++    val RemoveTaskInventory = low(287)
+     val MoveTaskInventory = low(288)
+     val RequestTaskInventory = low(289)
+     val ReplyTaskInventory = low(290)
+     val DeRezObject = low(291)
++    val RezObject = low(293)
+     val AcceptFriendship = low(297)
+     val DeclineFriendship = low(298)
+     val TerminateFriendship = low(300)
++    val RezScript = low(304)
+     val CreateInventoryItem = low(305)
+     val RegionHandleRequest = low(309)
+     val MoneyTransferRequest = low(311)
+diff --git a/src/commonMain/kotlin/app/linkpoint/core/scene/BuildModels.kt b/src/commonMain/kotlin/app/linkpoint/core/scene/BuildModels.kt
+new file mode 100644
+index 0000000..b240423
+--- /dev/null
++++ b/src/commonMain/kotlin/app/linkpoint/core/scene/BuildModels.kt
+@@ -0,0 +1,291 @@
++package app.linkpoint.core.scene
++
++import app.linkpoint.base.Uuid
++import app.linkpoint.core.net.WireReader
++import app.linkpoint.core.net.WireWriter
++
++/** Prim creation presets matching Second Life's Build tool curve parameters. */
++enum class PrimPreset(
++    val label: String,
++    val pathCurve: Int,
++    val profileCurve: Int,
++    val pathScaleX: Int = 100,
++    val pathScaleY: Int = 100,
++) {
++    BOX("Box", pathCurve = 0x10, profileCurve = 1),
++    CYLINDER("Cylinder", pathCurve = 0x10, profileCurve = 0),
++    PRISM("Prism", pathCurve = 0x10, profileCurve = 3),
++    SPHERE("Sphere", pathCurve = 0x20, profileCurve = 5),
++    TORUS("Torus", pathCurve = 0x20, profileCurve = 0, pathScaleX = 100, pathScaleY = 175),
++    TUBE("Tube", pathCurve = 0x20, profileCurve = 1, pathScaleX = 100, pathScaleY = 175),
++    RING("Ring", pathCurve = 0x20, profileCurve = 3, pathScaleX = 100, pathScaleY = 175),
++}
++
++/** ExtraParams type 0x20: point light attached to a prim. */
++data class LightParams(
++    val r: Float = 1f,
++    val g: Float = 1f,
++    val b: Float = 1f,
++    val intensity: Float = 1f,
++    val radius: Float = 10f,
++    val falloff: Float = 0.75f,
++    val cutoff: Float = 0.01f,
++) {
++    fun clamped(): LightParams = copy(
++        r = r.coerceIn(0f, 1f),
++        g = g.coerceIn(0f, 1f),
++        b = b.coerceIn(0f, 1f),
++        intensity = intensity.coerceIn(0f, 1f),
++        radius = radius.coerceIn(0f, 20f),
++        falloff = falloff.coerceIn(0f, 2f),
++        cutoff = cutoff.coerceIn(0f, 1f),
++    )
++
++    fun encode(): ByteArray {
++        val c = clamped()
++        return WireWriter()
++            .u8((c.r * 255f + 0.5f).toInt().coerceIn(0, 255))
++            .u8((c.g * 255f + 0.5f).toInt().coerceIn(0, 255))
++            .u8((c.b * 255f + 0.5f).toInt().coerceIn(0, 255))
++            .u8((c.intensity * 255f + 0.5f).toInt().coerceIn(0, 255))
++            .f32(c.radius)
++            .f32(c.cutoff)
++            .f32(c.falloff)
++            .toByteArray()
++    }
++
++    companion object {
++        const val EXTRA_PARAM_LIGHT = 0x20
++
++        fun decode(bytes: ByteArray): LightParams? {
++            if (bytes.size < 16) return null
++            val r = WireReader(bytes)
++            val cr = r.u8() / 255f
++            val cg = r.u8() / 255f
++            val cb = r.u8() / 255f
++            val intensity = r.u8() / 255f
++            val radius = r.f32()
++            val cutoff = r.f32()
++            val falloff = r.f32()
++            return LightParams(cr, cg, cb, intensity, radius, falloff, cutoff).clamped()
++        }
++    }
++}
++
++/** ExtraParams type 0x40: spotlight/projector light image attached to a prim. */
++data class LightImageParams(
++    val textureId: Uuid = Uuid.ZERO,
++    val fov: Float = 1.5f,
++    val focus: Float = 0f,
++    val ambiance: Float = 0f,
++) {
++    val isSpotlight: Boolean get() = textureId != Uuid.ZERO
++
++    fun clamped(): LightImageParams = copy(
++        fov = fov.coerceIn(0f, 3f),
++        focus = focus.coerceIn(-20f, 20f),
++        ambiance = ambiance.coerceIn(0f, 1f),
++    )
++
++    fun encode(): ByteArray {
++        val c = clamped()
++        return WireWriter()
++            .uuid(c.textureId)
++            .f32(c.fov)
++            .f32(c.focus)
++            .f32(c.ambiance)
++            .toByteArray()
++    }
++
++    companion object {
++        const val EXTRA_PARAM_LIGHT_IMAGE = 0x40
++
++        fun decode(bytes: ByteArray): LightImageParams? {
++            if (bytes.size < 28) return null
++            val r = WireReader(bytes)
++            return LightImageParams(r.uuid(), r.f32(), r.f32(), r.f32()).clamped()
++        }
++    }
++}
++
++/** ExtraParams type 0x10: flexible path parameters for a prim. */
++data class FlexibleParams(
++    val softness: Int = 2,
++    val gravity: Float = 0.3f,
++    val drag: Float = 2.0f,
++    val wind: Float = 0.0f,
++    val tension: Float = 1.0f,
++    val forceX: Float = 0.0f,
++    val forceY: Float = 0.0f,
++    val forceZ: Float = 0.0f,
++) {
++    fun clamped(): FlexibleParams = copy(
++        softness = softness.coerceIn(0, 3),
++        gravity = gravity.coerceIn(-10f, 10f),
++        drag = drag.coerceIn(0f, 10f),
++        wind = wind.coerceIn(0f, 10f),
++        tension = tension.coerceIn(0f, 10f),
++        forceX = forceX.coerceIn(-10f, 10f),
++        forceY = forceY.coerceIn(-10f, 10f),
++        forceZ = forceZ.coerceIn(-10f, 10f),
++    )
++
++    fun encode(): ByteArray {
++        val c = clamped()
++        val tensionByte = (c.tension * 10f + 0.5f).toInt().coerceIn(0, 127)
++        val dragByte = (c.drag * 10f + 0.5f).toInt().coerceIn(0, 127)
++        val b0 = ((c.softness and 0x02) shl 6) or (tensionByte and 0x7F)
++        val b1 = ((c.softness and 0x01) shl 7) or (dragByte and 0x7F)
++        val gravByte = ((c.gravity + 10f) * 10f + 0.5f).toInt().coerceIn(0, 255)
++        val windByte = (c.wind * 10f + 0.5f).toInt().coerceIn(0, 255)
++        return WireWriter()
++            .u8(b0)
++            .u8(b1)
++            .u8(gravByte)
++            .u8(windByte)
++            .f32(c.forceX)
++            .f32(c.forceY)
++            .f32(c.forceZ)
++            .toByteArray()
++    }
++
++    companion object {
++        const val EXTRA_PARAM_FLEXIBLE = 0x10
++
++        fun decode(bytes: ByteArray): FlexibleParams? {
++            if (bytes.size < 16) return null
++            val r = WireReader(bytes)
++            val b0 = r.u8()
++            val b1 = r.u8()
++            val grav = r.u8() / 10f - 10f
++            val wind = r.u8() / 10f
++            val softness = ((b0 and 0x80) shr 6) or ((b1 and 0x80) shr 7)
++            val tension = (b0 and 0x7F) / 10f
++            val drag = (b1 and 0x7F) / 10f
++            return FlexibleParams(softness, grav, drag, wind, tension, r.f32(), r.f32(), r.f32()).clamped()
++        }
++    }
++}
++
++/** ExtraPhysics block for ObjectFlagUpdate (Low 94). */
++data class ObjectPhysicsData(
++    val physicsShapeType: Int = SHAPE_PRIM,
++    val density: Float = 1000f,
++    val friction: Float = 0.6f,
++    val restitution: Float = 0.5f,
++    val gravityMultiplier: Float = 1.0f,
++) {
++    fun clamped(): ObjectPhysicsData = copy(
++        physicsShapeType = physicsShapeType.coerceIn(SHAPE_PRIM, SHAPE_CONVEX_HULL),
++        density = density.coerceIn(1f, 22587f),
++        friction = friction.coerceIn(0f, 255f),
++        restitution = restitution.coerceIn(0f, 1f),
++        gravityMultiplier = gravityMultiplier.coerceIn(-1f, 28f),
++    )
++
++    companion object {
++        const val SHAPE_PRIM = 0
++        const val SHAPE_NONE = 1
++        const val SHAPE_CONVEX_HULL = 2
++    }
++}
++
++/** Permission field selectors and mask bits for `ObjectPermissions` (Low 105). */
++object ObjectPermissionsField {
++    const val FIELD_BASE = 0x01
++    const val FIELD_OWNER = 0x02
++    const val FIELD_GROUP = 0x04
++    const val FIELD_EVERYONE = 0x08
++    const val FIELD_NEXT_OWNER = 0x10
++
++    const val PERM_TRANSFER = 0x00002000L
++    const val PERM_MODIFY = 0x00004000L
++    const val PERM_COPY = 0x00008000L
++    const val PERM_MOVE = 0x00080000L
++    const val PERM_ALL = 0x7FFFFFFFL
++}
++
++/** Result of [app.linkpoint.core.ViewerSession.buyObjectAsync]. */
++sealed class BuyObjectResult {
++    data class Sent(val destinationFolderId: Uuid) : BuyObjectResult()
++    data object Disconnected : BuyObjectResult()
++    data class InvalidSale(val reason: String) : BuyObjectResult()
++    data class InsufficientBalance(val balance: Int, val required: Int) : BuyObjectResult()
++}
++
++/** Cached running/mono state of an in-world task script (from `ScriptRunningReply`, Low 245). */
++data class ScriptRunStatus(
++    val objectId: Uuid,
++    val itemId: Uuid,
++    val running: Boolean,
++    val mono: Boolean,
++)
++
++/** Result of uploading/compiling an LSL or SLua script via `UpdateScriptAgent` / `UpdateScriptTask`. */
++data class ScriptUploadResult(
++    val assetId: Uuid,
++    val itemId: Uuid,
++    val compiled: Boolean,
++    val errors: List<String> = emptyList(),
++)
++
++/** Pay price options returned by `PayPriceReply` (Low 162). */
++data class PayPriceInfo(
++    val objectId: Uuid,
++    val defaultPayPrice: Int,
++    val rawButtons: List<Int>,
++)
++
++/** Pure commonMain implementation of Second Life's `LLInventoryItem::getCRC32()`. */
++object InventoryCrc32 {
++    fun compute(
++        itemId: Uuid,
++        parentId: Uuid,
++        creatorId: Uuid,
++        ownerId: Uuid,
++        lastOwnerId: Uuid,
++        groupId: Uuid,
++        baseMask: Long,
++        ownerMask: Long,
++        everyoneMask: Long,
++        groupMask: Long,
++        nextOwnerMask: Long,
++        assetId: Uuid,
++        assetType: Int,
++        invType: Int,
++        flags: Int,
++        salePrice: Int,
++        saleType: Int,
++        creationDate: Int,
++    ): Long {
++        fun uuidSum(u: Uuid): Long {
++            val msb = u.mostSignificantBits
++            val lsb = u.leastSignificantBits
++            val w0 = (msb ushr 32) and 0xFFFFFFFFL
++            val w1 = msb and 0xFFFFFFFFL
++            val w2 = (lsb ushr 32) and 0xFFFFFFFFL
++            val w3 = lsb and 0xFFFFFFFFL
++            return (w0 + w1 + w2 + w3) and 0xFFFFFFFFL
++        }
++        var crc = 0L
++        crc = (crc + uuidSum(itemId)) and 0xFFFFFFFFL
++        crc = (crc + uuidSum(parentId)) and 0xFFFFFFFFL
++        crc = (crc + uuidSum(creatorId)) and 0xFFFFFFFFL
++        crc = (crc + uuidSum(ownerId)) and 0xFFFFFFFFL
++        crc = (crc + uuidSum(lastOwnerId)) and 0xFFFFFFFFL
++        crc = (crc + uuidSum(groupId)) and 0xFFFFFFFFL
++        crc = (crc + (baseMask and 0xFFFFFFFFL)) and 0xFFFFFFFFL
++        crc = (crc + (ownerMask and 0xFFFFFFFFL)) and 0xFFFFFFFFL
++        crc = (crc + (everyoneMask and 0xFFFFFFFFL)) and 0xFFFFFFFFL
++        crc = (crc + (groupMask and 0xFFFFFFFFL)) and 0xFFFFFFFFL
++        crc = (crc + (nextOwnerMask and 0xFFFFFFFFL)) and 0xFFFFFFFFL
++        crc = (crc + uuidSum(assetId)) and 0xFFFFFFFFL
++        crc = (crc + (assetType.toLong() and 0xFFFFFFFFL)) and 0xFFFFFFFFL
++        crc = (crc + (invType.toLong() and 0xFFFFFFFFL)) and 0xFFFFFFFFL
++        crc = (crc + (flags.toLong() and 0xFFFFFFFFL)) and 0xFFFFFFFFL
++        crc = (crc + (salePrice.toLong() and 0xFFFFFFFFL)) and 0xFFFFFFFFL
++        crc = (crc + ((saleType.toLong() and 0xFFL) * 0x07073096L)) and 0xFFFFFFFFL
++        crc = (crc + (creationDate.toLong() and 0xFFFFFFFFL)) and 0xFFFFFFFFL
++        return crc and 0xFFFFFFFFL
++    }
++}
+diff --git a/src/commonMain/kotlin/app/linkpoint/core/scene/Objects.kt b/src/commonMain/kotlin/app/linkpoint/core/scene/Objects.kt
+index 5644f23..0b7fdf7 100644
+--- a/src/commonMain/kotlin/app/linkpoint/core/scene/Objects.kt
++++ b/src/commonMain/kotlin/app/linkpoint/core/scene/Objects.kt
+@@ -83,6 +83,11 @@ data class SimObject(
+     val particles: ParticleParams? = null,
+     val updateFlags: Long = 0,
+     val sound: ObjectSound? = null,
++    val clickAction: Int = 0,
++    val light: LightParams? = null,
++    val lightImage: LightImageParams? = null,
++    val flexible: FlexibleParams? = null,
++    val physicsData: ObjectPhysicsData? = null,
+ ) {
+     val isAvatar get() = pcode == PCode.AVATAR
+     /**
+diff --git a/src/commonMain/kotlin/app/linkpoint/core/scene/SceneStore.kt b/src/commonMain/kotlin/app/linkpoint/core/scene/SceneStore.kt
+index 0b81c2e..991f421 100644
+--- a/src/commonMain/kotlin/app/linkpoint/core/scene/SceneStore.kt
++++ b/src/commonMain/kotlin/app/linkpoint/core/scene/SceneStore.kt
+@@ -236,4 +236,21 @@ class SceneStore {
+             cur
+         }
+     }
++
++    /** Direct children of [parentLocalId] in the current scene. */
++    fun childrenOf(parentLocalId: Long): List<SimObject> = synchronized(lock) {
++        val ids = childrenByParent[parentLocalId] ?: return@synchronized emptyList()
++        ids.mapNotNull { objects[it] }
++    }
++
++    /** Optimistically update one object in place and bump [version]. */
++    fun updateObjectLocal(localId: Long, transform: (SimObject) -> SimObject): SimObject? = synchronized(lock) {
++        val cur = objects[localId] ?: return@synchronized null
++        val updated = transform(cur)
++        unindex(cur)
++        objects[localId] = updated
++        index(updated)
++        version++
++        updated
++    }
+ }
+diff --git a/src/commonMain/kotlin/app/linkpoint/core/scene/TextureEntry.kt b/src/commonMain/kotlin/app/linkpoint/core/scene/TextureEntry.kt
+index f3b6975..3713636 100644
+--- a/src/commonMain/kotlin/app/linkpoint/core/scene/TextureEntry.kt
++++ b/src/commonMain/kotlin/app/linkpoint/core/scene/TextureEntry.kt
+@@ -43,6 +43,124 @@ class TextureEntry(val default: FaceAppearance, private val faces: Map<Int, Face
+     fun face(i: Int): FaceAppearance = faces[i] ?: default
+     val explicitFaces: Set<Int> get() = faces.keys
+ 
++    /** Return a copy with [transform] applied to [faceIndex], or to default + all explicit faces when [faceIndex] is null. */
++    fun withFace(faceIndex: Int?, transform: (FaceAppearance) -> FaceAppearance): TextureEntry {
++        if (faceIndex == null) {
++            return TextureEntry(transform(default), faces.mapValues { (_, v) -> transform(v) })
++        }
++        val next = HashMap(faces)
++        next[faceIndex] = transform(face(faceIndex))
++        return TextureEntry(default, next)
++    }
++
++    /** Serialize back into Second Life's binary TextureEntry wire format (compatible with [parse]). */
++    fun serialize(): ByteArray {
++        val out = object {
++            private var buf = ByteArray(128)
++            private var len = 0
++            fun writeByte(v: Int) {
++                if (len == buf.size) buf = buf.copyOf(buf.size * 2)
++                buf[len++] = (v and 0xFF).toByte()
++            }
++            fun toByteArray(): ByteArray = buf.copyOf(len)
++        }
++
++        fun writeFaceBitfield(bits: Long) {
++            val chunks = ArrayList<Int>(5)
++            var v = bits
++            do {
++                chunks.add((v and 0x7FL).toInt())
++                v = v ushr 7
++            } while (v != 0L)
++            for (i in chunks.size - 1 downTo 0) {
++                val b = chunks[i] or (if (i > 0) 0x80 else 0)
++                out.writeByte(b)
++            }
++        }
++
++        fun <T> writeSection(
++            defaultValue: T,
++            extractor: (FaceAppearance) -> T,
++            equalsFn: (T, T) -> Boolean = { a, b -> a == b },
++            writeValue: (T) -> Unit,
++        ) {
++            writeValue(defaultValue)
++            val grouped = ArrayList<Pair<T, Long>>()
++            for ((faceIdx, app) in faces.entries.sortedBy { it.key }) {
++                if (faceIdx < 0 || faceIdx >= 63) continue
++                val value = extractor(app)
++                if (equalsFn(value, defaultValue)) continue
++                val existingIdx = grouped.indexOfFirst { equalsFn(it.first, value) }
++                val bit = 1L shl faceIdx
++                if (existingIdx >= 0) {
++                    grouped[existingIdx] = grouped[existingIdx].first to (grouped[existingIdx].second or bit)
++                } else {
++                    grouped.add(value to bit)
++                }
++            }
++            for ((value, bits) in grouped) {
++                writeFaceBitfield(bits)
++                writeValue(value)
++            }
++            out.writeByte(0)
++        }
++
++        fun writeUuid(u: Uuid) {
++            for (i in 7 downTo 0) out.writeByte(((u.mostSignificantBits ushr (i * 8)) and 0xFFL).toInt())
++            for (i in 7 downTo 0) out.writeByte(((u.leastSignificantBits ushr (i * 8)) and 0xFFL).toInt())
++        }
++        fun writeF32(f: Float) {
++            val bits = f.toBits()
++            out.writeByte(bits and 0xFF)
++            out.writeByte((bits ushr 8) and 0xFF)
++            out.writeByte((bits ushr 16) and 0xFF)
++            out.writeByte((bits ushr 24) and 0xFF)
++        }
++        fun writeS16(v: Int) {
++            out.writeByte(v and 0xFF)
++            out.writeByte((v ushr 8) and 0xFF)
++        }
++        fun colorBytes(c: FloatArray): IntArray = IntArray(4) { i ->
++            val v = if (i < c.size) c[i].coerceIn(0f, 1f) else 1f
++            (255 - (v * 255f + 0.5f).toInt()).coerceIn(0, 255)
++        }
++        fun matByte(f: FaceAppearance): Int =
++            (f.bump and 0x1F) or (if (f.fullbright) 0x20 else 0) or ((f.shiny and 0x03) shl 6)
++        fun mediaByte(f: FaceAppearance): Int =
++            (if (f.hasMedia) 0x01 else 0) or ((f.texGen and 0x03) shl 1)
++
++        writeSection(default.textureId, { it.textureId }, writeValue = ::writeUuid)
++        writeSection(
++            colorBytes(default.color),
++            { colorBytes(it.color) },
++            equalsFn = { a, b -> a.contentEquals(b) },
++        ) { cb -> for (b in cb) out.writeByte(b) }
++        writeSection(default.repeatU, { it.repeatU }, writeValue = ::writeF32)
++        writeSection(default.repeatV, { it.repeatV }, writeValue = ::writeF32)
++        writeSection(
++            (default.offsetU.coerceIn(-1f, 1f) * 32767f).toInt().coerceIn(-32768, 32767),
++            { (it.offsetU.coerceIn(-1f, 1f) * 32767f).toInt().coerceIn(-32768, 32767) },
++            writeValue = ::writeS16,
++        )
++        writeSection(
++            (default.offsetV.coerceIn(-1f, 1f) * 32767f).toInt().coerceIn(-32768, 32767),
++            { (it.offsetV.coerceIn(-1f, 1f) * 32767f).toInt().coerceIn(-32768, 32767) },
++            writeValue = ::writeS16,
++        )
++        writeSection(
++            ((default.rotation / (2f * PI.toFloat())) * 32768f).toInt() and 0xFFFF,
++            { ((it.rotation / (2f * PI.toFloat())) * 32768f).toInt() and 0xFFFF },
++            writeValue = ::writeS16,
++        )
++        writeSection(matByte(default), ::matByte) { out.writeByte(it) }
++        writeSection(mediaByte(default), ::mediaByte) { out.writeByte(it) }
++        writeSection(
++            (default.glow.coerceIn(0f, 1f) * 255f + 0.5f).toInt().coerceIn(0, 255),
++            { (it.glow.coerceIn(0f, 1f) * 255f + 0.5f).toInt().coerceIn(0, 255) },
++        ) { out.writeByte(it) }
++        return out.toByteArray()
++    }
++
+     companion object {
+         /** Returns null when the block is too short to hold a texture entry (some updates send none). */
+         fun parse(data: ByteArray, start: Int = 0, length: Int = data.size - start): TextureEntry? {
+-- 
+2.56.1
+

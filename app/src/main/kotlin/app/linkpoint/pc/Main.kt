@@ -2426,6 +2426,36 @@ class SessionWindow(
     private var mapLockedPanel: PcRlvaLockedPanel? = null
     private var rlvaDialog: PcRlvaDialog? = null
 
+    // Shared object selection model & creation suite (Wave 1 & Wave 2).
+    private val objectSelectionModel = PcObjectSelectionModel()
+    private var buildStudioPanel: BuildStudioPanel? = null
+    private var scriptEditorWindow: ScriptEditorWindow? = null
+
+    private fun openScriptEditorTab(
+        title: String,
+        itemId: app.linkpoint.base.Uuid,
+        objectId: app.linkpoint.base.Uuid? = null,
+        assetId: app.linkpoint.base.Uuid? = null,
+    ) {
+        val editor = scriptEditorWindow ?: ScriptEditorWindow(session, appScope) { msg ->
+            statusLabel.text = msg
+        }.also { scriptEditorWindow = it }
+        editor.openScript(title = title, itemId = itemId, objectId = objectId, assetId = assetId)
+    }
+
+    private fun openObjectBuyDialog(localId: Long, fullId: app.linkpoint.base.Uuid?) {
+        val initialProps = fullId?.let { session.propertiesStore[it] }
+        ObjectBuyDialog(
+            owner = frame,
+            session = session,
+            scope = appScope,
+            localId = localId,
+            objectId = fullId,
+            initialProps = initialProps,
+            onStatus = { msg -> statusLabel.text = msg },
+        ).isVisible = true
+    }
+
     // Search / Profile / Area search tabs (U-25 / U-26 / U-51 shell wiring).
     private var searchPanel: SearchPanel? = null
     private var profilePanel: ProfilePanel? = null
@@ -3570,6 +3600,14 @@ class SessionWindow(
         val inventory = InventoryPanel(
             session = session,
             http = http,
+            onEditScript = { item ->
+                openScriptEditorTab(
+                    title = item.name,
+                    itemId = item.id,
+                    objectId = null,
+                    assetId = item.assetId,
+                )
+            },
             sessionId = Uuid.parse(loginResult.sessionId),
             seedCapability = loginResult.seedCapability,
             soundPreviewController = localSoundPreview,
@@ -3883,7 +3921,12 @@ class SessionWindow(
         // exists yet — and live-commits every control change (no Apply
         // button). The WinUI 3 shell half is a follow-up spec note only
         // (winui/mirror60-windows-followup.md).
-        val materialEditor = MaterialEditorPanel(session, appScope) { msg -> statusLabel.text = msg }
+        val materialEditor = MaterialEditorPanel(
+            session = session,
+            scope = appScope,
+            selectionModel = objectSelectionModel,
+            onStatus = { msg -> statusLabel.text = msg },
+        )
 
         // ---- Asset Upload tab (mirror cycle 121, asset-upload workflow) ----
         // Live NewFileAgentInventory capability adapter over the desktop http
@@ -4761,7 +4804,22 @@ class SessionWindow(
         // note and the rest of the session window still opens, instead of
         // the failure escaping show() and taking the whole login with it.
         val panel3d = guarded("3D view") {
-            View3DPanel(session, http, appScope, mediaPlayback = mediaPlayback, rlvaEngine = rlvaEngine)
+            View3DPanel(
+                session = session,
+                http = http,
+                scope = appScope,
+                mediaPlayback = mediaPlayback,
+                selectionModel = objectSelectionModel,
+                onEditObject = { localId ->
+                    objectSelectionModel.selectSingle(localId)
+                    buildStudioPanel?.selectTab(BuildStudioTab.OBJECT)
+                    selectSessionPanel("objects")
+                },
+                onBuyObject = { localId, fullId ->
+                    openObjectBuyDialog(localId, fullId)
+                },
+                rlvaEngine = rlvaEngine,
+            )
         }
         if (panel3d != null) {
             val panel3dConfig = AppConfig.load()
@@ -5091,7 +5149,19 @@ class SessionWindow(
             section.refreshFromConfig()
             host.add(rows, java.awt.BorderLayout.CENTER)
         }
-        val objectsPanel = PcInfoPanel { objectsPanelLines(session.scene.snapshot()) }
+        val objectsPanel = BuildStudioPanel(
+            session = session,
+            scope = appScope,
+            selectionModel = objectSelectionModel,
+            onStatus = { msg -> statusLabel.text = msg },
+            onOpenMaterialEditor = { selectSessionPanel("materials") },
+            onOpenScriptEditor = { title, itemId, objectId, assetId ->
+                openScriptEditorTab(title, itemId, objectId, assetId)
+            },
+            onBuyObject = { localId, fullId ->
+                openObjectBuyDialog(localId, fullId)
+            },
+        ).also { buildStudioPanel = it }
         val parcelPanel = PcParcelAdminPanel(
             owner = frame,
             session = session,
