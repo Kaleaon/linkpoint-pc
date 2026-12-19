@@ -14,7 +14,7 @@ import javax.swing.TransferHandler
  *
  * Pure encoding/decoding helpers have no Swing dependency so `SelfTest.kt` tests them headlessly.
  */
-data class PcInventoryDragPayload(
+data class PcViewportRezDragPayload(
     val itemId: Uuid,
     val parentId: Uuid,
     val assetType: Int,
@@ -45,14 +45,14 @@ data class PcInventoryDragPayload(
         const val ASSET_MESH = 49
 
         val FLAVOR: DataFlavor = DataFlavor(
-            DataFlavor.javaJVMLocalObjectMimeType + ";class=" + PcInventoryDragPayload::class.java.name,
+            DataFlavor.javaJVMLocalObjectMimeType + ";class=" + PcViewportRezDragPayload::class.java.name,
             "Linkpoint Inventory Item",
         )
 
         fun isRezzableAssetType(assetType: Int): Boolean =
             assetType == ASSET_OBJECT || assetType == ASSET_MESH
 
-        fun fromItem(item: InventoryItem): PcInventoryDragPayload = PcInventoryDragPayload(
+        fun fromItem(item: InventoryItem): PcViewportRezDragPayload = PcViewportRezDragPayload(
             itemId = item.id,
             parentId = item.parentId,
             assetType = item.assetType,
@@ -61,7 +61,7 @@ data class PcInventoryDragPayload(
             assetId = item.assetId,
         )
 
-        fun decode(encoded: String): PcInventoryDragPayload? {
+        fun decode(encoded: String): PcViewportRezDragPayload? {
             if (!encoded.startsWith(PAYLOAD_PREFIX + "\t")) return null
             val parts = encoded.split("\t", limit = 7)
             if (parts.size < 7) return null
@@ -71,46 +71,46 @@ data class PcInventoryDragPayload(
             val invType = parts[4].toIntOrNull() ?: return null
             val assetId = parts[5].takeIf { it.isNotBlank() }?.let { runCatching { Uuid.fromString(it) }.getOrNull() }
             val name = parts[6]
-            return PcInventoryDragPayload(itemId, parentId, assetType, invType, name, assetId)
+            return PcViewportRezDragPayload(itemId, parentId, assetType, invType, name, assetId)
         }
     }
 }
 
-/** Swing [Transferable] carrying both a typed [PcInventoryDragPayload] and a UTF-8 fallback string. */
-class PcInventoryTransferable(private val payload: PcInventoryDragPayload) : Transferable {
+/** Swing [Transferable] carrying both a typed [PcViewportRezDragPayload] and a UTF-8 fallback string. */
+class PcViewportRezTransferable(private val payload: PcViewportRezDragPayload) : Transferable {
     override fun getTransferDataFlavors(): Array<DataFlavor> =
-        arrayOf(PcInventoryDragPayload.FLAVOR, DataFlavor.stringFlavor)
+        arrayOf(PcViewportRezDragPayload.FLAVOR, DataFlavor.stringFlavor)
 
     override fun isDataFlavorSupported(flavor: DataFlavor): Boolean =
-        flavor == PcInventoryDragPayload.FLAVOR || flavor == DataFlavor.stringFlavor
+        flavor == PcViewportRezDragPayload.FLAVOR || flavor == DataFlavor.stringFlavor
 
     override fun getTransferData(flavor: DataFlavor): Any = when (flavor) {
-        PcInventoryDragPayload.FLAVOR -> payload
+        PcViewportRezDragPayload.FLAVOR -> payload
         DataFlavor.stringFlavor -> payload.encode()
         else -> throw UnsupportedFlavorException(flavor)
     }
 }
 
 /** Export-only Swing [TransferHandler] attached to [InventoryPanel] item list. */
-class PcInventoryDragExportHandler(
+class PcViewportRezDragExportHandler(
     private val selectedItemProvider: () -> InventoryItem?,
 ) : TransferHandler() {
     override fun getSourceActions(c: JComponent): Int = COPY
 
     override fun createTransferable(c: JComponent): Transferable? {
         val item = selectedItemProvider() ?: return null
-        return PcInventoryTransferable(PcInventoryDragPayload.fromItem(item))
+        return PcViewportRezTransferable(PcViewportRezDragPayload.fromItem(item))
     }
 }
 
 /** Import-only Swing [TransferHandler] attached to [View3DPanel] for drop-to-rez. */
 class PcViewportDropRezHandler(
-    private val onDropPayload: (payload: PcInventoryDragPayload, dropX: Int, dropY: Int) -> Boolean,
+    private val onDropPayload: (payload: PcViewportRezDragPayload, dropX: Int, dropY: Int) -> Boolean,
 ) : TransferHandler() {
 
     override fun canImport(support: TransferSupport): Boolean {
         if (!support.isDrop) return false
-        return support.isDataFlavorSupported(PcInventoryDragPayload.FLAVOR) ||
+        return support.isDataFlavorSupported(PcViewportRezDragPayload.FLAVOR) ||
             support.isDataFlavorSupported(DataFlavor.stringFlavor)
     }
 
@@ -121,12 +121,12 @@ class PcViewportDropRezHandler(
         return onDropPayload(payload, pt.x, pt.y)
     }
 
-    private fun extractPayload(t: Transferable): PcInventoryDragPayload? = try {
+    private fun extractPayload(t: Transferable): PcViewportRezDragPayload? = try {
         when {
-            t.isDataFlavorSupported(PcInventoryDragPayload.FLAVOR) ->
-                t.getTransferData(PcInventoryDragPayload.FLAVOR) as? PcInventoryDragPayload
+            t.isDataFlavorSupported(PcViewportRezDragPayload.FLAVOR) ->
+                t.getTransferData(PcViewportRezDragPayload.FLAVOR) as? PcViewportRezDragPayload
             t.isDataFlavorSupported(DataFlavor.stringFlavor) ->
-                (t.getTransferData(DataFlavor.stringFlavor) as? String)?.let(PcInventoryDragPayload::decode)
+                (t.getTransferData(DataFlavor.stringFlavor) as? String)?.let(PcViewportRezDragPayload::decode)
             else -> null
         }
     } catch (_: Exception) {

@@ -11,6 +11,32 @@
 #   DEPS_DIR    folder holding the three dependency jars (downloaded if absent)
 set -euo pipefail
 
+# Optional CLI flags: --benchmark [--benchmark-out <path>]
+RUN_BENCHMARK="${RUN_BENCHMARK:-0}"
+BENCHMARK_OUT="${BENCHMARK_OUT:-}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --benchmark)
+      RUN_BENCHMARK=1
+      shift
+      ;;
+    --benchmark-out)
+      BENCHMARK_OUT="${2:?--benchmark-out requires a path}"
+      RUN_BENCHMARK=1
+      shift 2
+      ;;
+    --benchmark-out=*)
+      BENCHMARK_OUT="${1#--benchmark-out=}"
+      RUN_BENCHMARK=1
+      shift
+      ;;
+    *)
+      echo "ERROR: unknown build.sh argument: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPOS_WORK="$(cd "$APP_DIR/../../.." && pwd)"   # linkpoint-repos-work/
 BASE_SEED="${BASE_SEED:-$REPOS_WORK/base-seed}"
@@ -134,4 +160,10 @@ if [ "${SKIP_SELFTEST:-0}" = "1" ]; then
 else
   echo "Running selftest (no network)…"
   java -cp "$OUT_DIR/linkpoint-pc.jar:$CP" app.linkpoint.pc.MainKt --selftest
+fi
+
+if [ "$RUN_BENCHMARK" = "1" ]; then
+  BENCH_TARGET="${BENCHMARK_OUT:-$OUT_DIR/jvm-benchmark.json}"
+  echo "Running headless JVM benchmark (output: $BENCH_TARGET)…"
+  java -cp "$OUT_DIR/linkpoint-pc.jar:$CP" app.linkpoint.pc.MainKt --benchmark --json-out "$BENCH_TARGET"
 fi

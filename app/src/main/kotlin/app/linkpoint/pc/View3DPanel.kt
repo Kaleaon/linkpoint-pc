@@ -1467,7 +1467,7 @@ class View3DPanel(
     }
 
     /** Handle an inventory item dragged onto the 3D viewport and rez it at the picked 3D coordinate. */
-    private fun handleInventoryDrop(payload: PcInventoryDragPayload, dropX: Int, dropY: Int): Boolean {
+    private fun handleInventoryDrop(payload: PcViewportRezDragPayload, dropX: Int, dropY: Int): Boolean {
         if (!payload.isRezzableInWorld) {
             onStatusMessage?.invoke("Cannot rez '${payload.name}' — only objects and meshes can be dragged into the scene.")
             return false
@@ -1839,7 +1839,7 @@ class View3DPanel(
             object : java.awt.dnd.DropTargetAdapter() {
                 override fun drop(dtde: java.awt.dnd.DropTargetDropEvent) {
                     val t = dtde.transferable
-                    val supported = t.isDataFlavorSupported(PcInventoryDragPayload.FLAVOR) ||
+                    val supported = t.isDataFlavorSupported(PcViewportRezDragPayload.FLAVOR) ||
                         t.isDataFlavorSupported(java.awt.datatransfer.DataFlavor.stringFlavor)
                     if (!supported) {
                         dtde.rejectDrop()
@@ -1848,11 +1848,11 @@ class View3DPanel(
                     dtde.acceptDrop(java.awt.dnd.DnDConstants.ACTION_COPY)
                     val payload = runCatching {
                         when {
-                            t.isDataFlavorSupported(PcInventoryDragPayload.FLAVOR) ->
-                                t.getTransferData(PcInventoryDragPayload.FLAVOR) as? PcInventoryDragPayload
+                            t.isDataFlavorSupported(PcViewportRezDragPayload.FLAVOR) ->
+                                t.getTransferData(PcViewportRezDragPayload.FLAVOR) as? PcViewportRezDragPayload
                             else ->
                                 (t.getTransferData(java.awt.datatransfer.DataFlavor.stringFlavor) as? String)
-                                    ?.let(PcInventoryDragPayload::decode)
+                                    ?.let(PcViewportRezDragPayload::decode)
                         }
                     }.getOrNull()
                     val pt = dtde.location

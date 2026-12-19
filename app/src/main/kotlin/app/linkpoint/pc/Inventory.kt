@@ -12,6 +12,9 @@ import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Dimension
 import java.awt.FlowLayout
+import java.awt.datatransfer.DataFlavor
+import java.awt.datatransfer.Transferable
+import java.awt.datatransfer.UnsupportedFlavorException
 import java.awt.event.ActionEvent
 import java.awt.event.HierarchyEvent
 import java.awt.event.KeyEvent
@@ -20,7 +23,9 @@ import java.awt.event.MouseEvent
 import javax.swing.AbstractAction
 import javax.swing.DefaultListCellRenderer
 import javax.swing.DefaultListModel
+import javax.swing.DropMode
 import javax.swing.JButton
+import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JList
 import javax.swing.JMenuItem
@@ -35,6 +40,7 @@ import javax.swing.KeyStroke
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
 import javax.swing.Timer
+import javax.swing.TransferHandler
 import javax.swing.tree.DefaultMutableTreeNode
 import javax.swing.tree.DefaultTreeCellRenderer
 import javax.swing.tree.DefaultTreeModel
@@ -262,6 +268,8 @@ fun flattenFolderChoices(roots: List<InventoryTreeNode>): List<FolderChoice> {
 enum class PcInventoryFilterTab(val label: String) {
     ALL("All"),
     LIBRARY("Library"),
+    WORN("Worn"),
+    RECENT("Recent"),
     FAVOURITES("★ Favourites"),
     TEXTURES("Textures"),
     OBJECTS("Objects"),
@@ -273,9 +281,13 @@ enum class PcInventoryFilterTab(val label: String) {
 
 private val KNOWN_TAB_ASSET_TYPES: Set<Int> = setOf(0, 57, 6, 49, 5, 13, 1, 20, 21, 10)
 
-/** True when [item] belongs to [tab]'s family (ALL/LIBRARY/FAVOURITES handled at tree level). */
+/** True when [item] belongs to [tab]'s family (ALL/LIBRARY/WORN/RECENT/FAVOURITES handled by [filterInventoryTreeByTab]). */
 fun inventoryItemMatchesTab(item: InventoryItem, tab: PcInventoryFilterTab): Boolean = when (tab) {
-    PcInventoryFilterTab.ALL, PcInventoryFilterTab.LIBRARY, PcInventoryFilterTab.FAVOURITES -> true
+    PcInventoryFilterTab.ALL,
+    PcInventoryFilterTab.LIBRARY,
+    PcInventoryFilterTab.WORN,
+    PcInventoryFilterTab.RECENT,
+    PcInventoryFilterTab.FAVOURITES, -> true
     PcInventoryFilterTab.TEXTURES -> item.assetType == 0 || item.assetType == 57
     PcInventoryFilterTab.OBJECTS -> item.assetType == 6 || item.assetType == 49
     PcInventoryFilterTab.WEARABLES -> item.assetType == 5 || item.assetType == 13
@@ -284,18 +296,28 @@ fun inventoryItemMatchesTab(item: InventoryItem, tab: PcInventoryFilterTab): Boo
     PcInventoryFilterTab.OTHER -> item.assetType !in KNOWN_TAB_ASSET_TYPES
 }
 
-/** Keep only items matching [tab] (and, for FAVOURITES, only [favouriteIds]; for LIBRARY, only the Library subtree). */
+/**
+ * Keep only items matching [tab] (and, for FAVOURITES/WORN/RECENT, only IDs in
+ * the corresponding set; for LIBRARY, only the Library subtree); folders survive
+ * only on a kept item's path.
+ */
 fun filterInventoryTreeByTab(
     roots: List<InventoryTreeNode>,
     tab: PcInventoryFilterTab,
     favouriteIds: Set<Uuid>,
+    wornItemIds: Set<Uuid> = emptySet(),
+    recentItemIds: Set<Uuid> = emptySet(),
 ): List<InventoryTreeNode> {
     if (tab == PcInventoryFilterTab.ALL) return roots
     if (tab == PcInventoryFilterTab.LIBRARY) {
         return roots.filter { PcLibraryLogic.isLibraryRootNode(it) }
     }
-    fun keep(item: InventoryItem): Boolean =
-        inventoryItemMatchesTab(item, tab) && (tab != PcInventoryFilterTab.FAVOURITES || item.id in favouriteIds)
+    fun keep(item: InventoryItem): Boolean = when (tab) {
+        PcInventoryFilterTab.FAVOURITES -> item.id in favouriteIds
+        PcInventoryFilterTab.WORN -> item.id in wornItemIds
+        PcInventoryFilterTab.RECENT -> item.id in recentItemIds
+        else -> inventoryItemMatchesTab(item, tab)
+    }
     fun filterNode(node: InventoryTreeNode): InventoryTreeNode? {
         val keptItems = node.items.filter { keep(it) }
         val keptChildren = node.children.mapNotNull { filterNode(it) }
@@ -307,7 +329,7 @@ fun filterInventoryTreeByTab(
 
 /**
  * Single-pass combined filter matching
- * `filterInventoryTreeByTab(filterInventoryTree(roots, query), tab, favouriteIds)`
+ * `filterInventoryTreeByTab(filterInventoryTree(roots, query), tab, favouriteIds, wornItemIds, recentItemIds)`
  * while allocating at most one filtered tree and fast-pathing blank queries on [PcInventoryFilterTab.ALL].
  */
 fun filterInventoryTree(
@@ -315,16 +337,22 @@ fun filterInventoryTree(
     query: String,
     tab: PcInventoryFilterTab,
     favouriteIds: Set<Uuid>,
+    wornItemIds: Set<Uuid> = emptySet(),
+    recentItemIds: Set<Uuid> = emptySet(),
 ): List<InventoryTreeNode> {
     val needle = query.trim()
     if (needle.isEmpty() && tab == PcInventoryFilterTab.ALL) return roots
-    if (needle.isEmpty()) return filterInventoryTreeByTab(roots, tab, favouriteIds)
+    if (needle.isEmpty()) return filterInventoryTreeByTab(roots, tab, favouriteIds, wornItemIds, recentItemIds)
     if (tab == PcInventoryFilterTab.ALL) return filterInventoryTree(roots, needle)
     if (tab == PcInventoryFilterTab.LIBRARY) {
         return filterInventoryTree(roots.filter { PcLibraryLogic.isLibraryRootNode(it) }, needle)
     }
-    fun keepTab(item: InventoryItem): Boolean =
-        inventoryItemMatchesTab(item, tab) && (tab != PcInventoryFilterTab.FAVOURITES || item.id in favouriteIds)
+    fun keepTab(item: InventoryItem): Boolean = when (tab) {
+        PcInventoryFilterTab.FAVOURITES -> item.id in favouriteIds
+        PcInventoryFilterTab.WORN -> item.id in wornItemIds
+        PcInventoryFilterTab.RECENT -> item.id in recentItemIds
+        else -> inventoryItemMatchesTab(item, tab)
+    }
     fun filterNode(node: InventoryTreeNode): InventoryTreeNode? {
         val folderMatches = node.folder.name.contains(needle, ignoreCase = true)
         val keptItems = if (folderMatches) {
@@ -337,6 +365,148 @@ fun filterInventoryTree(
         return InventoryTreeNode(node.folder, keptChildren, keptItems)
     }
     return roots.mapNotNull { filterNode(it) }
+}
+
+/**
+ * Session-scoped index of recently acquired or created inventory items.
+ * Tracks items newly observed across [InventoryState] updates after the initial
+ * snapshot as well as items whose [InventoryItem.creationDate] falls within
+ * [recentWindowSec] (default 24 hours).
+ */
+class PcRecentInventoryIndex(
+    private val recentWindowSec: Long = 24L * 60L * 60L,
+) {
+    private val seenIds = HashSet<Uuid>()
+    private val recent = LinkedHashSet<Uuid>()
+    private var initialized = false
+
+    fun observe(state: InventoryState, nowEpochSec: Long = System.currentTimeMillis() / 1000L) {
+        val allItems = state.items.values.flatten()
+        if (allItems.isEmpty()) return
+        if (!initialized) {
+            for (item in allItems) {
+                seenIds += item.id
+                if (item.creationDate > 0 && nowEpochSec - item.creationDate.toLong() <= recentWindowSec) {
+                    recent += item.id
+                }
+            }
+            initialized = true
+            return
+        }
+        for (item in allItems) {
+            val isNew = seenIds.add(item.id)
+            if (isNew || (item.creationDate > 0 && nowEpochSec - item.creationDate.toLong() <= recentWindowSec)) {
+                recent += item.id
+            }
+        }
+    }
+
+    fun markRecent(itemId: Uuid) {
+        seenIds += itemId
+        recent += itemId
+    }
+
+    fun recentIds(): Set<Uuid> = recent.toSet()
+}
+
+const val FOLDER_TYPE_LOST_AND_FOUND = 16
+const val FOLDER_TYPE_CURRENT_OUTFIT = 46
+
+/** True when [folder] is a protected system root folder that must not be deleted or moved. */
+fun isProtectedSystemFolder(folder: InventoryFolder, rootId: Uuid?): Boolean {
+    if (rootId != null && folder.id == rootId) return true
+    if (folder.typeDefault in setOf(FOLDER_TYPE_TRASH, FOLDER_TYPE_MY_OUTFITS, FOLDER_TYPE_CURRENT_OUTFIT, FOLDER_TYPE_LOST_AND_FOUND)) {
+        return true
+    }
+    return folder.name.equals("Inventory", ignoreCase = true) ||
+        folder.name.equals("My Inventory", ignoreCase = true) ||
+        folder.name.equals("Trash", ignoreCase = true) ||
+        folder.name.equals("My Outfits", ignoreCase = true) ||
+        folder.name.equals("Current Outfit", ignoreCase = true)
+}
+
+/** Find the system `Trash` folder (`typeDefault == 14`, or named `"Trash"`). */
+fun findTrashFolder(state: InventoryState): InventoryFolder? =
+    state.folders.values.firstOrNull { it.typeDefault == FOLDER_TYPE_TRASH }
+        ?: state.folders.values.firstOrNull { it.name.equals("Trash", ignoreCase = true) }
+
+/** True when [parentId] is the Trash folder itself or lies inside Trash. */
+fun isInsideTrash(folders: Map<Uuid, InventoryFolder>, parentId: Uuid?, trashId: Uuid?): Boolean =
+    trashId != null && parentId != null && isFolderDescendantOrSelf(folders, trashId, parentId)
+
+/** Session tracker remembering original parent folders for items/folders moved to Trash. */
+class PcTrashTracker {
+    private val itemOrigins = HashMap<Uuid, Uuid>()
+    private val folderOrigins = HashMap<Uuid, Uuid>()
+
+    fun recordItemOrigin(itemId: Uuid, previousParentId: Uuid) {
+        itemOrigins[itemId] = previousParentId
+    }
+
+    fun recordFolderOrigin(folderId: Uuid, previousParentId: Uuid) {
+        folderOrigins[folderId] = previousParentId
+    }
+
+    fun peekItemOrigin(itemId: Uuid): Uuid? = itemOrigins[itemId]
+    fun peekFolderOrigin(folderId: Uuid): Uuid? = folderOrigins[folderId]
+
+    fun consumeItemOrigin(itemId: Uuid): Uuid? = itemOrigins.remove(itemId)
+    fun consumeFolderOrigin(folderId: Uuid): Uuid? = folderOrigins.remove(folderId)
+}
+
+/** Drag-and-drop payload carrying selected inventory item and/or folder IDs. */
+data class PcInventoryDragPayload(
+    val itemIds: List<Uuid> = emptyList(),
+    val folderIds: List<Uuid> = emptyList(),
+) {
+    val isEmpty: Boolean get() = itemIds.isEmpty() && folderIds.isEmpty()
+}
+
+/**
+ * Pure validation for dropping [payload] onto [targetFolderId]:
+ * rejects empty payloads, missing target folders, protected system folders,
+ * and dropping any folder onto itself or a descendant via [isFolderDescendantOrSelf].
+ */
+fun canDropInventoryPayload(
+    state: InventoryState,
+    payload: PcInventoryDragPayload,
+    targetFolderId: Uuid,
+): Boolean {
+    if (payload.isEmpty || targetFolderId !in state.folders) return false
+    for (folderId in payload.folderIds) {
+        val folder = state.folders[folderId] ?: return false
+        if (isProtectedSystemFolder(folder, state.rootId)) return false
+        if (isFolderDescendantOrSelf(state.folders, folderId, targetFolderId)) return false
+    }
+    return true
+}
+
+private val INVENTORY_DRAG_FLAVOR = DataFlavor(
+    PcInventoryDragPayload::class.java,
+    "Linkpoint Inventory Selection",
+)
+
+private class InventoryPayloadTransferable(
+    private val payload: PcInventoryDragPayload,
+    private val rezPayload: PcViewportRezDragPayload? = null,
+) : Transferable {
+    override fun getTransferDataFlavors(): Array<DataFlavor> =
+        if (rezPayload != null) {
+            arrayOf(INVENTORY_DRAG_FLAVOR, PcViewportRezDragPayload.FLAVOR, DataFlavor.stringFlavor)
+        } else {
+            arrayOf(INVENTORY_DRAG_FLAVOR)
+        }
+
+    override fun isDataFlavorSupported(flavor: DataFlavor): Boolean =
+        flavor == INVENTORY_DRAG_FLAVOR ||
+            (rezPayload != null && (flavor == PcViewportRezDragPayload.FLAVOR || flavor == DataFlavor.stringFlavor))
+
+    override fun getTransferData(flavor: DataFlavor): Any = when {
+        flavor == INVENTORY_DRAG_FLAVOR -> payload
+        rezPayload != null && flavor == PcViewportRezDragPayload.FLAVOR -> rezPayload
+        rezPayload != null && flavor == DataFlavor.stringFlavor -> rezPayload.encode()
+        else -> throw UnsupportedFlavorException(flavor)
+    }
 }
 
 /**
@@ -383,6 +553,8 @@ class InventoryPanel(
     private val session: ViewerSession,
     private val http: Http? = null,
     private val onEditScript: ((InventoryItem) -> Unit)? = null,
+    private val sessionId: Uuid? = null,
+    private val seedCapability: String? = null,
     private val soundPreviewController: PcSoundPreviewController? = null,
     private val actionsSession: PcInventoryActionsSession? = null,
     private val shareSession: PcShareSession? = null,
@@ -420,6 +592,8 @@ class InventoryPanel(
     private val moveButton = JButton(PcStrings.desktop("Move…"))
     private val copyItemButton = JButton(PcStrings.desktop("Copy item…"))
     private val deleteButton = JButton(PcStrings.shell("settings_outfits_appearance_delete_2"))
+    private val restoreButton = JButton(PcStrings.desktop("Restore"))
+    private val emptyTrashButton = JButton(PcStrings.desktop("Empty Trash"))
     private val wearButton = JButton(PcStrings.desktop("Wear"))
     private val addButton = JButton(PcStrings.desktop("Add"))
     private val attachButton = JButton(PcStrings.desktop("Attach"))
@@ -440,11 +614,12 @@ class InventoryPanel(
         shareSession ?: PcShareSessionAdapter(session)
     private val tabButtons = LinkedHashMap<PcInventoryFilterTab, javax.swing.JToggleButton>()
 
-    // Mirror cycle 342 (Android a60b1d1c — Quick Unpacker + shopping
-    // tools): the unpack banner + Unpack Box button, and the texture
-    // preview fetcher. The fetcher exists only when Main passes its
-    // Http; without it, double-clicking a texture reports so honestly.
-    private val unpackHost = PcUnpackHost(panelScope, PcUnpackSessionAdapter(session))
+    // Quick Unpacker + shopping tools: the unpack banner + Unpack Box button,
+    // wired to PcUnpackProtocol over the session's active circuit.
+    private val unpackHost = PcUnpackHost(
+        panelScope,
+        PcUnpackSessionAdapter(session, { sessionId }, panelScope),
+    )
     private val textureFetcher: TextureFetcher? =
         http?.let { TextureFetcher(it, panelScope, capability = { session.capabilities.value["GetTexture"] }) }
     private val unpackButton = JButton(PcStrings.desktop("Unpack Box"))
@@ -462,6 +637,9 @@ class InventoryPanel(
     private var cachedBaseTree: List<InventoryTreeNode> = emptyList()
     private var filterTab: PcInventoryFilterTab = PcInventoryFilterTab.ALL
     private var favouriteIds: Set<Uuid> = PcInventoryFavourites.load()
+    private val recentIndex = PcRecentInventoryIndex()
+    private val trashTracker = PcTrashTracker()
+    private var wornItemIds: Set<Uuid> = emptySet()
     private val favouriteButton = JButton(PcStrings.desktop("★ Favourite"))
     private var displayedItemsByFolder: Map<Uuid, List<InventoryItem>> = emptyMap()
     private var selectedFolderId: Uuid? = null
@@ -485,7 +663,10 @@ class InventoryPanel(
 
         folderTree.isRootVisible = false
         folderTree.showsRootHandles = true
-        folderTree.selectionModel.selectionMode = TreeSelectionModel.SINGLE_TREE_SELECTION
+        folderTree.selectionModel.selectionMode = TreeSelectionModel.DISCONTIGUOUS_TREE_SELECTION
+        folderTree.dragEnabled = true
+        folderTree.dropMode = DropMode.ON
+        folderTree.transferHandler = createFolderTreeTransferHandler()
         folderTree.cellRenderer = object : DefaultTreeCellRenderer() {
             override fun getTreeCellRendererComponent(
                 tree: JTree, value: Any?, sel: Boolean, expanded: Boolean, leaf: Boolean, row: Int, hasFocus: Boolean,
@@ -521,16 +702,18 @@ class InventoryPanel(
             }
         })
 
-        itemList.selectionMode = ListSelectionModel.SINGLE_SELECTION
+        itemList.selectionMode = ListSelectionModel.MULTIPLE_INTERVAL_SELECTION
         itemList.dragEnabled = true
-        itemList.transferHandler = PcInventoryDragExportHandler { itemList.selectedValue }
+        itemList.transferHandler = createItemListTransferHandler()
         itemList.cellRenderer = object : DefaultListCellRenderer() {
             override fun getListCellRendererComponent(
                 list: JList<*>, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean,
             ): Component {
                 val c = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
                 (value as? InventoryItem)?.let {
-                    text = (if (it.id in favouriteIds) "★ " else "") + inventoryItemLine(it)
+                    val wornPrefix = if (it.id in wornItemIds) "[Worn] " else ""
+                    val favPrefix = if (it.id in favouriteIds) "★ " else ""
+                    text = favPrefix + wornPrefix + inventoryItemLine(it)
                 }
                 return c
             }
@@ -541,6 +724,9 @@ class InventoryPanel(
                 updateButtons()
             }
         }
+        // Double-click, Enter, and Open share PcInventoryActionLogic.primaryTapDecision:
+        // texture preview, notecard editor, confirmed landmark teleport, and
+        // wearable/attachment wear-or-detach toggle or media preview.
         itemList.addMouseListener(object : MouseAdapter() {
             private fun maybeShowPopup(e: MouseEvent) {
                 if (!e.isPopupTrigger) return
@@ -599,6 +785,8 @@ class InventoryPanel(
         actions.add(moveButton)
         actions.add(copyItemButton)
         actions.add(deleteButton)
+        actions.add(restoreButton)
+        actions.add(emptyTrashButton)
         actions.add(favouriteButton)
         actions.add(editScriptButton)
         val south = JPanel(BorderLayout())
@@ -669,6 +857,8 @@ class InventoryPanel(
         moveButton.addActionListener { onMove() }
         copyItemButton.addActionListener { onCopyItem() }
         deleteButton.addActionListener { onDelete() }
+        restoreButton.addActionListener { onRestore() }
+        emptyTrashButton.addActionListener { onEmptyTrash() }
         wearButton.addActionListener { itemList.selectedValue?.let { onWearOrAdd(it, replace = true) } }
         addButton.addActionListener { itemList.selectedValue?.let { onWearOrAdd(it, replace = false) } }
         attachButton.addActionListener { itemList.selectedValue?.let { onAttach(it) } }
@@ -686,31 +876,62 @@ class InventoryPanel(
         }
         unpackDismissButton.addActionListener { unpackHost.dismiss() }
         favouriteButton.addActionListener {
-            val item = itemList.selectedValue
-            if (item == null) {
+            val items = itemList.selectedValuesList
+            if (items.isEmpty()) {
                 reportStatus("Pick an item to favourite.")
             } else {
-                favouriteIds = PcInventoryFavourites.toggle(favouriteIds, item.id)
+                for (item in items) {
+                    favouriteIds = PcInventoryFavourites.toggle(favouriteIds, item.id)
+                }
                 PcInventoryFavourites.save(favouriteIds)
                 reportStatus(
-                    if (item.id in favouriteIds) "Favourited ${item.name}." else "Removed ${item.name} from favourites.",
+                    if (items.size == 1) {
+                        val item = items.first()
+                        if (item.id in favouriteIds) "Favourited ${item.name}." else "Removed ${item.name} from favourites."
+                    } else {
+                        "Toggled favourites for ${items.size} items."
+                    },
                 )
-                refreshItemList()
+                if (filterTab == PcInventoryFilterTab.FAVOURITES) rebuildTree() else refreshItemList()
             }
         }
     }
 
     private fun collectInventory() {
+        refreshWornIds()
         panelScope.launch {
             session.inventory.collect { state ->
                 SwingUtilities.invokeLater { applyState(state) }
             }
         }
+        panelScope.launch {
+            session.ownAppearance.wearables.collect {
+                SwingUtilities.invokeLater {
+                    refreshWornIds()
+                    if (filterTab == PcInventoryFilterTab.WORN) rebuildTree() else itemList.repaint()
+                }
+            }
+        }
+        panelScope.launch {
+            session.attachments.attachments.collect {
+                SwingUtilities.invokeLater {
+                    refreshWornIds()
+                    if (filterTab == PcInventoryFilterTab.WORN) rebuildTree() else itemList.repaint()
+                }
+            }
+        }
+    }
+
+    private fun refreshWornIds() {
+        val self = session.selfId
+        val atts = if (self != null) session.attachments.attachmentsFor(self).values else emptyList()
+        wornItemIds = collectWornItemIds(session.ownAppearance.wearables.value, atts)
     }
 
     private fun applyState(state: InventoryState) {
         if (stopped) return
         currentState = state
+        recentIndex.observe(state)
         scheduleStateRebuild()
     }
 
@@ -744,6 +965,12 @@ class InventoryPanel(
         rebuildTree()
     }
 
+    private fun selectedTreeFolders(): List<InventoryFolder> =
+        folderTree.selectionPaths.orEmpty().mapNotNull { path ->
+            val node = path.lastPathComponent as? DefaultMutableTreeNode
+            (node?.userObject as? FolderTreeEntry)?.folder
+        }
+
     private fun selectedTreeFolder(): InventoryFolder? {
         val node = folderTree.lastSelectedPathComponent as? DefaultMutableTreeNode ?: return null
         return (node.userObject as? FolderTreeEntry)?.folder
@@ -767,7 +994,14 @@ class InventoryPanel(
             }
         }
         val query = filterField.text
-        val filteredRoots = filterInventoryTree(baseTree(), query, filterTab, favouriteIds)
+        val filteredRoots = filterInventoryTree(
+            baseTree(),
+            query,
+            filterTab,
+            favouriteIds,
+            wornItemIds = wornItemIds,
+            recentItemIds = recentIndex.recentIds(),
+        )
         val itemsIndex = HashMap<Uuid, List<InventoryItem>>()
         val nodeMap = HashMap<Uuid, DefaultMutableTreeNode>()
 
@@ -839,7 +1073,12 @@ class InventoryPanel(
     }
 
     private fun updateDetailLabel() {
-        val item = itemList.selectedValue
+        val selectedItems = itemList.selectedValuesList
+        if (selectedItems.size > 1) {
+            detailLabel.text = "${selectedItems.size} items selected."
+            return
+        }
+        val item = selectedItems.firstOrNull()
         if (item != null) {
             val desc = item.description.takeIf { it.isNotBlank() }?.let { " — $it" } ?: ""
             detailLabel.text = "Item: ${inventoryItemLine(item)}$desc"
@@ -866,21 +1105,34 @@ class InventoryPanel(
     private fun updateButtons() {
         val hasFolders = currentState.folders.isNotEmpty()
         val folderId = selectedFolderId
-        val item = itemList.selectedValue
-        val isRoot = folderId != null && folderId == currentState.rootId
+        val selectedFolders = selectedTreeFolders()
+        val selectedItems = itemList.selectedValuesList
+        val item = selectedItems.firstOrNull()
+        val trashId = findTrashFolder(currentState)?.id
+        val anyProtectedFolder = selectedFolders.any { isProtectedSystemFolder(it, currentState.rootId) }
         val inLibrary = filterTab == PcInventoryFilterTab.LIBRARY ||
             PcLibraryLogic.isLibraryFolder(currentState, folderId) ||
-            (item != null && PcLibraryLogic.isLibraryItem(currentState, item))
+            selectedFolders.any { PcLibraryLogic.isLibraryFolder(currentState, it.id) } ||
+            selectedItems.any { PcLibraryLogic.isLibraryItem(currentState, it) }
+        val inTrashSelection = !inLibrary && when {
+            selectedItems.isNotEmpty() -> selectedItems.all { isInsideTrash(currentState.folders, it.parentId, trashId) }
+            selectedFolders.isNotEmpty() -> selectedFolders.all {
+                it.id != trashId && isInsideTrash(currentState.folders, it.parentId, trashId)
+            }
+            else -> false
+        }
 
         openButton.isEnabled = item != null
         fetchFolderButton.isEnabled = folderId != null || currentState.rootId != null
         newFolderButton.isEnabled = !inLibrary && (folderId != null || currentState.rootId != null)
         newNotecardButton.isEnabled = !inLibrary && (folderId != null || currentState.rootId != null)
-        renameButton.isEnabled = !inLibrary && (item != null || folderId != null)
-        moveButton.isEnabled = !inLibrary && hasFolders && (item != null || (folderId != null && !isRoot))
+        renameButton.isEnabled = !inLibrary && (selectedItems.size == 1 || (selectedItems.isEmpty() && folderId != null))
+        moveButton.isEnabled = !inLibrary && hasFolders && (selectedItems.isNotEmpty() || (selectedFolders.isNotEmpty() && !anyProtectedFolder))
         copyItemButton.isEnabled = hasFolders && item != null
-        deleteButton.isEnabled = !inLibrary && (item != null || (folderId != null && !isRoot))
-        unpackButton.isEnabled = item != null && PcInventoryActionLogic.isUnpackable(item)
+        deleteButton.isEnabled = !inLibrary && (selectedItems.isNotEmpty() || (selectedFolders.isNotEmpty() && !anyProtectedFolder))
+        restoreButton.isEnabled = inTrashSelection
+        emptyTrashButton.isEnabled = trashId != null
+        unpackButton.isEnabled = selectedItems.size == 1 && item != null && PcInventoryActionLogic.isUnpackable(item)
         editScriptButton.isEnabled = item != null && item.assetType == 10 && onEditScript != null
         val isWearableOrObj = item != null && (
             item.assetType == PcInventoryActionLogic.ASSET_CLOTHING ||
@@ -912,7 +1164,7 @@ class InventoryPanel(
             PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_TEXTURE_PREVIEW ->
                 openTexturePreview(item)
             PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_NOTECARD_READER ->
-                openNotecardDialog(PcNotecardEditMode.Edit(item, ""))
+                if (http != null) openNotecardEditor(item) else openNotecardDialog(PcNotecardEditMode.Edit(item, ""))
             PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_LANDMARK_TELEPORT_CONFIRM ->
                 confirmLandmarkTeleport(item)
             PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_ACTION_SHEET -> {
@@ -921,6 +1173,10 @@ class InventoryPanel(
                     PcInventoryActionLogic.ASSET_ANIMATION,
                     PcInventoryActionLogic.ASSET_GESTURE,
                     -> openMediaPreview(item)
+                    PcInventoryActionLogic.ASSET_CLOTHING,
+                    PcInventoryActionLogic.ASSET_BODY_PART,
+                    PcInventoryActionLogic.ASSET_OBJECT,
+                    -> onPrimaryWearableOrAttachmentToggle(item)
                     else -> showItemContextMenu(item, itemList, 16, 16)
                 }
             }
@@ -1070,7 +1326,40 @@ class InventoryPanel(
             reportStatus("Library folders are read-only.")
             return
         }
-        openNotecardDialog(PcNotecardEditMode.Create(folderId))
+        val client = http
+        if (client == null) {
+            openNotecardDialog(PcNotecardEditMode.Create(folderId))
+            return
+        }
+        val dialog = PcNotecardEditorDialog(
+            owner = SwingUtilities.getWindowAncestor(this),
+            mode = PcNotecardEditMode.Create(folderId),
+            scope = panelScope,
+            loadText = null,
+            onSave = { title, body ->
+                val capUrl = PcNotecardService.resolveUpdateNotecardCap(
+                    client,
+                    session.capabilities.value,
+                    seedCapability,
+                ) ?: error("Region did not grant UpdateNotecardAgentInventory capability.")
+                val beforeIds = session.inventory.value.items[folderId].orEmpty().map { it.id }.toSet()
+                session.createInventoryItem(
+                    folderId = folderId,
+                    assetType = PcInventoryActionLogic.ASSET_NOTECARD,
+                    invType = PcInventoryActionLogic.ASSET_NOTECARD,
+                    name = title,
+                    description = "",
+                )
+                session.fetchInventoryFolder(folderId)
+                val created = session.inventory.value.items[folderId].orEmpty()
+                    .firstOrNull { it.id !in beforeIds && it.name == title }
+                    ?: error("Created notecard \"$title\" was not returned by folder refresh.")
+                recentIndex.markRecent(created.id)
+                PcNotecardService.saveNotecardText(client, capUrl, created.id, body)
+                SwingUtilities.invokeLater { reportStatus("Created and saved notecard \"$title\".") }
+            },
+        )
+        dialog.isVisible = true
     }
 
     /**
@@ -1193,7 +1482,7 @@ class InventoryPanel(
         unpackHost.unpackBoxItem(item)
     }
 
-    /** Mirror cycle 342: double-click on a texture opens the J2K preview dialog. */
+    /** Double-click on a texture opens the J2K preview dialog. */
     private fun openTexturePreview(item: InventoryItem) {
         if (item.assetId == null) {
             reportStatus("This texture item has no asset UUID.")
@@ -1205,6 +1494,160 @@ class InventoryPanel(
             return
         }
         PcTexturePreviewDialog(SwingUtilities.getWindowAncestor(this), fetcher, item).isVisible = true
+    }
+
+    /** Double-click on a landmark prompts for confirmation then teleports via [ViewerSession.teleportToLandmark]. */
+    private fun confirmAndTeleportLandmark(item: InventoryItem) {
+        if (session.state.value != ConnectionState.CONNECTED) {
+            reportStatus("Not connected.")
+            return
+        }
+        val choice = JOptionPane.showConfirmDialog(
+            this,
+            "Teleport to landmark \"${item.name}\"?",
+            "Teleport to Landmark",
+            JOptionPane.OK_CANCEL_OPTION,
+            JOptionPane.QUESTION_MESSAGE,
+        )
+        if (choice != JOptionPane.OK_OPTION) return
+        runInventoryAction("teleport to landmark", "Teleporting to \"${item.name}\"…") {
+            session.teleportToLandmark(item.id)
+        }
+    }
+
+    /** Double-click on a notecard opens [PcNotecardEditorDialog] backed by ViewerAsset + UpdateNotecardAgentInventory. */
+    private fun openNotecardEditor(item: InventoryItem) {
+        val client = http
+        if (client == null) {
+            reportStatus("No HTTP client is wired for notecard reading/saving.")
+            return
+        }
+        val assetId = item.assetId
+        val loader: (suspend () -> String)? = if (assetId != null) {
+            {
+                val capUrl = session.capabilities.value[PcNotecardService.CAP_VIEWER_ASSET]
+                    ?: error("Region did not grant ViewerAsset capability.")
+                PcNotecardService.fetchNotecardText(client, capUrl, assetId)
+            }
+        } else {
+            null
+        }
+        val dialog = PcNotecardEditorDialog(
+            owner = SwingUtilities.getWindowAncestor(this),
+            mode = PcNotecardEditMode.Edit(item, ""),
+            scope = panelScope,
+            loadText = loader,
+            onSave = { _, body ->
+                val capUrl = PcNotecardService.resolveUpdateNotecardCap(
+                    client,
+                    session.capabilities.value,
+                    seedCapability,
+                ) ?: error("Region did not grant UpdateNotecardAgentInventory capability.")
+                PcNotecardService.saveNotecardText(client, capUrl, item.id, body)
+                SwingUtilities.invokeLater { reportStatus("Saved notecard \"${item.name}\".") }
+            },
+        )
+        dialog.isVisible = true
+    }
+
+    /** Double-click on a wearable or attachment toggles wearing/detaching it. */
+    private fun onPrimaryWearableOrAttachmentToggle(item: InventoryItem) {
+        if (item.assetType !in setOf(
+                PcInventoryActionLogic.ASSET_CLOTHING,
+                PcInventoryActionLogic.ASSET_BODY_PART,
+                PcInventoryActionLogic.ASSET_OBJECT,
+            )
+        ) {
+            return
+        }
+        if (session.state.value != ConnectionState.CONNECTED) {
+            reportStatus("Not connected.")
+            return
+        }
+        val currentlyWorn = session.isInventoryItemWorn(item)
+        panelScope.launch {
+            try {
+                val msg = if (currentlyWorn) {
+                    session.detachInventoryItem(item)
+                } else {
+                    session.wearInventoryItem(item)
+                }
+                SwingUtilities.invokeLater {
+                    refreshWornIds()
+                    if (filterTab == PcInventoryFilterTab.WORN) rebuildTree() else itemList.repaint()
+                    reportStatus(msg)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.error("wear/detach toggle failed", e)
+                SwingUtilities.invokeLater {
+                    reportStatus("Could not update worn item: ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+        }
+    }
+
+    private fun createItemListTransferHandler(): TransferHandler = object : TransferHandler() {
+        override fun getSourceActions(c: JComponent): Int = COPY_OR_MOVE
+
+        override fun createTransferable(c: JComponent): Transferable? {
+            val selected = itemList.selectedValuesList
+            if (selected.isEmpty()) return null
+            val ids = selected.map { it.id }
+            val rezPayload = selected.firstOrNull()?.let(PcViewportRezDragPayload::fromItem)
+            return InventoryPayloadTransferable(PcInventoryDragPayload(itemIds = ids), rezPayload)
+        }
+    }
+
+    private fun createFolderTreeTransferHandler(): TransferHandler = object : TransferHandler() {
+        override fun getSourceActions(c: JComponent): Int = MOVE
+
+        override fun createTransferable(c: JComponent): Transferable? {
+            val movable = selectedTreeFolders()
+                .filterNot { isProtectedSystemFolder(it, currentState.rootId) }
+                .map { it.id }
+            if (movable.isEmpty()) return null
+            return InventoryPayloadTransferable(PcInventoryDragPayload(folderIds = movable))
+        }
+
+        override fun canImport(support: TransferSupport): Boolean {
+            if (!support.isDrop || !support.isDataFlavorSupported(INVENTORY_DRAG_FLAVOR)) return false
+            val targetId = dropTargetFolderId(support) ?: return false
+            val payload = runCatching {
+                support.transferable.getTransferData(INVENTORY_DRAG_FLAVOR) as? PcInventoryDragPayload
+            }.getOrNull() ?: return false
+            return canDropInventoryPayload(currentState, payload, targetId)
+        }
+
+        override fun importData(support: TransferSupport): Boolean {
+            if (!canImport(support)) return false
+            val targetId = dropTargetFolderId(support) ?: return false
+            val payload = runCatching {
+                support.transferable.getTransferData(INVENTORY_DRAG_FLAVOR) as? PcInventoryDragPayload
+            }.getOrNull() ?: return false
+            if (!canDropInventoryPayload(currentState, payload, targetId)) {
+                reportStatus("Cannot drop a folder into itself, a descendant, or move a system folder.")
+                return false
+            }
+            val targetName = currentState.folders[targetId]?.name?.ifBlank { targetId.toString() } ?: targetId.toString()
+            val total = payload.itemIds.size + payload.folderIds.size
+            runInventoryAction("move selection", "Moved $total entry/entries into \"$targetName\".") {
+                for (itemId in payload.itemIds) {
+                    session.moveInventoryItem(itemId, targetId)
+                }
+                for (folderId in payload.folderIds) {
+                    session.moveInventoryFolder(folderId, targetId)
+                }
+            }
+            return true
+        }
+
+        private fun dropTargetFolderId(support: TransferSupport): Uuid? {
+            val dl = support.dropLocation as? JTree.DropLocation ?: return null
+            val node = dl.path?.lastPathComponent as? DefaultMutableTreeNode ?: return null
+            return (node.userObject as? FolderTreeEntry)?.folder?.id
+        }
     }
 
     private fun triggerFetch(folderId: Uuid, automatic: Boolean) {
@@ -1336,47 +1779,60 @@ class InventoryPanel(
     }
 
     private fun onMove() {
-        val item = itemList.selectedValue
-        if (item != null) {
-            if (PcLibraryLogic.isLibraryItem(currentState, item)) {
+        val items = itemList.selectedValuesList
+        if (items.isNotEmpty()) {
+            if (items.any { PcLibraryLogic.isLibraryItem(currentState, it) }) {
                 reportStatus("Library items are read-only — use Copy item instead.")
                 return
             }
-            val dest = pickDestinationFolder("Move item", "Move \"${item.name}\" into:") ?: return
-            if (dest.id == item.parentId) {
-                reportStatus("\"${item.name}\" is already in that folder.")
+            val prompt = if (items.size == 1) "Move \"${items.first().name}\" into:" else "Move ${items.size} items into:"
+            val dest = pickDestinationFolder("Move item", prompt) ?: return
+            val movable = items.filter { it.parentId != dest.id }
+            if (movable.isEmpty()) {
+                reportStatus("Selection is already in that folder.")
                 return
             }
-            runInventoryAction("move item", "Moved \"${item.name}\" to ${dest.path}.") {
-                session.moveInventoryItem(item.id, dest.id)
+            runInventoryAction("move item", "Moved ${movable.size} item(s) to ${dest.path}.") {
+                for (item in movable) {
+                    session.moveInventoryItem(item.id, dest.id)
+                }
             }
             return
         }
-        val folderId = selectedFolderId
-        val folder = folderId?.let { currentState.folders[it] }
-        if (folder == null) {
+        val folders = selectedTreeFolders()
+        if (folders.isEmpty()) {
             reportStatus("Pick a folder or item to move.")
             return
         }
-        if (folder.id == currentState.rootId) {
-            reportStatus("Cannot move the root inventory folder.")
+        if (folders.any { isProtectedSystemFolder(it, currentState.rootId) }) {
+            reportStatus("Cannot move a protected system folder.")
             return
         }
-        if (PcLibraryLogic.isLibraryFolder(currentState, folder.id)) {
+        if (folders.any { PcLibraryLogic.isLibraryFolder(currentState, it.id) }) {
             reportStatus("Library folders are read-only.")
             return
         }
+        val first = folders.first()
+        val prompt = if (folders.size == 1) "Move folder \"${first.name}\" into:" else "Move ${folders.size} folders into:"
         val dest = pickDestinationFolder(
             "Move folder",
-            "Move folder \"${folder.name}\" into:",
-            excludeFolderId = folder.id,
+            prompt,
+            excludeFolderId = if (folders.size == 1) first.id else null,
         ) ?: return
-        if (dest.id == folder.parentId) {
-            reportStatus("\"${folder.name}\" is already in that folder.")
+        val invalid = folders.any { isFolderDescendantOrSelf(currentState.folders, it.id, dest.id) }
+        if (invalid) {
+            reportStatus("Cannot move a folder into itself or a descendant.")
             return
         }
-        runInventoryAction("move folder", "Moved folder \"${folder.name}\" to ${dest.path}.") {
-            session.moveInventoryFolder(folder.id, dest.id)
+        val movable = folders.filter { it.parentId != dest.id }
+        if (movable.isEmpty()) {
+            reportStatus("Folder selection is already in that folder.")
+            return
+        }
+        runInventoryAction("move folder", "Moved ${movable.size} folder(s) to ${dest.path}.") {
+            for (folder in movable) {
+                session.moveInventoryFolder(folder.id, dest.id)
+            }
         }
     }
 
@@ -1393,49 +1849,187 @@ class InventoryPanel(
     }
 
     private fun onDelete() {
-        val item = itemList.selectedValue
-        if (item != null) {
-            if (PcLibraryLogic.isLibraryItem(currentState, item)) {
+        val trashFolder = findTrashFolder(currentState)
+        val trashId = trashFolder?.id
+        val items = itemList.selectedValuesList
+        if (items.isNotEmpty()) {
+            if (items.any { PcLibraryLogic.isLibraryItem(currentState, it) }) {
                 reportStatus("Library items are read-only.")
                 return
             }
+            val allInTrash = items.all { isInsideTrash(currentState.folders, it.parentId, trashId) }
+            if (allInTrash || trashId == null) {
+                val prompt = if (items.size == 1) {
+                    "Permanently delete \"${items.first().name}\"? This cannot be undone."
+                } else {
+                    "Permanently delete ${items.size} items? This cannot be undone."
+                }
+                val go = JOptionPane.showConfirmDialog(
+                    this,
+                    prompt,
+                    "Permanently delete",
+                    JOptionPane.OK_CANCEL_OPTION,
+                    JOptionPane.WARNING_MESSAGE,
+                )
+                if (go != JOptionPane.OK_OPTION) return
+                runInventoryAction("delete item", "Permanently deleted ${items.size} item(s).") {
+                    for (item in items) {
+                        trashTracker.consumeItemOrigin(item.id)
+                        session.deleteInventoryItem(item.id)
+                    }
+                }
+            } else {
+                runInventoryAction("move to Trash", "Moved ${items.size} item(s) to Trash.") {
+                    for (item in items) {
+                        if (!isInsideTrash(currentState.folders, item.parentId, trashId)) {
+                            trashTracker.recordItemOrigin(item.id, item.parentId)
+                            session.moveInventoryItem(item.id, trashId)
+                        }
+                    }
+                }
+            }
+            return
+        }
+        val folders = selectedTreeFolders()
+        if (folders.isEmpty()) {
+            reportStatus("Pick a folder or item to delete.")
+            return
+        }
+        if (folders.any { isProtectedSystemFolder(it, currentState.rootId) }) {
+            reportStatus("Cannot delete a protected system folder.")
+            return
+        }
+        if (folders.any { PcLibraryLogic.isLibraryFolder(currentState, it.id) }) {
+            reportStatus("Library folders are read-only.")
+            return
+        }
+        val allInTrash = folders.all { isInsideTrash(currentState.folders, it.parentId, trashId) }
+        if (allInTrash || trashId == null) {
+            val prompt = if (folders.size == 1) {
+                "Permanently delete folder \"${folders.first().name}\" and its contents? This cannot be undone."
+            } else {
+                "Permanently delete ${folders.size} folders and their contents? This cannot be undone."
+            }
             val go = JOptionPane.showConfirmDialog(
                 this,
-                "Delete item \"${item.name}\"?",
-                "Delete item",
+                prompt,
+                "Permanently delete folder",
                 JOptionPane.OK_CANCEL_OPTION,
                 JOptionPane.WARNING_MESSAGE,
             )
             if (go != JOptionPane.OK_OPTION) return
-            runInventoryAction("delete item", "Deleted item \"${item.name}\".") {
-                session.deleteInventoryItem(item.id)
+            runInventoryAction("delete folder", "Permanently deleted ${folders.size} folder(s).") {
+                for (folder in folders) {
+                    trashTracker.consumeFolderOrigin(folder.id)
+                    session.deleteInventoryFolder(folder.id)
+                }
+            }
+        } else {
+            runInventoryAction("move folder to Trash", "Moved ${folders.size} folder(s) to Trash.") {
+                for (folder in folders) {
+                    if (!isInsideTrash(currentState.folders, folder.parentId, trashId)) {
+                        folder.parentId?.let { trashTracker.recordFolderOrigin(folder.id, it) }
+                        session.moveInventoryFolder(folder.id, trashId)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun onRestore() {
+        val trashId = findTrashFolder(currentState)?.id
+        if (trashId == null) {
+            reportStatus("Trash folder not found.")
+            return
+        }
+        val items = itemList.selectedValuesList.filter { isInsideTrash(currentState.folders, it.parentId, trashId) }
+        if (items.isNotEmpty()) {
+            val fallbackDest: FolderChoice? = if (items.any {
+                    val prev = trashTracker.peekItemOrigin(it.id)
+                    prev == null || prev !in currentState.folders || isInsideTrash(currentState.folders, prev, trashId)
+                }
+            ) {
+                pickDestinationFolder("Restore from Trash", "Restore ${items.size} item(s) to:", excludeFolderId = trashId)
+                    ?: return
+            } else {
+                null
+            }
+            runInventoryAction("restore item", "Restored ${items.size} item(s) from Trash.") {
+                for (item in items) {
+                    val recorded = trashTracker.consumeItemOrigin(item.id)
+                    val destId = if (recorded != null && recorded in currentState.folders && !isInsideTrash(currentState.folders, recorded, trashId)) {
+                        recorded
+                    } else {
+                        fallbackDest?.id ?: currentState.rootId ?: continue
+                    }
+                    session.moveInventoryItem(item.id, destId)
+                }
             }
             return
         }
-        val folderId = selectedFolderId
-        val folder = folderId?.let { currentState.folders[it] }
-        if (folder == null) {
-            reportStatus("Pick a folder or item to delete.")
+        val folders = selectedTreeFolders().filter {
+            it.id != trashId && isInsideTrash(currentState.folders, it.parentId, trashId)
+        }
+        if (folders.isEmpty()) {
+            reportStatus("Select items or folders inside Trash to restore.")
             return
         }
-        if (folder.id == currentState.rootId) {
-            reportStatus("Cannot delete the root inventory folder.")
+        val fallbackDest: FolderChoice? = if (folders.any {
+                val prev = trashTracker.peekFolderOrigin(it.id)
+                prev == null || prev !in currentState.folders || isInsideTrash(currentState.folders, prev, trashId)
+            }
+        ) {
+            pickDestinationFolder("Restore from Trash", "Restore ${folders.size} folder(s) to:", excludeFolderId = trashId)
+                ?: return
+        } else {
+            null
+        }
+        runInventoryAction("restore folder", "Restored ${folders.size} folder(s) from Trash.") {
+            for (folder in folders) {
+                val recorded = trashTracker.consumeFolderOrigin(folder.id)
+                val destId = if (recorded != null && recorded in currentState.folders && !isInsideTrash(currentState.folders, recorded, trashId)) {
+                    recorded
+                } else {
+                    fallbackDest?.id ?: currentState.rootId ?: continue
+                }
+                session.moveInventoryFolder(folder.id, destId)
+            }
+        }
+    }
+
+    private fun onEmptyTrash() {
+        val trashFolder = findTrashFolder(currentState)
+        if (trashFolder == null) {
+            reportStatus("Trash folder not found.")
             return
         }
-        if (PcLibraryLogic.isLibraryFolder(currentState, folder.id)) {
+        if (PcLibraryLogic.isLibraryFolder(currentState, trashFolder.id)) {
             reportStatus("Library folders are read-only.")
             return
         }
         val go = JOptionPane.showConfirmDialog(
             this,
-            "Delete folder \"${folder.name}\" and its contents?",
-            "Delete folder",
+            "Permanently delete all items and folders inside Trash? This cannot be undone.",
+            "Empty Trash",
             JOptionPane.OK_CANCEL_OPTION,
             JOptionPane.WARNING_MESSAGE,
         )
         if (go != JOptionPane.OK_OPTION) return
-        runInventoryAction("delete folder", "Deleted folder \"${folder.name}\".") {
-            session.deleteInventoryFolder(folder.id)
+        runInventoryAction("empty Trash", "Emptied Trash.") {
+            if (trashFolder.id !in session.inventory.value.loaded) {
+                session.fetchInventoryFolder(trashFolder.id)
+            }
+            val state = session.inventory.value
+            val itemsToDelete = state.items[trashFolder.id].orEmpty()
+            val foldersToDelete = state.children(trashFolder.id)
+            for (item in itemsToDelete) {
+                trashTracker.consumeItemOrigin(item.id)
+                session.deleteInventoryItem(item.id)
+            }
+            for (folder in foldersToDelete) {
+                trashTracker.consumeFolderOrigin(folder.id)
+                session.deleteInventoryFolder(folder.id)
+            }
         }
     }
 

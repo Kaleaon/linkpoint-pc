@@ -11,7 +11,9 @@
 # selftest with a Windows classpath.
 param(
     [Parameter(Mandatory = $true)][string]$BaseSeed,
-    [Parameter(Mandatory = $true)][string]$KotlincHome
+    [Parameter(Mandatory = $true)][string]$KotlincHome,
+    [switch]$RunBenchmark,
+    [string]$BenchmarkOut = ""
 )
 $ErrorActionPreference = "Stop"
 
@@ -97,18 +99,41 @@ if ($LASTEXITCODE -ne 0) { throw "jar manifest update failed ($LASTEXITCODE)" }
 & $jarExe uf $jarPath -C (Join-Path $BaseSeed "src\commonMain\resources") .
 if ($LASTEXITCODE -ne 0) { throw "jar resources update failed ($LASTEXITCODE)" }
 
+# Compile the native XInput JNI bridge (static CRT /MT so clean Windows hosts
+# without the VC++ redistributable can load linkpoint-xinput.dll).
 $xinputSrc = Join-Path $AppDir "src\main\native\xinput-bridge.c"
 $xinputDll = Join-Path $OutDir "linkpoint-xinput.dll"
 $xinputObj = Join-Path $OutDir "xinput-bridge.obj"
 $jniInclude = Join-Path $env:JAVA_HOME "include"
-$jniWin32Include = Join-Path $env:JAVA_HOME "include\win32"
+$jniWinInclude = Join-Path $jniInclude "win32"
+if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
+    throw "cl.exe not found on PATH - initialize the x64 MSVC developer environment before running build-windows.ps1"
+}
+if (-not (Test-Path $xinputSrc)) {
+    throw "Native XInput source not found: $xinputSrc"
+}
 Write-Host "Building $xinputDll"
-& cl.exe /nologo /LD /O2 /W3 "/I$jniInclude" "/I$jniWin32Include" $xinputSrc "/Fo:$xinputObj" "/Fe:$xinputDll"
-if ($LASTEXITCODE -ne 0) { throw "cl.exe failed ($LASTEXITCODE) while compiling $xinputSrc" }
-if (-not (Test-Path $xinputDll)) { throw "linkpoint-xinput.dll was not produced at $xinputDll" }
+Push-Location $OutDir
+try {
+    & cl.exe /nologo /LD /O2 /MT /W3 /I $jniInclude /I $jniWinInclude $xinputSrc "/Fo:$xinputObj" "/Fe:$xinputDll"
+    if ($LASTEXITCODE -ne 0) { throw "cl.exe failed ($LASTEXITCODE) while compiling $xinputSrc" }
+} finally {
+    Pop-Location
+}
+if (-not (Test-Path $xinputDll)) {
+    throw "Native XInput library was not produced: $xinputDll"
+}
 
-Write-Host "Built $jarPath"
+Write-Host "Built $jarPath and $xinputDll"
 Write-Host "Running selftest (no network)..."
 java "-Djava.library.path=$OutDir" -cp "$jarPath;$cp" app.linkpoint.pc.MainKt --selftest
 if ($LASTEXITCODE -ne 0) { throw "selftest failed ($LASTEXITCODE)" }
 Write-Host "Selftest passed."
+
+if ($RunBenchmark) {
+    $benchTarget = if ($BenchmarkOut) { $BenchmarkOut } else { Join-Path $OutDir "jvm-benchmark.json" }
+    Write-Host "Running headless JVM benchmark (output: $benchTarget)..."
+    java -cp "$jarPath;$cp" app.linkpoint.pc.MainKt --benchmark --json-out $benchTarget
+    if ($LASTEXITCODE -ne 0) { throw "benchmark failed ($LASTEXITCODE)" }
+    Write-Host "Benchmark passed."
+}

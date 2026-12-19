@@ -207,6 +207,7 @@ object PcUnpackFlow {
             emit(err)
             return err
         }
+        var rezzedForCleanup: SimObject? = null
         try {
             emit(PcUnpackProgressState.Working(boxName, "Rezzing box in front of avatar…"))
             val beforeLocalIds = session.sceneSnapshot().map { it.localId }.toSet()
@@ -240,6 +241,7 @@ object PcUnpackFlow {
                         "or move to a sandbox.",
                 )
             }
+            rezzedForCleanup = targetObj
 
             emit(PcUnpackProgressState.Working(boxName, "Reading contents inside box…"))
             session.inspectObject(targetObj.localId)
@@ -260,6 +262,7 @@ object PcUnpackFlow {
 
             if (contents.isEmpty()) {
                 runCatching { session.deleteObject(targetObj.localId) }
+                rezzedForCleanup = null
                 return fail(
                     "No copyable items were found inside \"$boxName\" (it may use a " +
                         "touch-to-unpack script — try wearing or touching it in-world).",
@@ -287,6 +290,7 @@ object PcUnpackFlow {
             emit(PcUnpackProgressState.Working(boxName, "Cleaning up temporary box…"))
             delayMs(350L)
             runCatching { session.deleteObject(targetObj.localId) }
+            rezzedForCleanup = null
             runCatching { session.fetchInventoryFolder(destFolderId) }
 
             val done = PcUnpackProgressState.Done(
@@ -296,8 +300,10 @@ object PcUnpackFlow {
             emit(done)
             return done
         } catch (e: CancellationException) {
+            rezzedForCleanup?.let { obj -> runCatching { session.deleteObject(obj.localId) } }
             throw e
         } catch (e: Exception) {
+            rezzedForCleanup?.let { obj -> runCatching { session.deleteObject(obj.localId) } }
             val err = PcUnpackProgressState.Error(boxName, e.message ?: "Unpacking failed.")
             emit(err)
             return err
@@ -343,12 +349,18 @@ class PcUnpackHost(
 }
 
 /**
- * [PcUnpackSession] over the bridge's [ViewerSession]: delegates directly
- * to `linkpoint-base`'s `rezInventoryItem`, `inspectObject`,
- * `requestTaskInventory`, `taskInventoryFor`, `copyTaskInventoryToFolder`,
- * and `deleteObject`.
+ * [PcUnpackSession] over the bridge's [ViewerSession] and [PcUnpackProtocol]:
+ * wires all five unpack surfaces (`rezInventoryItem`, `inspectObject`,
+ * `requestTaskInventory` / `taskInventory`, `copyTaskInventoryToFolder`,
+ * `deleteObject`) so [PcUnpackFlow] runs end to end.
  */
-class PcUnpackSessionAdapter(private val session: ViewerSession) : PcUnpackSession {
+class PcUnpackSessionAdapter(
+    private val session: ViewerSession,
+    sessionIdProvider: () -> Uuid? = { null },
+    scope: CoroutineScope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default),
+) : PcUnpackSession {
+    private val protocol = PcUnpackProtocol(session, sessionIdProvider, scope)
+
     override val connected: Boolean
         get() = session.state.value == ConnectionState.CONNECTED
     override val selfId: Uuid?
@@ -362,29 +374,29 @@ class PcUnpackSessionAdapter(private val session: ViewerSession) : PcUnpackSessi
     }
 
     override suspend fun rezInventoryItem(item: InventoryItem) {
-        session.rezInventoryItem(item)
+        protocol.rezInventoryItem(item)
     }
 
     override suspend fun inspectObject(localId: Long) {
-        session.inspectObject(localId)
+        protocol.inspectObject(localId)
     }
 
     override suspend fun requestTaskInventory(localId: Long) {
-        session.requestTaskInventory(localId)
+        protocol.requestTaskInventory(localId)
     }
 
     override fun taskInventory(fullId: Uuid): List<PcTaskInventoryItem> =
-        session.taskInventoryFor(fullId).orEmpty().map { PcTaskInventoryItem(it.itemId, it.name) }
+        protocol.taskInventory(fullId)
 
     override suspend fun createInventoryFolder(parentId: Uuid, name: String): Uuid =
         session.createInventoryFolder(parentId, name)
 
     override suspend fun copyTaskInventoryToFolder(localId: Long, folderId: Uuid, itemId: Uuid) {
-        session.copyTaskInventoryToFolder(localId, itemId, folderId)
+        protocol.copyTaskInventoryToFolder(localId, folderId, itemId)
     }
 
     override suspend fun deleteObject(localId: Long) {
-        session.deleteObject(localId)
+        protocol.deleteObject(localId)
     }
 
     override suspend fun fetchInventoryFolder(folderId: Uuid) {
