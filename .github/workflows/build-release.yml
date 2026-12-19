@@ -119,10 +119,15 @@ jobs:
         with:
           arch: x64
 
-      - name: Build the jar and run the full selftest (native Windows build)
+      - name: Build the jar, run the full selftest, and collect Windows JVM benchmarks
         shell: pwsh
         run: |
-          & linkpoint-pc\app\build-windows.ps1 -BaseSeed "$env:GITHUB_WORKSPACE\linkpoint-base" -KotlincHome "${{ runner.temp }}\kotlinc"
+          New-Item -ItemType Directory -Force "$env:GITHUB_WORKSPACE\release-benchmark-reports" | Out-Null
+          & linkpoint-pc\app\build-windows.ps1 `
+            -BaseSeed "$env:GITHUB_WORKSPACE\linkpoint-base" `
+            -KotlincHome "${{ runner.temp }}\kotlinc" `
+            -RunBenchmark `
+            -BenchmarkOut "$env:GITHUB_WORKSPACE\release-benchmark-reports\jvm-benchmark-release.json"
 
       - name: Prepare Authenticode signing certificate from protected secrets
         id: signing
@@ -155,7 +160,9 @@ jobs:
           WINDOWS_SIGN_TIMESTAMP_URL: ${{ vars.WINDOWS_SIGN_TIMESTAMP_URL }}
         run: |
           $pkgArgs = @{
-            Version = $env:RELEASE_VERSION
+            Version       = $env:RELEASE_VERSION
+            BudgetsPath   = "linkpoint-pc\benchmarks\budgets.json"
+            SizeReportOut = "$env:GITHUB_WORKSPACE\release-benchmark-reports\package-sizes-release.json"
           }
           if ($env:SIGNING_ENABLED -eq "true") {
             $pkgArgs["SignCertPfxPath"] = $env:SIGNING_PFX_PATH
@@ -200,6 +207,25 @@ jobs:
           $v = $env:RELEASE_VERSION
           python linkpoint-pc\tools\audit-release-zip.py "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
           if ($LASTEXITCODE -ne 0) { throw "Release zip payload audit failed ($LASTEXITCODE)" }
+
+      - name: Enforce release benchmark and package-size budgets
+        shell: pwsh
+        run: |
+          python linkpoint-pc\tools\evaluate-benchmarks.py `
+            --budgets linkpoint-pc\benchmarks\budgets.json `
+            --report "$env:GITHUB_WORKSPACE\release-benchmark-reports\jvm-benchmark-release.json" `
+            --report "$env:GITHUB_WORKSPACE\release-benchmark-reports\package-sizes-release.json" `
+            --github-summary `
+            --title "Release Benchmark & Package Size Gates"
+          if ($LASTEXITCODE -ne 0) { throw "Release benchmark/size budget gate failed ($LASTEXITCODE)" }
+
+      - name: Upload release benchmark reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-benchmarks-windows
+          path: release-benchmark-reports/
+          if-no-files-found: ignore
 
       - name: Publish the GitHub Release
         shell: pwsh
