@@ -3574,6 +3574,8 @@ class SessionWindow(
         val inventory = InventoryPanel(
             session = session,
             http = http,
+            sessionId = Uuid.parse(loginResult.sessionId),
+            seedCapability = loginResult.seedCapability,
             soundPreviewController = localSoundPreview,
             actionsSession = inventoryActionsAdapter,
             shareSession = shareAdapter,

@@ -2553,6 +2553,7 @@ object SelfTest {
         runO3LoginScreenChecks()
         runModernizationChecks()
         runO4NewPanelsChecks()
+        runOutfitsAndInventoryParityChecks()
         runSessionShellChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
@@ -4899,16 +4900,24 @@ object SelfTest {
             // The base has no requestPayPrice builder yet — this pins the
             // shape the base follow-up must produce.
             val payObj = Uuid(1111L, 1L)
-            check("payment c77: a PayPrice request body is one UUID, 16 bytes",
-                WireWriter().uuid(payObj).toByteArray().size == 16 &&
-                    WireReader(WireWriter().uuid(payObj).toByteArray()).uuid() == payObj)
-            // BASE GAP, pinned honestly: linkpoint-base main has no PayPriceReply
-            // decode yet, so a real reply body parses as Unhandled today.
+            val payPriceReq = PcPayPriceWire.buildRequestPayPrice(payObj)
+            check("payment c77: RequestPayPrice builder is Low 161, reliable, 16-byte ObjectID",
+                payPriceReq.id == Msg.RequestPayPrice && payPriceReq.reliable &&
+                    payPriceReq.body.size == 16 &&
+                    WireReader(payPriceReq.body).uuid() == payObj)
+            // PayPriceReply (Low 162) decodes via PcPayPriceWire.
             val replyBody = WireWriter().uuid(payObj).s32(PcObjectPayPrice.PAY_HIDE)
                 .u8(4).s32(50).s32(100).s32(PcObjectPayPrice.PAY_HIDE).s32(PcObjectPayPrice.PAY_DEFAULT)
                 .toByteArray()
-            check("payment c77: a PayPriceReply body has NO base decode yet — it parses as Unhandled (base follow-up)",
-                Messages.parse(Msg.PayPriceReply, replyBody) is Incoming.Unhandled)
+            val decodedReply = PcPayPriceWire.parsePayPriceReply(replyBody)
+            check("payment c77: PayPriceReply decodes ObjectID, DefaultPayPrice, and 4 button slots",
+                decodedReply != null &&
+                    decodedReply.objectId == payObj &&
+                    decodedReply.defaultPayPrice == PcObjectPayPrice.PAY_HIDE &&
+                    decodedReply.rawButtons == listOf(50, 100, PcObjectPayPrice.PAY_HIDE, PcObjectPayPrice.PAY_DEFAULT))
+            val truncatedReply = WireWriter().uuid(payObj).s32(25).u8(2).s32(10).toByteArray()
+            check("payment c77: truncated PayPriceReply returns null",
+                PcPayPriceWire.parsePayPriceReply(truncatedReply) == null)
             // Buy L$ URL resolution & headless fallback (no credentials in-app).
             check("payment buy-linden: agni resolves to LindeX HTTPS URL",
                 PcBuyLinden.resolve("agni") == PcBuyLindenResolution.OpenUrl(PcBuyLinden.AGNI_BUY_LINDEN_URL) &&
@@ -6432,7 +6441,7 @@ object SelfTest {
                         it.statusBadgeText == "CRT OFF" && !it.crtOverlayVisible
                     })
             // Live preview card — POLISHED × ink: plain title, "Dark" badge (info), border coerced from 1.0, no overlay.
-            check("appearance c350: live card POLISHED/ink — title \"Polished / Glass · Ink Terminal\", Dark badge, border 1.0, corner 16, no overlay",
+            check("appearance c350: live card POLISHED/ink — title \"Polished / Glass · Ink Terminal\", Dark badge, GLASS ON badge, border 1.0, corner 16, no overlay",
                 PcAppearancePicker.liveDesignPreviewCard(PcLayoutPacks.POLISHED, PcPalettes.byKey("ink"), colors350, true).let {
                     it.title == "Polished / Glass · Ink Terminal" &&
                         it.statusBadgeText == "Dark" &&
@@ -30009,6 +30018,231 @@ object SelfTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    private fun runOutfitsAndInventoryParityChecks() {
+        val rootId = Uuid.fromString("00000000-0000-0000-0000-000000000001")
+        val trashId = Uuid.fromString("00000000-0000-0000-0000-000000000002")
+        val outfitsRootId = Uuid.fromString("00000000-0000-0000-0000-000000000003")
+        val savedOutfitId = Uuid.fromString("00000000-0000-0000-0000-000000000004")
+        val clothingDirId = Uuid.fromString("00000000-0000-0000-0000-000000000005")
+        val subDirId = Uuid.fromString("00000000-0000-0000-0000-000000000006")
+        val shapeId = Uuid.fromString("10000000-0000-0000-0000-000000000001")
+        val oldShirtId = Uuid.fromString("10000000-0000-0000-0000-000000000002")
+        val newJacketId = Uuid.fromString("10000000-0000-0000-0000-000000000003")
+        val linkJacketId = Uuid.fromString("10000000-0000-0000-0000-000000000004")
+        val hatObjId = Uuid.fromString("10000000-0000-0000-0000-000000000005")
+        val linkHatId = Uuid.fromString("10000000-0000-0000-0000-000000000006")
+        val selfId = Uuid.fromString("20000000-0000-0000-0000-000000000001")
+        val sessionId = Uuid.fromString("20000000-0000-0000-0000-000000000002")
+
+        val folders = mapOf(
+            rootId to InventoryFolder(rootId, null, "My Inventory", 8, 1),
+            trashId to InventoryFolder(trashId, rootId, "Trash", FOLDER_TYPE_TRASH, 1),
+            outfitsRootId to InventoryFolder(outfitsRootId, rootId, "My Outfits", FOLDER_TYPE_MY_OUTFITS, 1),
+            savedOutfitId to InventoryFolder(savedOutfitId, outfitsRootId, "Evening Look", -1, 1),
+            clothingDirId to InventoryFolder(clothingDirId, rootId, "Clothing", -1, 1),
+            subDirId to InventoryFolder(subDirId, clothingDirId, "Jackets", -1, 1),
+        )
+        val newJacket = InventoryItem(
+            id = newJacketId, parentId = subDirId, name = "Leather Jacket",
+            assetType = PcInventoryActionLogic.ASSET_CLOTHING, invType = 18,
+            description = "", assetId = Uuid.fromString("30000000-0000-0000-0000-000000000003"),
+            flags = 8, // Jacket
+        )
+        val hatObj = InventoryItem(
+            id = hatObjId, parentId = clothingDirId, name = "Top Hat",
+            assetType = PcInventoryActionLogic.ASSET_OBJECT, invType = 6,
+            description = "", assetId = Uuid.fromString("30000000-0000-0000-0000-000000000005"),
+        )
+        val linkJacket = InventoryItem(
+            id = linkJacketId, parentId = savedOutfitId, name = "Leather Jacket",
+            assetType = ASSET_LINK, invType = 18, description = "", assetId = newJacketId,
+        )
+        val linkHat = InventoryItem(
+            id = linkHatId, parentId = savedOutfitId, name = "Top Hat",
+            assetType = ASSET_LINK, invType = 6, description = "", assetId = hatObjId,
+        )
+        val invState = app.linkpoint.core.model.InventoryState(
+            rootId = rootId,
+            folders = folders,
+            items = mapOf(
+                subDirId to listOf(newJacket),
+                clothingDirId to listOf(hatObj),
+                savedOutfitId to listOf(linkJacket, linkHat),
+            ),
+            loaded = setOf(savedOutfitId, clothingDirId, subDirId),
+        )
+
+        // 1. Outfit link resolution, Wear (Replace), Add, and Detach rules.
+        val resolved = resolveOutfitFolderItems(invState, savedOutfitId)
+        check(
+            "outfits parity: resolveOutfitFolderItems dereferences ASSET_LINK wearables and attachments",
+            resolved.wearables.map { it.id } == listOf(newJacketId) &&
+                resolved.attachments.map { it.id } == listOf(hatObjId),
+        )
+        val currentWearables = listOf(
+            app.linkpoint.core.net.WearableEntry(shapeId, Uuid.ZERO, WEARABLE_TYPE_SHAPE),
+            app.linkpoint.core.net.WearableEntry(oldShirtId, Uuid.ZERO, WEARABLE_TYPE_SHIRT),
+        )
+        val replacePlan = planOutfitReplace(currentWearables, emptyList(), resolved, selfId)
+        check(
+            "outfits parity: Wear (Replace) keeps base body parts, replaces clothing, and sets firstDetachAllAttachments",
+            replacePlan.nextWearables.map { it.itemId } == listOf(shapeId, newJacketId) &&
+                replacePlan.firstDetachAllAttachments &&
+                replacePlan.attachmentsToRez.map { it.itemId } == listOf(hatObjId),
+        )
+        val addPlan = planOutfitAdd(currentWearables, resolved, selfId)
+        check(
+            "outfits parity: Add to Outfit keeps existing clothing and sets firstDetachAllAttachments=false",
+            addPlan.nextWearables.map { it.itemId } == listOf(shapeId, oldShirtId, newJacketId) &&
+                !addPlan.firstDetachAllAttachments &&
+                addPlan.attachmentsToRez.map { it.itemId } == listOf(hatObjId),
+        )
+        check(
+            "outfits parity: Detach removes clothing wearable and refuses required body part",
+            planDetachSingleWearable(currentWearables, oldShirtId).getOrNull()?.map { it.itemId } == listOf(shapeId) &&
+                planDetachSingleWearable(currentWearables, shapeId).isFailure,
+        )
+
+        // 2. Unpack protocol wire encoding, task inventory parser, and error cleanup.
+        val rezPkt = PcUnpackWire.buildRezObject(selfId, sessionId, hatObj, floatArrayOf(128f, 128f, 25f), floatArrayOf(129.5f, 128f, 25f))
+        val reqInvPkt = PcUnpackWire.buildRequestTaskInventory(selfId, sessionId, 42L)
+        val moveInvPkt = PcUnpackWire.buildMoveTaskInventory(selfId, sessionId, 42L, clothingDirId, newJacketId)
+        val derezPkt = PcUnpackWire.buildDeRezObject(selfId, sessionId, 42L)
+        val parsedTaskInv = PcUnpackWire.parseTaskInventoryText(
+            """
+            inv_object
+            {
+                obj_id 00000000-0000-0000-0000-000000000099
+                name Box|
+            }
+            inv_item
+            {
+                item_id 10000000-0000-0000-0000-000000000003
+                name Leather Jacket|
+            }
+            inv_item
+            {
+                item_id 10000000-0000-0000-0000-000000000005
+                name Top Hat|
+            }
+            """.trimIndent(),
+        )
+        check(
+            "unpack parity: wire builders produce reliable SL packets and parseTaskInventoryText extracts inv_item entries",
+            rezPkt.id == PcUnpackWire.MSG_REZ_OBJECT && rezPkt.reliable && rezPkt.body.size > 100 &&
+                reqInvPkt.id == PcUnpackWire.MSG_REQUEST_TASK_INVENTORY &&
+                moveInvPkt.id == PcUnpackWire.MSG_MOVE_TASK_INVENTORY &&
+                derezPkt.id == PcUnpackWire.MSG_DEREZ_OBJECT &&
+                parsedTaskInv.map { it.itemId to it.name } == listOf(newJacketId to "Leather Jacket", hatObjId to "Top Hat"),
+        )
+        run {
+            var deletedLocalId: Long? = null
+            val failingCopySession = object : PcUnpackSession {
+                override val connected = true
+                override val selfId = selfId
+                private var rezzed = false
+                override fun sceneSnapshot(): List<app.linkpoint.core.scene.SimObject> =
+                    if (!rezzed) emptyList() else listOf(
+                        app.linkpoint.core.scene.SimObject(
+                            localId = 777L, fullId = Uuid.fromString("40000000-0000-0000-0000-000000000777"),
+                            parentId = 0L, pcode = app.linkpoint.core.scene.PCode.PRIM,
+                            position = app.linkpoint.core.scene.Vec3(129f, 128f, 25f),
+                            rotation = app.linkpoint.core.scene.Quat.IDENTITY,
+                            scale = app.linkpoint.core.scene.Vec3(1f, 1f, 1f),
+                        ),
+                    )
+                override suspend fun objectProps(fullId: Uuid) = PcObjectProps("Top Hat", selfId)
+                override suspend fun rezInventoryItem(item: InventoryItem) { rezzed = true }
+                override suspend fun inspectObject(localId: Long) {}
+                override suspend fun requestTaskInventory(localId: Long) {}
+                override fun taskInventory(fullId: Uuid) = listOf(PcTaskInventoryItem(newJacketId, "Leather Jacket"))
+                override suspend fun createInventoryFolder(parentId: Uuid, name: String) = subDirId
+                override suspend fun copyTaskInventoryToFolder(localId: Long, folderId: Uuid, itemId: Uuid) {
+                    throw IllegalStateException("simulated copy failure")
+                }
+                override suspend fun deleteObject(localId: Long) { deletedLocalId = localId }
+                override suspend fun fetchInventoryFolder(folderId: Uuid) {}
+            }
+            val result = kotlinx.coroutines.runBlocking {
+                PcUnpackFlow.run(hatObj, failingCopySession, {}, delayMs = {})
+            }
+            check(
+                "unpack parity: PcUnpackFlow cleans up temporary rezzed box on mid-flow error",
+                result is PcUnpackProgressState.Error && deletedLocalId == 777L,
+            )
+        }
+
+        // 3. Notecard ViewerAsset read and two-step UpdateNotecardAgentInventory save.
+        run {
+            val savedAssetId = Uuid.fromString("50000000-0000-0000-0000-000000000001")
+            var capturedUploadedBody = ""
+            val mockHttp = object : app.linkpoint.core.net.Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): app.linkpoint.core.net.HttpResponse {
+                    val encoded = app.linkpoint.core.inventory.NotecardParser.encodeLindenNotecard("Hello from Grid")
+                    return app.linkpoint.core.net.HttpResponse(200, encoded)
+                }
+                override suspend fun post(
+                    url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int,
+                ): app.linkpoint.core.net.HttpResponse {
+                    return if (url == "https://sim.example/cap/update-nc") {
+                        val xml = app.linkpoint.core.llsd.Llsd.toXml(mapOf("uploader" to "https://sim.example/upload/1"))
+                        app.linkpoint.core.net.HttpResponse(200, xml.encodeToByteArray())
+                    } else {
+                        capturedUploadedBody = app.linkpoint.core.inventory.NotecardParser.extractBodyText(body)
+                        val xml = app.linkpoint.core.llsd.Llsd.toXml(mapOf("state" to "complete", "new_asset" to savedAssetId))
+                        app.linkpoint.core.net.HttpResponse(200, xml.encodeToByteArray())
+                    }
+                }
+            }
+            val readAndSavedOk = kotlinx.coroutines.runBlocking {
+                val readText = PcNotecardService.fetchNotecardText(mockHttp, "https://sim.example/cap/asset", savedAssetId)
+                val newAsset = PcNotecardService.saveNotecardText(mockHttp, "https://sim.example/cap/update-nc", newJacketId, "Updated line")
+                readText == "Hello from Grid" && newAsset == savedAssetId && capturedUploadedBody == "Updated line"
+            }
+            check("notecard parity: ViewerAsset read and two-step UpdateNotecardAgentInventory save round-trip", readAndSavedOk)
+        }
+
+        // 4. WORN & RECENT inventory tabs + PcRecentInventoryIndex.
+        val tree = buildInventoryTree(invState)
+        val recentIdx = PcRecentInventoryIndex(recentWindowSec = 3600)
+        recentIdx.observe(invState, nowEpochSec = 10_000L)
+        recentIdx.markRecent(hatObjId)
+        val wornFiltered = filterInventoryTreeByTab(tree, PcInventoryFilterTab.WORN, emptySet(), wornItemIds = setOf(newJacketId))
+        val recentFiltered = filterInventoryTreeByTab(tree, PcInventoryFilterTab.RECENT, emptySet(), recentItemIds = recentIdx.recentIds())
+        fun collectIds(nodes: List<InventoryTreeNode>): List<Uuid> =
+            nodes.flatMap { it.items.map { i -> i.id } + collectIds(it.children) }
+        check(
+            "inventory parity: WORN and RECENT filter tabs retain only matching items and their ancestor folders",
+            collectIds(wornFiltered) == listOf(newJacketId) && collectIds(recentFiltered) == listOf(hatObjId),
+        )
+
+        // 5. Multi-select drag-and-drop validation & system folder protection.
+        check(
+            "inventory parity: canDropInventoryPayload allows multi-item drop and blocks descendant/self or system folder drops",
+            canDropInventoryPayload(invState, PcInventoryDragPayload(itemIds = listOf(newJacketId, hatObjId)), clothingDirId) &&
+                !canDropInventoryPayload(invState, PcInventoryDragPayload(folderIds = listOf(clothingDirId)), subDirId) &&
+                !canDropInventoryPayload(invState, PcInventoryDragPayload(folderIds = listOf(clothingDirId)), clothingDirId) &&
+                !canDropInventoryPayload(invState, PcInventoryDragPayload(folderIds = listOf(trashId)), clothingDirId) &&
+                !canDropInventoryPayload(invState, PcInventoryDragPayload(folderIds = listOf(outfitsRootId)), clothingDirId),
+        )
+
+        // 6. Safe Trash workflow & protected system folders.
+        val tracker = PcTrashTracker()
+        tracker.recordItemOrigin(hatObjId, clothingDirId)
+        check(
+            "inventory parity: safe Trash helpers identify Trash, protect root/Trash/My Outfits, and track restore origins",
+            findTrashFolder(invState)?.id == trashId &&
+                isProtectedSystemFolder(folders[rootId]!!, rootId) &&
+                isProtectedSystemFolder(folders[trashId]!!, rootId) &&
+                isProtectedSystemFolder(folders[outfitsRootId]!!, rootId) &&
+                !isProtectedSystemFolder(folders[clothingDirId]!!, rootId) &&
+                isInsideTrash(folders, trashId, trashId) &&
+                !isInsideTrash(folders, clothingDirId, trashId) &&
+                tracker.consumeItemOrigin(hatObjId) == clothingDirId &&
+                tracker.peekItemOrigin(hatObjId) == null,
+        )
     }
 
     /** Recovery surfaces: connection banner state machine, teleport recovery, and 3D circuit breaker. */
