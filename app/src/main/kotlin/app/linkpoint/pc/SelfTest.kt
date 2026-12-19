@@ -6193,7 +6193,7 @@ object SelfTest {
                     PcNavChromeGeometry.sectionTitleMarker(PcNavChrome.LEFT_RAIL) == PcSectionTitleMarker.LEFT_RULE &&
                     PcNavChromeGeometry.sectionTitleMarker(PcNavChrome.BOTTOM_TERMINAL) == PcSectionTitleMarker.TERMINAL_PROMPT &&
                     PcNavChromeGeometry.sectionTitleMarker(PcNavChrome.BOTTOM_EDITORIAL) == PcSectionTitleMarker.EDITORIAL_DIVIDER)
-            // Chat bar shape: PIP_BOY 2, STARGATE 4, LIQUID pill, M3 cornerLarge 28, LCARS 20/10/20/10, BOTTOM_DOCK cornerLarge 22.
+            // Chat bar shape: PIP_BOY 2, STARGATE 4, LIQUID pill, M3 cornerLarge 24, LCARS 20/10/20/10, BOTTOM_DOCK cornerLarge 22.
             check("navchrome c348: chat bar shape — PIP_BOY 2, STARGATE 4, LIQUID pill, M3 cornerLarge 24, LCARS 20/10/20/10, BOTTOM_DOCK 22",
                 PcNavChromeGeometry.chatBarShape(PcNavChrome.PIP_BOY, PcLayoutPacks.PIP_BOY) == PcCornerRadii.uniform(2) &&
                     PcNavChromeGeometry.chatBarShape(PcNavChrome.STARGATE_COMMAND, PcLayoutPacks.STARGATE) == PcCornerRadii.uniform(4) &&
@@ -28251,6 +28251,131 @@ object SelfTest {
             first.size == 1 && throttled.isEmpty() && afterInterval.size == 1 &&
                 afterMove.size == 1 && throttlePreloader.telemetry.value.totalMipsQueued == 3L)
 
+        // c120-12b: disabled-tick throttling — first disabled tick updates
+        // telemetry immediately, repeated disabled ticks within minIntervalMs
+        // skip decodedMipsCount(), and ticks after minIntervalMs refresh again.
+        run {
+            val pre = PcPredictiveTexturePreloader(minIntervalMs = 240L)
+            pre.enabled = false
+            var decodedCalls = 0
+            fun disabledTickAt(nowMs: Long) = pre.tick(
+                pose = poseA, aspect = 1.0f, viewportFovDegrees = 60f, drawDistanceMeters = 100f,
+                nowMs = nowMs, requestMip = { _, _ -> true },
+                decodedMipsCount = { decodedCalls++; decodedCalls.toLong() },
+            )
+            val r1 = disabledTickAt(1_000L)
+            val c1 = decodedCalls
+            val r2 = disabledTickAt(1_050L)
+            val r3 = disabledTickAt(1_200L)
+            val c3 = decodedCalls
+            val r4 = disabledTickAt(1_240L)
+            val c4 = decodedCalls
+            pre.enabled = true
+            pre.enabled = false
+            val r5 = disabledTickAt(1_250L)
+            val c5 = decodedCalls
+            c120("disabled-tick throttle: first disabled tick refreshes (1), 1050/1200 ms skipped (still 1), 1240 ms refreshes (2), re-disable refreshes immediately (3)",
+                r1.isEmpty() && r2.isEmpty() && r3.isEmpty() && r4.isEmpty() && r5.isEmpty() &&
+                    !pre.telemetry.value.enabled && c1 == 1 && c3 == 1 && c4 == 2 && c5 == 3)
+        }
+
+        // c120-12c: bounded preload tracker eviction (512-entry LRU cap) and
+        // incremental decoded counting over only pending IDs.
+        run {
+            val tracker = PcPredictivePreloadTracker()
+            val ids = List(600) { i -> Uuid(0L, i.toLong() + 1L) }
+            for (id in ids) tracker.recordPendingPredictive(id)
+            val cappedOk = tracker.pendingPredictiveSize == PcPredictivePreloadTracker.MAX_PENDING_PRELOAD_ENTRIES &&
+                !tracker.isPendingPredictive(ids[0]) &&
+                !tracker.isPendingPredictive(ids[87]) &&
+                tracker.isPendingPredictive(ids[88]) &&
+                tracker.isPendingPredictive(ids[599])
+            val decodedSet = setOf(ids[597], ids[598], ids[599])
+            var scannedFirst = 0
+            val countFirst = tracker.refreshDecodedCount(isDecoded = { scannedFirst++; it in decodedSet })
+            var scannedSecond = 0
+            val countSecond = tracker.refreshDecodedCount(isDecoded = { scannedSecond++; it in decodedSet })
+            val incrOk = countFirst == 3L && countSecond == 3L &&
+                scannedFirst == 512 && scannedSecond == 509 &&
+                tracker.pendingPredictiveSize == 509 &&
+                !tracker.isPendingPredictive(ids[599])
+            tracker.reset()
+            val resetOk = tracker.pendingPredictiveSize == 0 && tracker.totalDecodedCount == 0L
+            c120("bounded preload tracker: caps at 512 with LRU eviction, refreshDecodedCount scans only pending IDs and increments counter, reset() clears all",
+                cappedOk && incrOk && resetOk)
+        }
+
+        // c120-12d: visible-fetch gating and max-1 in-flight predictive fetch cap.
+        run {
+            val tracker = PcPredictivePreloadTracker()
+            val visId = Uuid(1L, 1L)
+            val pred1 = Uuid(2L, 1L)
+            val pred2 = Uuid(2L, 2L)
+            val decoded = HashSet<Uuid>()
+            var fetchCalls = 0
+            tracker.markVisibleRequested(visId)
+            val blockedByVisible = !tracker.tryRequestPredictive(
+                id = pred1,
+                isDecoded = { it in decoded },
+                requestFetch = { fetchCalls++; true },
+            )
+            tracker.markVisibleCompleted(visId)
+            val firstAllowed = tracker.tryRequestPredictive(
+                id = pred1,
+                isDecoded = { it in decoded },
+                requestFetch = { fetchCalls++; true },
+            )
+            val secondBlockedByInFlight = !tracker.tryRequestPredictive(
+                id = pred2,
+                isDecoded = { it in decoded },
+                requestFetch = { fetchCalls++; true },
+            )
+            decoded += pred1
+            val secondAllowedAfterDecode = tracker.tryRequestPredictive(
+                id = pred2,
+                isDecoded = { it in decoded },
+                requestFetch = { fetchCalls++; true },
+            )
+            c120("visible-fetch gating: skipped while visible pending, max 1 in-flight predictive fetch, resumes once decoded",
+                blockedByVisible && firstAllowed && secondBlockedByInFlight && secondAllowedAfterDecode &&
+                    fetchCalls == 2 && tracker.totalDecodedCount == 1L && tracker.inFlightPredictiveSize == 1)
+        }
+
+        // c120-12e: applyRenderSettings propagates predictiveTexturePreloading
+        // to the preloader toggle alongside renderer settings.
+        run {
+            val r = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
+            val pre = PcPredictiveTexturePreloader()
+            applyView3DRenderSettings(
+                renderer = r,
+                setPreloadEnabled = { pre.enabled = it },
+                settings = PcRenderOptimization.PcRenderSettings(
+                    maxDrawnObjects = 500,
+                    dynamicResolutionEnabled = false,
+                    batterySaverEnabled = true,
+                    vsyncModeKey = PcVSyncMode.DEFAULT.key,
+                    predictiveTexturePreloading = false,
+                    hapticFeedbackEnabled = false,
+                ),
+            )
+            val offOk = !pre.enabled && !pre.telemetry.value.enabled && r.batterySaverEnabled
+            applyView3DRenderSettings(
+                renderer = r,
+                setPreloadEnabled = { pre.enabled = it },
+                settings = PcRenderOptimization.PcRenderSettings(
+                    maxDrawnObjects = 500,
+                    dynamicResolutionEnabled = false,
+                    batterySaverEnabled = false,
+                    vsyncModeKey = PcVSyncMode.DEFAULT.key,
+                    predictiveTexturePreloading = true,
+                    hapticFeedbackEnabled = false,
+                ),
+            )
+            val onOk = pre.enabled && pre.telemetry.value.enabled && !r.batterySaverEnabled
+            c120("applyRenderSettings toggle propagation: predictiveTexturePreloading false/true updates preloader.enabled and telemetry",
+                offOk && onOk)
+        }
+
         // c120-13: low-disk auto-purge preserves avatar glTF (trunk
         // autoPurgeReclaimsOldestAssetsOnLowDiskSpacePreservingAvatarGltf).
         val dir13 = java.nio.file.Files.createTempDirectory("pc-cache-c120-13").toFile()
@@ -29069,10 +29194,10 @@ object SelfTest {
                     readyLine.contains("Grid Ready") && readyLine.contains("L$120"))
         }
 
-        // c120-35: the whole vector set ran (count check: c120Run is 34
+        // c120-39: the whole vector set ran (count check: c120Run is 38
         // here — the argument evaluates before this call increments it,
         // the c112 R112-13 pattern).
-        c120("all 34 asset-upload vectors ran", c120Run == 34)
+        c120("all 38 asset-upload vectors ran", c120Run == 38)
     }
 
     /** Mirror cycle 455 — Android PR #113 HTTP response byte caps

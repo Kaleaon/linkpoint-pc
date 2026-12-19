@@ -22,6 +22,8 @@ import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.MouseWheelEvent
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.swing.BorderFactory
 import javax.swing.JButton
 import javax.swing.JCheckBoxMenuItem
@@ -37,6 +39,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.lwjgl.opengl.GL
 import org.lwjgl.opengl.awt.AWTGLCanvas
@@ -124,6 +128,199 @@ internal fun shouldFreeGlSurface(surfaceCreated: Boolean, displayable: Boolean):
     surfaceCreated && displayable
 
 /**
+ * Bounded tracking and visible-fetch gating for predictive texture preloading.
+ *
+ * - Caps pending predictive IDs (default 512) with LRU eviction so memory never
+ *   grows unbounded across teleports or long sessions.
+ * - Tracks pending visible texture requests and gates predictive fetches so
+ *   off-screen preloads never starve visible in-frustum textures in the 2-slot
+ *   [TextureFetcher] (`TEXTURE_GATE_SLOTS = 2`), allowing at most
+ *   [maxInFlightPredictive] (default 1) in-flight predictive fetch when no
+ *   visible texture fetches are pending.
+ * - Counts decoded mips incrementally via [AtomicLong] over only pending IDs
+ *   instead of copying and scanning all historical texture IDs on every tick.
+ */
+internal class PcPredictivePreloadTracker(
+    private val maxPendingEntries: Int = MAX_PENDING_PRELOAD_ENTRIES,
+    private val maxInFlightPredictive: Int = MAX_IN_FLIGHT_PREDICTIVE_FETCHES,
+) {
+    private val lock = Any()
+    private val inFlightPredictive = LinkedHashSet<Uuid>()
+    private val pendingPredictive = object : LinkedHashMap<Uuid, Unit>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Uuid, Unit>?): Boolean {
+            if (size > maxPendingEntries) {
+                eldest?.key?.let { inFlightPredictive.remove(it) }
+                return true
+            }
+            return false
+        }
+    }
+    private val pendingVisible = object : LinkedHashMap<Uuid, Unit>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Uuid, Unit>?): Boolean =
+            size > maxPendingEntries
+    }
+    private val decodedCount = AtomicLong(0L)
+
+    val pendingPredictiveSize: Int
+        get() = synchronized(lock) { pendingPredictive.size }
+
+    val inFlightPredictiveSize: Int
+        get() = synchronized(lock) { inFlightPredictive.size }
+
+    val pendingVisibleSize: Int
+        get() = synchronized(lock) { pendingVisible.size }
+
+    val totalDecodedCount: Long
+        get() = decodedCount.get()
+
+    fun markVisibleRequested(id: Uuid) {
+        synchronized(lock) {
+            pendingVisible[id] = Unit
+        }
+    }
+
+    fun markVisibleCompleted(id: Uuid) {
+        synchronized(lock) {
+            pendingVisible.remove(id)
+            inFlightPredictive.remove(id)
+            if (pendingPredictive.remove(id) != null) {
+                decodedCount.incrementAndGet()
+            }
+        }
+    }
+
+    fun isPendingPredictive(id: Uuid): Boolean =
+        synchronized(lock) { pendingPredictive.containsKey(id) }
+
+    fun recordPendingPredictive(id: Uuid) {
+        synchronized(lock) {
+            pendingPredictive[id] = Unit
+        }
+    }
+
+    fun tryRequestPredictive(
+        id: Uuid,
+        isDecoded: (Uuid) -> Boolean,
+        isFailed: (Uuid) -> Boolean = { false },
+        requestFetch: (Uuid) -> Boolean,
+    ): Boolean {
+        val visibleSnapshot: List<Uuid>
+        val inFlightSnapshot: List<Uuid>
+        synchronized(lock) {
+            visibleSnapshot = if (pendingVisible.isEmpty()) emptyList() else pendingVisible.keys.toList()
+            inFlightSnapshot = if (inFlightPredictive.isEmpty()) emptyList() else inFlightPredictive.toList()
+        }
+        if (visibleSnapshot.isNotEmpty()) {
+            val completedVisible = ArrayList<Uuid>()
+            for (vid in visibleSnapshot) {
+                if (isDecoded(vid) || isFailed(vid)) completedVisible += vid
+            }
+            if (completedVisible.isNotEmpty()) {
+                synchronized(lock) {
+                    for (vid in completedVisible) pendingVisible.remove(vid)
+                }
+            }
+        }
+        if (inFlightSnapshot.isNotEmpty()) {
+            val decodedInFlight = ArrayList<Uuid>()
+            val failedInFlight = ArrayList<Uuid>()
+            for (pid in inFlightSnapshot) {
+                if (isDecoded(pid)) decodedInFlight += pid
+                else if (isFailed(pid)) failedInFlight += pid
+            }
+            if (decodedInFlight.isNotEmpty() || failedInFlight.isNotEmpty()) {
+                synchronized(lock) {
+                    for (pid in decodedInFlight) {
+                        inFlightPredictive.remove(pid)
+                        if (pendingPredictive.remove(pid) != null) {
+                            decodedCount.incrementAndGet()
+                        }
+                    }
+                    for (pid in failedInFlight) {
+                        inFlightPredictive.remove(pid)
+                        pendingPredictive.remove(pid)
+                    }
+                }
+            }
+        }
+        val canQueue = synchronized(lock) {
+            pendingVisible.isEmpty() &&
+                inFlightPredictive.size < maxInFlightPredictive &&
+                !pendingPredictive.containsKey(id)
+        }
+        if (!canQueue) return false
+        val queued = requestFetch(id)
+        if (!queued) return false
+        synchronized(lock) {
+            pendingPredictive[id] = Unit
+            inFlightPredictive.add(id)
+        }
+        return true
+    }
+
+    fun refreshDecodedCount(
+        isDecoded: (Uuid) -> Boolean,
+        isFailed: (Uuid) -> Boolean = { false },
+    ): Long {
+        val snapshot = synchronized(lock) {
+            if (pendingPredictive.isEmpty()) emptyList() else pendingPredictive.keys.toList()
+        }
+        if (snapshot.isEmpty()) return decodedCount.get()
+        val decodedNow = ArrayList<Uuid>()
+        val failedNow = ArrayList<Uuid>()
+        for (id in snapshot) {
+            if (isDecoded(id)) decodedNow += id
+            else if (isFailed(id)) failedNow += id
+        }
+        if (decodedNow.isNotEmpty() || failedNow.isNotEmpty()) {
+            synchronized(lock) {
+                for (id in decodedNow) {
+                    inFlightPredictive.remove(id)
+                    if (pendingPredictive.remove(id) != null) {
+                        decodedCount.incrementAndGet()
+                    }
+                }
+                for (id in failedNow) {
+                    inFlightPredictive.remove(id)
+                    pendingPredictive.remove(id)
+                }
+            }
+        }
+        return decodedCount.get()
+    }
+
+    fun reset() {
+        synchronized(lock) {
+            pendingPredictive.clear()
+            inFlightPredictive.clear()
+            pendingVisible.clear()
+        }
+        decodedCount.set(0L)
+    }
+
+    companion object {
+        const val MAX_PENDING_PRELOAD_ENTRIES: Int = 512
+        const val MAX_IN_FLIGHT_PREDICTIVE_FETCHES: Int = 1
+    }
+}
+
+/**
+ * Pure helper behind [View3DPanel.applyRenderSettings]: applies renderer settings
+ * and propagates `predictiveTexturePreloading` to the preloader toggle.
+ */
+internal fun applyView3DRenderSettings(
+    renderer: SceneRenderer,
+    setPreloadEnabled: (Boolean) -> Unit,
+    settings: PcRenderOptimization.PcRenderSettings,
+) {
+    renderer.applyRenderSettings(settings)
+    setPreloadEnabled(settings.predictiveTexturePreloading)
+}
+
+private fun Uuid.toJavaUuid(): UUID = UUID(mostSignificantBits, leastSignificantBits)
+private fun UUID.toCoreUuid(): Uuid = Uuid(mostSignificantBits, leastSignificantBits)
+
+/**
  * The Milestone-3 "3D view" tab: an LWJGL OpenGL canvas embedded in the
  * session window, fed by the core's scene store, heightmap and asset
  * fetchers. Rendering runs on its own thread, never on the Swing EDT.
@@ -199,11 +396,15 @@ class View3DPanel(
     )
     private val cameraPresetApplyButton = JButton(PcStrings.desktop("Snap"))
 
-    // Predictive texture preloader (PcPredictiveTexturePreloader.kt): runs
-    // throttled in the render loop and updates telemetry (disabled-safe).
+    // Predictive texture preloader (PcPredictiveTexturePreloader.kt): dispatched
+    // off the render thread with single-flight guard, visible-fetch gating, and
+    // bounded LRU tracking.
     private val texturePreloader = PcPredictiveTexturePreloader()
-    private val preloadedTextureIds = java.util.Collections.synchronizedSet(HashSet<Uuid>())
-    private val decodedPreloadedIds = java.util.Collections.synchronizedSet(HashSet<Uuid>())
+    private val preloadTracker = PcPredictivePreloadTracker()
+    private val preloadInFlight = AtomicBoolean(false)
+    private val preloadGeneration = AtomicLong(0L)
+    @Volatile private var preloadJob: Job? = null
+    private var lastPreloadRegionHandle: Long? = null
 
     private val followButton = JButton(PcStrings.desktop("Go to my avatar"))
     private val resetButton = JButton(PcStrings.desktop("Reset view"))
@@ -527,9 +728,25 @@ class View3DPanel(
     private val pointerRouter = PcPointerRouter()
     private val errorLogOnce = OnceOnly()
     private val renderer = SceneRenderer(
-        textureRequest = { textureFetcher.request(it) },
-        texturePeek = { textureFetcher.peek(it) },
-        textureUploaded = { textureFetcher.release(it) },
+        textureRequest = { id ->
+            val queued = textureFetcher.request(id)
+            if (queued && textureFetcher.peek(id) == null && textureFetcher.failure(id) == null) {
+                preloadTracker.markVisibleRequested(id)
+            } else {
+                preloadTracker.markVisibleCompleted(id)
+            }
+        },
+        texturePeek = { id ->
+            val data = textureFetcher.peek(id)
+            if (data != null || textureFetcher.failure(id) != null) {
+                preloadTracker.markVisibleCompleted(id)
+            }
+            data
+        },
+        textureUploaded = { id ->
+            preloadTracker.markVisibleCompleted(id)
+            textureFetcher.release(id)
+        },
         meshRequest = { id, lod -> meshFetcher.request(id, lod) },
         meshPeek = { id, lod -> meshFetcher.peek(id, lod) },
         sculptRequest = { id, type -> sculptGeometryWorker.request(id, type) },
@@ -1025,8 +1242,28 @@ class View3DPanel(
         }
     }
 
-    /** Run one throttled predictive texture preload pass from the render loop. */
+    /** Clear bounded preload tracking state, reset motion history, and invalidate in-flight passes. */
+    private fun resetPredictivePreloaderState() {
+        preloadGeneration.incrementAndGet()
+        preloadJob?.cancel()
+        preloadJob = null
+        preloadTracker.reset()
+        texturePreloader.resetMotion()
+    }
+
+    /** Dispatch a single-flight throttled predictive texture preload pass off the render thread. */
     private fun tickPredictivePreloader(nowMs: Long) {
+        val currentRegionHandle = session.region.value?.handle
+        if (currentRegionHandle != null) {
+            val prevHandle = lastPreloadRegionHandle
+            if (prevHandle != null && prevHandle != currentRegionHandle) {
+                resetPredictivePreloaderState()
+            }
+            lastPreloadRegionHandle = currentRegionHandle
+        }
+        if (!running || !texturePreloader.enabled) return
+        if (!preloadInFlight.compareAndSet(false, true)) return
+
         val fovDeg = Math.toDegrees(renderer.fovRadians.toDouble()).toFloat().coerceIn(20f, 120f)
         val pose = PcCameraPose(
             eye = camera.eye(),
@@ -1034,31 +1271,64 @@ class View3DPanel(
             fovYDegrees = fovDeg,
         )
         val aspect = canvas.width.coerceAtLeast(1).toFloat() / canvas.height.coerceAtLeast(1).toFloat()
-        texturePreloader.tick(
-            pose = pose,
-            aspect = aspect,
-            viewportFovDegrees = fovDeg,
-            drawDistanceMeters = renderer.drawDistance.toFloat(),
-            nowMs = nowMs,
-            isTextureAlreadyReadyOrQueued = { id ->
-                val u = Uuid.fromString(id.toString())
-                textureFetcher.peek(u) != null || preloadedTextureIds.contains(u)
-            },
-            requestMip = { id, _ ->
-                val u = Uuid.fromString(id.toString())
-                val queued = textureFetcher.request(u)
-                if (queued) preloadedTextureIds.add(u)
-                queued
-            },
-            decodedMipsCount = {
-                val snapshotIds = synchronized(preloadedTextureIds) { preloadedTextureIds.toList() }
-                for (u in snapshotIds) {
-                    if (textureFetcher.peek(u) != null) decodedPreloadedIds.add(u)
-                }
-                decodedPreloadedIds.size.toLong()
-            },
-            plan = { input -> planPredictivePreloads(input) },
-        )
+        val drawDistanceMeters = renderer.drawDistance.toFloat()
+        val batterySaver = renderer.batterySaverEnabled
+        val generation = preloadGeneration.get()
+
+        try {
+            val job = scope.launch(Dispatchers.Default) {
+                if (!running || !texturePreloader.enabled || preloadGeneration.get() != generation) return@launch
+                texturePreloader.tick(
+                    pose = pose,
+                    aspect = aspect,
+                    viewportFovDegrees = fovDeg,
+                    drawDistanceMeters = drawDistanceMeters,
+                    nowMs = nowMs,
+                    batterySaver = batterySaver,
+                    isTextureAlreadyReadyOrQueued = { id ->
+                        val u = id.toCoreUuid()
+                        textureFetcher.peek(u) != null || preloadTracker.isPendingPredictive(u)
+                    },
+                    requestMip = { id, _ ->
+                        if (!running || !texturePreloader.enabled || preloadGeneration.get() != generation) {
+                            false
+                        } else {
+                            val u = id.toCoreUuid()
+                            preloadTracker.tryRequestPredictive(
+                                id = u,
+                                isDecoded = { textureFetcher.peek(it) != null },
+                                isFailed = { textureFetcher.failure(it) != null },
+                                requestFetch = { reqId ->
+                                    if (running && texturePreloader.enabled && preloadGeneration.get() == generation) {
+                                        textureFetcher.request(reqId)
+                                    } else {
+                                        false
+                                    }
+                                },
+                            )
+                        }
+                    },
+                    decodedMipsCount = {
+                        preloadTracker.refreshDecodedCount(
+                            isDecoded = { textureFetcher.peek(it) != null },
+                            isFailed = { textureFetcher.failure(it) != null },
+                        )
+                    },
+                    plan = { input ->
+                        if (!running || !texturePreloader.enabled || preloadGeneration.get() != generation) {
+                            0 to emptyList()
+                        } else {
+                            planPredictivePreloads(input)
+                        }
+                    },
+                )
+            }
+            preloadJob = job
+            job.invokeOnCompletion { preloadInFlight.set(false) }
+        } catch (t: Throwable) {
+            preloadInFlight.set(false)
+            throw t
+        }
     }
 
     private fun planPredictivePreloads(
@@ -1114,16 +1384,9 @@ class View3DPanel(
                 batterySaver = input.batterySaver,
             )
             val score = if (obj.isAvatar) 10f + dist * 0.6f else 100f + dist - min(radius * 2f, 12f)
-            val faceIds = buildList {
-                if (te.default.hasTexture) add(te.default.textureId)
-                for (faceIdx in te.explicitFaces) {
-                    val f = te.face(faceIdx)
-                    if (f.hasTexture) add(f.textureId)
-                }
-            }
-            for (texId in faceIds) {
-                val jUuid = runCatching { UUID.fromString(texId.toString()) }.getOrNull() ?: continue
-                if (input.isTextureAlreadyReadyOrQueued(jUuid)) continue
+            fun considerTexture(texId: Uuid) {
+                val jUuid = texId.toJavaUuid()
+                if (input.isTextureAlreadyReadyOrQueued(jUuid)) return
                 val candidate = PcPredictiveTextureRequest(
                     textureId = jUuid,
                     targetMaxDimension = targetDim,
@@ -1137,6 +1400,11 @@ class View3DPanel(
                         targetMaxDimension = maxOf(candidate.targetMaxDimension, existing?.targetMaxDimension ?: 0),
                     )
                 }
+            }
+            if (te.default.hasTexture) considerTexture(te.default.textureId)
+            for (faceIdx in te.explicitFaces) {
+                val f = te.face(faceIdx)
+                if (f.hasTexture) considerTexture(f.textureId)
             }
         }
         val ranked = bestByTexture.values.sortedBy { it.priorityScore }.take(input.maxRequests)
@@ -1544,7 +1812,7 @@ class View3DPanel(
      * [SceneRenderer.lastRenderResolutionProfile]).
      */
     fun applyRenderSettings(settings: PcRenderOptimization.PcRenderSettings) {
-        renderer.applyRenderSettings(settings)
+        applyView3DRenderSettings(renderer, ::setPredictivePreloadEnabled, settings)
     }
 
     /**
@@ -1916,6 +2184,8 @@ class View3DPanel(
 
     fun stop() {
         running = false
+        resetPredictivePreloaderState()
+        lastPreloadRegionHandle = null
         worldInput.worldActive = false
         locomotionCoordinator.cancelAll()
         joystickPanel.release()
