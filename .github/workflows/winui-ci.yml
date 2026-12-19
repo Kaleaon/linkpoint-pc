@@ -16,10 +16,14 @@ on:
   push:
     paths:
       - "winui/**"
+      - "benchmarks/budgets.json"
+      - "tools/evaluate-benchmarks.py"
       - ".github/workflows/winui-ci.yml"
   pull_request:
     paths:
       - "winui/**"
+      - "benchmarks/budgets.json"
+      - "tools/evaluate-benchmarks.py"
       - ".github/workflows/winui-ci.yml"
   workflow_dispatch:
 
@@ -48,18 +52,31 @@ jobs:
       - name: Build WinUI policy header tests (Release, x64)
         run: msbuild winui\PolicyTests\PolicyTests.vcxproj -m -p:Configuration=Release -p:Platform=x64
 
-      - name: Run WinUI policy header self-tests
+      - name: Run WinUI policy header self-tests and native C++20 microbenchmarks
         shell: pwsh
         run: |
           $exe = "winui\PolicyTests\bin\x64\Release\PolicyTests.exe"
           if (-not (Test-Path $exe)) { throw "missing policy test binary: $exe" }
-          & $exe
+          New-Item -ItemType Directory -Force "winui-benchmark-reports" | Out-Null
+          & $exe --benchmark --json-out "winui-benchmark-reports\native-benchmark-winui.json"
           if ($LASTEXITCODE -ne 0) { throw "WinUI PolicyTests failed ($LASTEXITCODE)" }
 
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/nuget-packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('winui/LinkpointWinUI/LinkpointWinUI.vcxproj') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
       - name: Restore NuGet packages (Windows App SDK + C++/WinRT)
+        env:
+          NUGET_PACKAGES: ${{ runner.temp }}/nuget-packages
         run: msbuild winui\LinkpointWinUI.sln -t:Restore -p:Configuration=Release -p:Platform=x64
 
       - name: Build LinkpointWinUI and policy header check (Release, x64, /W4, NOMINMAX)
+        env:
+          NUGET_PACKAGES: ${{ runner.temp }}/nuget-packages
         run: msbuild winui\LinkpointWinUI.sln -m -p:Configuration=Release -p:Platform=x64
 
       - name: Verify PolicyHeaderCheck compiled cleanly under /W4 and NOMINMAX
@@ -79,6 +96,45 @@ jobs:
             if (-not (Test-Path (Join-Path $out $f))) { throw "missing build output: $f" }
             Write-Host "found $f"
           }
+
+      - name: Launch LinkpointWinUI.exe in headless smoke mode (--smoke-exit)
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path "winui\LinkpointWinUI\bin\x64\Release\LinkpointWinUI.exe"
+          $smokeJson = Join-Path (Resolve-Path "winui-benchmark-reports") "winui-smoke.json"
+          $proc = Start-Process -FilePath $exe -ArgumentList @("--smoke-exit", "--smoke-json", $smokeJson) -WorkingDirectory (Split-Path -Parent $exe) -PassThru
+          if (-not $proc.WaitForExit(30000)) {
+            $proc.Kill()
+            throw "LinkpointWinUI.exe --smoke-exit timed out after 30s"
+          }
+          if ($proc.ExitCode -ne 0) {
+            throw "LinkpointWinUI.exe --smoke-exit failed with exit code $($proc.ExitCode)"
+          }
+          if (-not (Test-Path $smokeJson)) {
+            throw "LinkpointWinUI.exe --smoke-exit did not emit smoke report at $smokeJson"
+          }
+          Get-Content $smokeJson
+
+      - name: Enforce WinUI native benchmark, smoke startup, and output size budgets
+        shell: pwsh
+        run: |
+          python tools\evaluate-benchmarks.py `
+            --budgets benchmarks\budgets.json `
+            --report "winui-benchmark-reports\native-benchmark-winui.json" `
+            --report "winui-benchmark-reports\winui-smoke.json" `
+            --measure-size "winui_output_mb=winui\LinkpointWinUI\bin\x64\Release" `
+            --size-report-out "winui-benchmark-reports\winui-sizes.json" `
+            --github-summary `
+            --title "WinUI CI Native Benchmarks, Smoke & Size Gates"
+          if ($LASTEXITCODE -ne 0) { throw "WinUI benchmark/size budget gate failed ($LASTEXITCODE)" }
+
+      - name: Upload WinUI benchmark and smoke reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: winui-benchmarks-x64
+          path: winui-benchmark-reports/
+          if-no-files-found: ignore
 
       - name: Upload the run-proof artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
