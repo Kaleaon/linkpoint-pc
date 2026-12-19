@@ -2426,6 +2426,9 @@ class SessionWindow(
     private var teleportNav: TeleportNavigationCoordinator? = null
     private var teleportPanel: PcTeleportPanel? = null
     private var assetBlacklistPanel: AssetBlacklistPanel? = null
+    private var objectsPanelRef: PcObjectsPanel? = null
+    private var materialEditorPanelRef: MaterialEditorPanel? = null
+    private val objectSelectionModel = PcObjectSelectionModel()
     private var animationOverridePanel: AnimationOverridePanel? = null
     // Client-side AO (mirror cycle 339 — D261 as landed on Android
     // in a60b1d1c): the host owns the per-account profile +
@@ -3633,7 +3636,7 @@ class SessionWindow(
         val areaSearch = AreaSearchPanel(
             session,
             { msg -> statusLabel.text = msg },
-            onBlacklistChanged = { assetBlacklistPanel?.refresh() },
+            onBlacklistChanged = { syncObjectVisibilityPanels() },
             gridKey = gridKey,
             username = AppConfig.load().username,
             onPayObject = { hit ->
@@ -3641,26 +3644,7 @@ class SessionWindow(
                 if (fullId == null) {
                     statusLabel.text = "That object has no UUID yet — pay is unavailable."
                 } else {
-                    openPaymentDialog(
-                        PcPaymentTarget.InWorldObject(
-                            fullId,
-                            hit.properties?.name?.ifBlank { null } ?: "Object",
-                            localId = hit.obj.localId,
-                            // Mirror cycle 86 (PR #18, WorldActionSheet half):
-                            // a zero-UUID owner is dropped, never passed
-                            // through — a nil owner means "unknown", and the
-                            // dialog would otherwise print the raw nil UUID
-                            // as the owner. The group id rides along so the
-                            // dialog can show "Group-owned" / "<Name>
-                            // (Group)" for group-owned objects. There is no
-                            // scene-object owner to fall back to (base
-                            // SimObject carries none — BF-86-1), so a nil
-                            // owner stays unknown rather than resolving to
-                            // a wrong id.
-                            ownerId = hit.properties?.ownerId?.takeIf { it != Uuid.ZERO },
-                            groupId = hit.properties?.groupId?.takeIf { it != Uuid.ZERO },
-                        ),
-                    )
+                    openPayDialogForObject(hit.obj.localId, fullId, hit.properties)
                 }
             },
         )
@@ -3886,6 +3870,7 @@ class SessionWindow(
         // button). The WinUI 3 shell half is a follow-up spec note only
         // (winui/mirror60-windows-followup.md).
         val materialEditor = MaterialEditorPanel(session, appScope) { msg -> statusLabel.text = msg }
+        materialEditorPanelRef = materialEditor
 
         // ---- Asset Upload tab (mirror cycle 121, asset-upload workflow) ----
         // Live NewFileAgentInventory capability adapter over the desktop http
@@ -4763,7 +4748,14 @@ class SessionWindow(
         // note and the rest of the session window still opens, instead of
         // the failure escaping show() and taking the whole login with it.
         val panel3d = guarded("3D view") {
-            View3DPanel(session, http, appScope, mediaPlayback = mediaPlayback, rlvaEngine = rlvaEngine)
+            View3DPanel(
+                session,
+                http,
+                appScope,
+                mediaPlayback = mediaPlayback,
+                selectionModel = objectSelectionModel,
+                rlvaEngine = rlvaEngine,
+            )
         }
         if (panel3d != null) {
             val panel3dConfig = AppConfig.load()
@@ -4965,6 +4957,21 @@ class SessionWindow(
             panel3d.onStatusMessage = { msg ->
                 SwingUtilities.invokeLater { statusLabel.text = msg }
             }
+            panel3d.onPayObject = { localId, fullId, cachedProps ->
+                openPayDialogForObject(localId, fullId, cachedProps)
+            }
+            panel3d.onEditMaterials = { fullId ->
+                openMaterialEditorForObject(fullId)
+            }
+            panel3d.onInspectObject = { selected ->
+                openInspectDialogForObject(selected)
+            }
+            panel3d.onBlacklistAsset = { assetId ->
+                blacklistAssetAndSync(assetId)
+            }
+            panel3d.onObjectVisibilityChanged = {
+                syncObjectVisibilityPanels()
+            }
             panel3d.start()
         }
 
@@ -5093,7 +5100,38 @@ class SessionWindow(
             section.refreshFromConfig()
             host.add(rows, java.awt.BorderLayout.CENTER)
         }
-        val objectsPanel = PcInfoPanel { objectsPanelLines(session.scene.snapshot()) }
+        val objectsPanel = PcObjectsPanel(
+            session = session,
+            scope = appScope,
+            selectionModel = objectSelectionModel,
+            gridKey = gridKey,
+            username = AppConfig.load().username,
+            onFocusCamera = { worldPos, label ->
+                val v = view3d
+                if (v != null) {
+                    v.focusOnPoint(worldPos, label)
+                    selectSessionPanel("view3d")
+                } else {
+                    statusLabel.text = "3D view is unavailable — cannot focus camera on $label."
+                }
+            },
+            onPayObject = { localId, fullId, cachedProps ->
+                openPayDialogForObject(localId, fullId, cachedProps)
+            },
+            onInspectObject = { selected ->
+                openInspectDialogForObject(selected)
+            },
+            onEditMaterials = { fullId ->
+                openMaterialEditorForObject(fullId)
+            },
+            onVisibilityChanged = {
+                syncObjectVisibilityPanels()
+            },
+            onStatus = { msg ->
+                SwingUtilities.invokeLater { statusLabel.text = msg }
+            },
+        )
+        objectsPanelRef = objectsPanel
         val parcelPanel = PcParcelAdminPanel(
             owner = frame,
             session = session,
@@ -6449,6 +6487,7 @@ class SessionWindow(
         searchPanel?.stop()
         profilePanel?.stop()
         areaSearchPanel?.stop()
+        objectsPanelRef?.stop()
         teleportPanel?.stop()
         worldMapPanel?.stop()
         notificationCenterPanel?.stop()
@@ -8816,6 +8855,103 @@ class SessionWindow(
 
     private fun offerTeleportTo(id: Uuid) {
         runSessionAction("Teleport offer sent") { session.offerTeleport(id) }
+    }
+
+    private fun syncObjectVisibilityPanels() {
+        SwingUtilities.invokeLater {
+            assetBlacklistPanel?.refresh()
+            areaSearchPanel?.refreshDisplay()
+            objectsPanelRef?.refresh()
+        }
+    }
+
+    private fun blacklistAssetAndSync(assetId: Uuid) {
+        session.blacklistAsset(assetId)
+        AssetBlacklistStore.save(session, gridKey, AppConfig.load().username)
+        syncObjectVisibilityPanels()
+    }
+
+    private fun openMaterialEditorForObject(fullId: Uuid) {
+        SwingUtilities.invokeLater {
+            selectSessionPanel("material_editor")
+            materialEditorPanelRef?.selectObject(fullId, face = 0)
+        }
+    }
+
+    private fun openPayDialogForObject(
+        localId: Long,
+        fullId: Uuid,
+        cachedProps: app.linkpoint.core.scene.ObjectProperties?,
+    ) {
+        val existing = cachedProps ?: session.propertiesStore[fullId]
+        val hasMetadata = existing != null &&
+            existing.name.isNotBlank() &&
+            (existing.ownerId != Uuid.ZERO || existing.groupId != Uuid.ZERO)
+        if (hasMetadata && existing != null) {
+            openPaymentDialog(
+                PcPaymentTarget.InWorldObject(
+                    id = fullId,
+                    name = existing.name,
+                    localId = localId,
+                    ownerId = existing.ownerId.takeIf { it != Uuid.ZERO },
+                    groupId = existing.groupId.takeIf { it != Uuid.ZERO },
+                ),
+            )
+            return
+        }
+        statusLabel.text = "Fetching object properties for payment…"
+        appScope.launch {
+            val fetched = runCatching { session.requestObjectProperties(listOf(fullId))[fullId] }.getOrNull()
+                ?: existing
+            if (fetched != null) {
+                objectSelectionModel.updateProperties(fullId, fetched)
+            }
+            SwingUtilities.invokeLater {
+                openPaymentDialog(
+                    PcPaymentTarget.InWorldObject(
+                        id = fullId,
+                        name = fetched?.name?.ifBlank { null } ?: "Object #$localId",
+                        localId = localId,
+                        ownerId = fetched?.ownerId?.takeIf { it != Uuid.ZERO },
+                        groupId = fetched?.groupId?.takeIf { it != Uuid.ZERO },
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun openInspectDialogForObject(selected: PcSelectedObject) {
+        val fullId = selected.fullId
+        val cached = selected.properties ?: fullId?.let { session.propertiesStore[it] }
+        val initialSelection = if (cached != null && selected.properties == null) {
+            selected.copy(properties = cached)
+        } else {
+            selected
+        }
+        val initialNote = if (fullId != null && cached == null) "Fetching object properties…" else null
+        val dialog = PcObjectInspectDialog(
+            owner = frame,
+            initial = PcObjectInspectDetails.fromSelection(initialSelection, statusNote = initialNote),
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+        dialog.isVisible = true
+        if (fullId != null && cached == null) {
+            appScope.launch {
+                val fetched = runCatching { session.requestObjectProperties(listOf(fullId))[fullId] }.getOrNull()
+                if (fetched != null) {
+                    objectSelectionModel.updateProperties(fullId, fetched)
+                    val enriched = initialSelection.copy(properties = fetched)
+                    dialog.updateDetails(PcObjectInspectDetails.fromSelection(enriched))
+                } else {
+                    dialog.updateDetails(
+                        PcObjectInspectDetails.fromSelection(
+                            initialSelection,
+                            statusNote = "Simulator did not return extended properties.",
+                        ),
+                    )
+                }
+            }
+        }
     }
 
     // L$ payments (mirror cycle 77): the confirmed payment modal and

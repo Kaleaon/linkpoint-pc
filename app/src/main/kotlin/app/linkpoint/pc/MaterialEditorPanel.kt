@@ -62,7 +62,7 @@ class MaterialEditorPanel(
     private val objectField = PcAccessibleControls.accessibleTextField("Object UUID", columns = 36)
     private val faceSpinner = PcAccessibleControls.accessibleSpinner("Face", SpinnerNumberModel(0, 0, 44, 1))
     private val loadButton = JButton(PcStrings.desktop("Load face"))
-    private val stateLabel = JLabel(PcStrings.desktop("No face loaded — type an object UUID and face index, then Load face."))
+    private val stateLabel = JLabel(PcStrings.desktop("No face loaded — select an object in 3D or Objects, or type an object UUID and face index, then Load face."))
 
     private val baseR = PcAccessibleControls.accessibleSpinner("Base colour, Red", SpinnerNumberModel(100, 0, 100, 1))
     private val baseG = PcAccessibleControls.accessibleSpinner("Base colour, Green", SpinnerNumberModel(100, 0, 100, 1))
@@ -171,9 +171,11 @@ class MaterialEditorPanel(
         row("Normal texture UUID (blank clears):", normalTexField)
 
         val notes = JLabel(
-            "<html>No selection model yet — type the object UUID + face by hand. " +
-                "Every change sends immediately (live mode, no Apply button). " +
-                "Writes go to this one face only; the Object tab is a later chunk.</html>",
+            PcStrings.desktop(
+                "<html>Select an object from the 3D view or Objects panel, or type an object UUID + face by hand. " +
+                    "Every change sends immediately (live mode, no Apply button). " +
+                    "Writes go to this one face only; the Object tab is a later chunk.</html>",
+            ),
         )
 
         add(top, BorderLayout.NORTH)
@@ -210,6 +212,19 @@ class MaterialEditorPanel(
 
     private fun setControlsEnabled(enabled: Boolean) {
         editControls.forEach { it.isEnabled = enabled }
+    }
+
+    /**
+     * Populate the panel with a selected object [id] and [face] (default 0)
+     * and immediately load the face from the live scene store.
+     */
+    fun selectObject(id: Uuid, face: Int = 0) {
+        val apply = {
+            objectField.text = id.toString()
+            faceSpinner.value = face.coerceIn(0, 44)
+            loadFace()
+        }
+        if (SwingUtilities.isEventDispatchThread()) apply() else SwingUtilities.invokeLater(apply)
     }
 
     /**
