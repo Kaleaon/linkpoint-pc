@@ -120,7 +120,7 @@ $CdsWorkDir = Join-Path $DistDir "appcds-work"
 if (Test-Path $DistDir) { Remove-Item -Recurse -Force $DistDir }
 New-Item -ItemType Directory -Force $InputDir, $CdsWorkDir | Out-Null
 
-# jpackage input: the app jar, native XInput DLL, plus every dependency jar, flat.
+# jpackage input: the app jar, native XInput DLL, and every dependency jar, flat.
 Copy-Item (Join-Path $AppDir "build\linkpoint-pc.jar") $InputDir
 $xinputDll = Join-Path $AppDir "build\linkpoint-xinput.dll"
 if (-not (Test-Path $xinputDll)) { throw "Native XInput DLL not found: $xinputDll (run app/build-windows.ps1 first)" }
@@ -290,9 +290,9 @@ echo Rollback failed. See update-apply.log for details.
 pause
 exit /b 1
 :launch
-if exist "LinkpointPC.exe" (start "" "LinkpointPC.exe" & exit /b 0)
+if exist "LinkpointPC.exe" (start "" "LinkpointPC.exe" %* & exit /b 0)
 if exist "jre\bin\javaw.exe" (
-  start "" "jre\bin\javaw.exe" -Djava.library.path=app -cp "app\linkpoint-pc.jar;app\lib\*" app.linkpoint.pc.MainKt
+  start "" "jre\bin\javaw.exe" -Djava.library.path=app -cp "app\linkpoint-pc.jar;app\lib\*" app.linkpoint.pc.MainKt %*
   exit /b 0
 )
 echo LinkpointPC.exe not found next to this file.

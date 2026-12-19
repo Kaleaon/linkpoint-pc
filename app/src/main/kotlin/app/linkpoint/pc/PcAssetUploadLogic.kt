@@ -27,7 +27,7 @@ enum class UploadAssetKind(
 ) {
     MESH(
         shortLabel = "3D Mesh",
-        title = "3D Mesh (.dae → glTF 2.0 / .glb)",
+        title = pcStr("pc.ui.s_3d_mesh_dae_gltf_2_0_glb"),
         extensionsLabel = ".dae, .glb, .gltf",
         hint = "Collada (.dae) models are automatically converted to spec-compliant glTF 2.0 (.glb) and validated before uploading to the grid.",
         expectedUploadCostLinden = 10,
@@ -36,7 +36,7 @@ enum class UploadAssetKind(
     ),
     IMAGE(
         shortLabel = "Image",
-        title = "Texture / Image",
+        title = pcStr("pc.ui.texture_image"),
         extensionsLabel = ".png, .jpg, .webp, .tga, .j2k",
         hint = "Select via the file picker. Power-of-two dimensions (e.g. 512×512, 1024×1024) work best in-world.",
         expectedUploadCostLinden = 10,
@@ -45,7 +45,7 @@ enum class UploadAssetKind(
     ),
     ANIMATION(
         shortLabel = "Animation",
-        title = "Avatar Animation",
+        title = pcStr("pc.ui.avatar_animation"),
         extensionsLabel = ".anim, .bvh",
         hint = "Second Life binary .anim or Biovision Hierarchy (.bvh) motion capture files for avatar playback.",
         expectedUploadCostLinden = 10,
@@ -54,7 +54,7 @@ enum class UploadAssetKind(
     ),
     SOUND(
         shortLabel = "Sound",
-        title = "Audio Clip",
+        title = pcStr("pc.ui.audio_clip"),
         extensionsLabel = ".wav, .ogg",
         hint = "Uncompressed 16-bit PCM .wav or .ogg clips (44.1 kHz, up to 30 seconds on Second Life / OpenSim).",
         expectedUploadCostLinden = 10,
@@ -63,7 +63,7 @@ enum class UploadAssetKind(
     ),
     MATERIAL(
         shortLabel = "Material",
-        title = "PBR Material (glTF)",
+        title = pcStr("pc.ui.pbr_material_gltf"),
         extensionsLabel = ".gltf, .json",
         hint = "glTF 2.0 PBR Metallic-Roughness material JSON asset (AT_MATERIAL = 57) for prims and meshes.",
         expectedUploadCostLinden = 0,
@@ -72,7 +72,7 @@ enum class UploadAssetKind(
     ),
     TEXT(
         shortLabel = "Notecard / LSL",
-        title = "Notecard or LSL Script",
+        title = pcStr("pc.ui.notecard_or_lsl_script"),
         extensionsLabel = ".txt, .lsl",
         hint = "Plain UTF-8 text uploaded as a Notecard (.txt) or Linden Scripting Language source (.lsl).",
         expectedUploadCostLinden = 0,

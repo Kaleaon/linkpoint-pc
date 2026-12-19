@@ -10,7 +10,6 @@ import java.net.URI
 import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 import javax.swing.JDialog
-import javax.swing.JLabel
 import javax.swing.JOptionPane
 import javax.swing.JProgressBar
 import javax.swing.SwingUtilities
@@ -808,8 +807,7 @@ class PcUpdateController(
                         if (manual) {
                             JOptionPane.showMessageDialog(
                                 owner,
-                                "You're up to date — this is Linkpoint $LINKPOINT_PC_VERSION, the newest release.",
-                                "Check for Updates", JOptionPane.INFORMATION_MESSAGE,
+                                "You're up to date — this is Linkpoint $LINKPOINT_PC_VERSION, the newest release.", pcStr("pc.ui.check_for_updates"), JOptionPane.INFORMATION_MESSAGE,
                             )
                         }
                     }
@@ -1113,7 +1111,7 @@ private fun downloadAndApply(
         javax.swing.SwingUtilities.getWindowAncestor(owner) as? java.awt.Frame,
         "Updating Linkpoint", true,
     )
-    dialog.contentPane.add(JLabel("  Downloading Linkpoint ${info.version}…  "), java.awt.BorderLayout.NORTH)
+    dialog.contentPane.add(locLabel("pc.tpl.downloading_update", info.version), java.awt.BorderLayout.NORTH)
     dialog.contentPane.add(bar, java.awt.BorderLayout.SOUTH)
     dialog.setSize(360, 90)
     dialog.setLocationRelativeTo(owner)

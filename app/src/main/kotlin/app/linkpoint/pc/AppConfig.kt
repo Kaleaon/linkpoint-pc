@@ -408,6 +408,10 @@ data class AppConfig(
     // entry decodes fail-open to the default profile (the codec
     // never throws). Pref scope follows the animesh pattern.
     val aoProfiles: Map<String, String> = emptyMap(),
+    // Per-user Windows HKCU protocol registration: tracks whether first-run
+    // automatic unclaimed-scheme registration has already run so an explicit
+    // user Unregister is respected on subsequent launches.
+    val protocolAutoRegisterDone: Boolean = false,
 ) {
     /**
      * True only after the user has been shown this grid's Terms of
@@ -704,6 +708,7 @@ data class AppConfig(
                 (cacheBucketEnabled[bucket.dirName] ?: true).toString(),
             )
         }
+        p.setProperty("protocol_auto_register_done", protocolAutoRegisterDone.toString())
         return p
     }
 
@@ -925,6 +930,7 @@ data class AppConfig(
             cacheBucketEnabled = PcCacheBucket.entries.associate { bucket ->
                 bucket.dirName to (p.getProperty("cache_bucket_${bucket.dirName}", "true") != "false")
             },
+            protocolAutoRegisterDone = p.getProperty("protocol_auto_register_done", "false") == "true",
         )
         }
 

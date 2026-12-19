@@ -3,11 +3,18 @@ package app.linkpoint.pc
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.model.ConnectionState
+import app.linkpoint.core.net.Msg
+import app.linkpoint.core.net.Outgoing
+import app.linkpoint.core.net.WireReader
+import app.linkpoint.core.net.WireWriter
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Dimension
@@ -269,6 +276,84 @@ data class PcObjectPayPrice(
         const val PAY_DEFAULT = -2
         const val MAX_PAY_BUTTONS = 4
         val DEFAULT_BUTTONS: List<Int> = listOf(1, 5, 10, 20)
+    }
+}
+
+/**
+ * Local `RequestPayPrice` (Low 161) / `PayPriceReply` (Low 162) wire helpers
+ * over `linkpoint-base`'s public `Circuit` and `WireWriter`/`WireReader` APIs.
+ */
+object PcPayPriceWire {
+    /** Build a reliable `RequestPayPrice` (Low 161) packet with the 16-byte ObjectID. */
+    fun buildRequestPayPrice(objectId: Uuid): Outgoing =
+        Outgoing(Msg.RequestPayPrice, WireWriter().uuid(objectId).toByteArray(), true)
+
+    /**
+     * Decode a `PayPriceReply` (Low 162) packet body:
+     * ObjectID (UUID), DefaultPayPrice (S32), button count (U8), then count × S32.
+     * Returns null on truncated or malformed payloads.
+     */
+    fun parsePayPriceReply(body: ByteArray): PcObjectPayPrice? {
+        val r = WireReader(body)
+        if (r.remaining < 16 + 4 + 1) return null
+        val objectId = r.uuid()
+        val defaultPayPrice = r.s32()
+        val buttonCount = r.u8()
+        if (r.remaining < buttonCount * 4) return null
+        val buttons = ArrayList<Int>(buttonCount)
+        for (i in 0 until buttonCount) {
+            buttons.add(r.s32())
+        }
+        return PcObjectPayPrice(
+            objectId = objectId,
+            defaultPayPrice = defaultPayPrice,
+            rawButtons = buttons,
+        )
+    }
+}
+
+private val payPriceCache =
+    java.util.WeakHashMap<ViewerSession, java.util.concurrent.ConcurrentHashMap<Uuid, PcObjectPayPrice>>()
+
+private fun payPriceCacheFor(session: ViewerSession): java.util.concurrent.ConcurrentHashMap<Uuid, PcObjectPayPrice> =
+    synchronized(payPriceCache) {
+        payPriceCache.getOrPut(session) { java.util.concurrent.ConcurrentHashMap() }
+    }
+
+/**
+ * Request an in-world object's `llSetPayPrice` configuration via `RequestPayPrice`
+ * (Low 161) and await the matching `PayPriceReply` (Low 162) on [ViewerSession.currentCircuit].
+ * Returns null if not connected or if the simulator does not reply within [timeoutMs].
+ */
+suspend fun ViewerSession.requestObjectPayPrice(
+    objectId: Uuid,
+    forceRefresh: Boolean = false,
+    timeoutMs: Long = 5_000L,
+): PcObjectPayPrice? {
+    val cache = payPriceCacheFor(this)
+    if (!forceRefresh) {
+        cache[objectId]?.let { return it }
+    }
+    val circuit = currentCircuit ?: return null
+    val deferred = CompletableDeferred<PcObjectPayPrice>()
+    return coroutineScope {
+        val listener = launch {
+            circuit.messages.collect { received ->
+                if (received.id == Msg.PayPriceReply) {
+                    val parsed = PcPayPriceWire.parsePayPriceReply(received.body)
+                    if (parsed != null && parsed.objectId == objectId) {
+                        cache[objectId] = parsed
+                        deferred.complete(parsed)
+                    }
+                }
+            }
+        }
+        try {
+            circuit.send(PcPayPriceWire.buildRequestPayPrice(objectId))
+            withTimeoutOrNull(timeoutMs) { deferred.await() }
+        } finally {
+            listener.cancel()
+        }
     }
 }
 
