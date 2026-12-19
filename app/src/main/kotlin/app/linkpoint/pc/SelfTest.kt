@@ -20948,6 +20948,26 @@ object SelfTest {
                 areaHeard == listOf("Microphone check failed. Device busy") &&
                 !statusArea.isFocusable)
 
+        // 3b. PcStatusTextArea.announceError polite deduplication + assertive escalation.
+        val areaErrorHeard = ArrayList<String>()
+        val errorArea = PcAccessibleControls.accessibleStatusArea("", accessibleName = "Voice status")
+        errorArea.accessibleContext.addPropertyChangeListener { e ->
+            if (e.propertyName == javax.accessibility.AccessibleContext.ACCESSIBLE_TEXT_PROPERTY) {
+                areaErrorHeard += (e.newValue as? String ?: "")
+            }
+        }
+        errorArea.announceError("Voice channel lost.")
+        errorArea.announceError("Voice channel lost.")
+        val areaPoliteOk = areaErrorHeard == listOf("Voice channel lost.") &&
+            !errorArea.isFocusable &&
+            errorArea.accessibleContext.accessibleName == "Voice status"
+        errorArea.announceError("Voice channel lost.", assertive = true)
+        a11y("PcStatusTextArea.announceError deduplicates polite errors, preserves name, and escalates on assertive repeat",
+            areaPoliteOk &&
+                areaErrorHeard == listOf("Voice channel lost.", "Voice channel lost.") &&
+                errorArea.isFocusable &&
+                errorArea.accessibleContext.accessibleName == "Voice status")
+
         // 4. IM, group, and torn-off IM PcChatAnnouncer preserve pane names, suppress scrollback,
         //    coalesce bursts, and stop active Swing throttle timers on close.
         val aliceId = Uuid.fromString("11111111-1111-1111-1111-111111111111")
@@ -21012,7 +21032,7 @@ object SelfTest {
             groupPane.accessibleContext.accessibleName == "Group chat transcript" &&
                 groupHeard == listOf("Incoming message from Bob: Group hello"))
 
-        a11y("all 7 status-wrapper and chat-announcer vectors ran", run == 7)
+        a11y("all 8 status-wrapper and chat-announcer vectors ran", run == 8)
     }
 
     private fun runAccessibleKeyboardSinglePointerChecks() {
