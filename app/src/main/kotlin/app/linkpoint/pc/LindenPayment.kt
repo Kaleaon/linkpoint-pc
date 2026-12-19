@@ -3,6 +3,10 @@ package app.linkpoint.pc
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.model.ConnectionState
+import app.linkpoint.core.net.Msg
+import app.linkpoint.core.net.Outgoing
+import app.linkpoint.core.net.WireReader
+import app.linkpoint.core.net.WireWriter
 import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Dimension
@@ -36,6 +40,7 @@ import javax.swing.event.DocumentListener
 import javax.swing.text.AttributeSet
 import javax.swing.text.DocumentFilter
 import javax.swing.text.PlainDocument
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -43,6 +48,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Confirmed L$ payment modal — the Windows bridge mirror (mirror cycle 77)
@@ -273,6 +279,84 @@ data class PcObjectPayPrice(
         const val PAY_DEFAULT = -2
         const val MAX_PAY_BUTTONS = 4
         val DEFAULT_BUTTONS: List<Int> = listOf(1, 5, 10, 20)
+    }
+}
+
+/**
+ * Local `RequestPayPrice` (Low 161) / `PayPriceReply` (Low 162) wire helpers
+ * over `linkpoint-base`'s public `Circuit` and `WireWriter`/`WireReader` APIs.
+ */
+object PcPayPriceWire {
+    /** Build a reliable `RequestPayPrice` (Low 161) packet with the 16-byte ObjectID. */
+    fun buildRequestPayPrice(objectId: Uuid): Outgoing =
+        Outgoing(Msg.RequestPayPrice, WireWriter().uuid(objectId).toByteArray(), true)
+
+    /**
+     * Decode a `PayPriceReply` (Low 162) packet body:
+     * ObjectID (UUID), DefaultPayPrice (S32), button count (U8), then count × S32.
+     * Returns null on truncated or malformed payloads.
+     */
+    fun parsePayPriceReply(body: ByteArray): PcObjectPayPrice? {
+        val r = WireReader(body)
+        if (r.remaining < 16 + 4 + 1) return null
+        val objectId = r.uuid()
+        val defaultPayPrice = r.s32()
+        val buttonCount = r.u8()
+        if (r.remaining < buttonCount * 4) return null
+        val buttons = ArrayList<Int>(buttonCount)
+        for (i in 0 until buttonCount) {
+            buttons.add(r.s32())
+        }
+        return PcObjectPayPrice(
+            objectId = objectId,
+            defaultPayPrice = defaultPayPrice,
+            rawButtons = buttons,
+        )
+    }
+}
+
+private val payPriceCache =
+    java.util.WeakHashMap<ViewerSession, java.util.concurrent.ConcurrentHashMap<Uuid, PcObjectPayPrice>>()
+
+private fun payPriceCacheFor(session: ViewerSession): java.util.concurrent.ConcurrentHashMap<Uuid, PcObjectPayPrice> =
+    synchronized(payPriceCache) {
+        payPriceCache.getOrPut(session) { java.util.concurrent.ConcurrentHashMap() }
+    }
+
+/**
+ * Request an in-world object's `llSetPayPrice` configuration via `RequestPayPrice`
+ * (Low 161) and await the matching `PayPriceReply` (Low 162) on [ViewerSession.currentCircuit].
+ * Returns null if not connected or if the simulator does not reply within [timeoutMs].
+ */
+suspend fun ViewerSession.requestObjectPayPrice(
+    objectId: Uuid,
+    forceRefresh: Boolean = false,
+    timeoutMs: Long = 5_000L,
+): PcObjectPayPrice? {
+    val cache = payPriceCacheFor(this)
+    if (!forceRefresh) {
+        cache[objectId]?.let { return it }
+    }
+    val circuit = currentCircuit ?: return null
+    val deferred = CompletableDeferred<PcObjectPayPrice>()
+    return coroutineScope {
+        val listener = launch {
+            circuit.messages.collect { received ->
+                if (received.id == Msg.PayPriceReply) {
+                    val parsed = PcPayPriceWire.parsePayPriceReply(received.body)
+                    if (parsed != null && parsed.objectId == objectId) {
+                        cache[objectId] = parsed
+                        deferred.complete(parsed)
+                    }
+                }
+            }
+        }
+        try {
+            circuit.send(PcPayPriceWire.buildRequestPayPrice(objectId))
+            withTimeoutOrNull(timeoutMs) { deferred.await() }
+        } finally {
+            listener.cancel()
+        }
     }
 }
 
@@ -698,8 +782,8 @@ class LindenPaymentDialog(
     private val ownerLabel = JLabel()
     private val balanceLabel = JLabel()
     private val statusLine = PcAccessibleControls.accessibleErrorBanner(" ")
-    private val customField = JTextField(12)
-    private val noteField = JTextField(20)
+    private val customField = PcAccessibleControls.accessibleTextField("Custom L$ amount", columns = 12)
+    private val noteField = PcAccessibleControls.accessibleTextField("Note (optional)", columns = 20)
 
     init {
         defaultCloseOperation = DISPOSE_ON_CLOSE
@@ -749,52 +833,27 @@ class LindenPaymentDialog(
         }
         scope.launch {
             try {
-                coroutineScope {
-                    val propsDeferred = async {
-                        runCatching { session.requestObjectProperties(listOf(objTarget.id)) }.getOrNull()
+                // linkpoint-base does not yet expose ViewerSession.requestObjectPayPrice /
+                // PayPriceReply (Low 162) delivery; fetch authoritative object properties
+                // now and fall back to the unavailable state when no initialPayPrice was provided.
+                val props = runCatching { session.requestObjectProperties(listOf(objTarget.id)) }.getOrNull()
+                val p = props?.get(objTarget.id)
+                SwingUtilities.invokeLater {
+                    if (p != null) {
+                        recipientLabel.text = p.name.ifBlank { objTarget.initialName }
+                        objectGroupId = p.groupId.takeIf { it != Uuid.ZERO }
+                        ownerLabel.text = PcObjectOwnerName.ownerLineText(
+                            p.ownerId,
+                            p.groupId,
+                            session::nameOf,
+                        ) { gid -> session.groups.value.firstOrNull { it.id == gid }?.name }
                     }
-                    val priceDeferred = if (needPayPrice) {
-                        async {
-                            runCatching { session.requestObjectPayPrice(objTarget.id, forceRefresh = forceRefresh) }
-                        }
-                    } else {
-                        null
+                    propertiesLoaded = true
+                    if (needPayPrice && payPrice == null) {
+                        payPriceTimedOut = true
                     }
-                    val props = propsDeferred.await()
-                    val p = props?.get(objTarget.id)
-                    val priceResult = priceDeferred?.await()
-                    SwingUtilities.invokeLater {
-                        if (p != null) {
-                            recipientLabel.text = p.name.ifBlank { objTarget.initialName }
-                            objectGroupId = p.groupId.takeIf { it != Uuid.ZERO }
-                            ownerLabel.text = PcObjectOwnerName.ownerLineText(
-                                p.ownerId,
-                                p.groupId,
-                                session::nameOf,
-                            ) { gid -> session.groups.value.firstOrNull { it.id == gid }?.name }
-                        }
-                        propertiesLoaded = true
-                        if (priceResult != null) {
-                            val fetched = priceResult.getOrNull()
-                            if (fetched != null) {
-                                payPrice = PcObjectPayPrice(
-                                    objectId = fetched.objectId,
-                                    defaultPayPrice = fetched.defaultPayPrice,
-                                    rawButtons = fetched.rawButtons,
-                                )
-                                payPriceTimedOut = false
-                                submitError = null
-                            } else {
-                                payPriceTimedOut = true
-                                val err = priceResult.exceptionOrNull()
-                                if (err != null) {
-                                    submitError = "Could not load this object's pay price: ${err.message ?: err.javaClass.simpleName}"
-                                }
-                            }
-                        }
-                        loadingPayPrice = false
-                        rebuildCards()
-                    }
+                    loadingPayPrice = false
+                    rebuildCards()
                 }
             } catch (e: Exception) {
                 SwingUtilities.invokeLater {
@@ -933,19 +992,13 @@ class LindenPaymentDialog(
                     body.add(row)
                 }
                 if (PcLindenPayment.isCustomInputVisible(target.isResident, payPrice)) {
-                    val customRow = JPanel(FlowLayout(FlowLayout.LEFT))
-                    customRow.add(JLabel(PcStrings.shell("commerce_linden_payment_modal_custom_l_amount") + ":"))
                     if (customField.text.isEmpty() && !target.isResident) {
                         customField.text = PcLindenPayment.initialCustomInput(target.isResident, payPrice)
                     }
-                    customRow.add(customField)
-                    body.add(customRow)
+                    body.add(PcAccessibleControls.accessibleFormRow(PcStrings.shell("commerce_linden_payment_modal_custom_l_amount") + ":", customField))
                 }
                 if (target.isResident) {
-                    val noteRow = JPanel(FlowLayout(FlowLayout.LEFT))
-                    noteRow.add(JLabel(PcStrings.desktop("Note (optional):")))
-                    noteRow.add(noteField)
-                    body.add(noteRow)
+                    body.add(PcAccessibleControls.accessibleFormRow(PcStrings.desktop("Note (optional):"), noteField))
                 }
             }
         }
@@ -1088,9 +1141,9 @@ class BalanceAndPaymentsDialog(
     private val balanceLabel = JLabel()
     private val actionStatusLabel = JLabel(" ")
     private val totalsLabel = JLabel(" ")
-    private val searchField = JTextField(14)
-    private val directionCombo = JComboBox(PcLedgerDirectionFilter.entries.toTypedArray())
-    private val statusCombo = JComboBox(PcLedgerStatusFilter.entries.toTypedArray())
+    private val searchField = PcAccessibleControls.accessibleTextField("Search transactions", columns = 14)
+    private val directionCombo = PcAccessibleControls.accessibleComboBox("Transaction direction", PcLedgerDirectionFilter.entries.toTypedArray())
+    private val statusCombo = PcAccessibleControls.accessibleComboBox("Transaction status", PcLedgerStatusFilter.entries.toTypedArray())
     private val sentModel = DefaultListModel<String>()
     private val historyModel = DefaultListModel<String>()
     private var sentNotices: List<PcPaymentNotice> = emptyList()
@@ -1176,11 +1229,11 @@ class BalanceAndPaymentsDialog(
         historyHeader.add(JLabel(PcStrings.desktop("Transaction ledger (local archive + current session):")))
         historyTop.add(historyHeader)
         val filterBar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
-        filterBar.add(JLabel(PcStrings.desktop("Search:")))
+        filterBar.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Search:"), searchField))
         filterBar.add(searchField)
-        filterBar.add(JLabel(PcStrings.desktop("Direction:")))
+        filterBar.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Direction:"), directionCombo))
         filterBar.add(directionCombo)
-        filterBar.add(JLabel(PcStrings.desktop("Status:")))
+        filterBar.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Status:"), statusCombo))
         filterBar.add(statusCombo)
         val exportCsvButton = JButton(PcStrings.desktop("Export CSV"))
         exportCsvButton.addActionListener { exportFilteredCsv() }

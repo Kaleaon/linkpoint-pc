@@ -11,29 +11,42 @@ import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.GridLayout
 import java.awt.RenderingHints
+import java.awt.Toolkit
+import java.awt.datatransfer.StringSelection
+import java.awt.event.FocusAdapter
+import java.awt.event.FocusEvent
 import java.awt.geom.Ellipse2D
 import java.awt.geom.Line2D
 import java.awt.geom.Path2D
 import java.awt.geom.Rectangle2D
 import java.awt.geom.RoundRectangle2D
+import java.io.File
 import javax.swing.BorderFactory
 import javax.swing.BoxLayout
 import javax.swing.DefaultListModel
 import javax.swing.Icon
 import javax.swing.JButton
 import javax.swing.JCheckBox
+import javax.swing.JColorChooser
 import javax.swing.JComboBox
+import javax.swing.JFileChooser
 import javax.swing.JLabel
 import javax.swing.JList
+import javax.swing.JOptionPane
 import javax.swing.JPanel
 import javax.swing.JScrollPane
+import javax.swing.JSplitPane
+import javax.swing.JTabbedPane
+import javax.swing.JTextArea
+import javax.swing.JTextField
 import javax.swing.ListCellRenderer
 import javax.swing.ListSelectionModel
+import javax.swing.filechooser.FileNameExtensionFilter
 
 /**
  * Appearance picker for the Windows bridge app — the Swing translation
  * of Android's AppearanceBottomSheet / appearanceSettingsItems
- * (AppearancePicker.kt): all 17 layout packs and 56 colour packs,
+ * (AppearancePicker.kt): all 21 layout packs and 64 colour packs,
  * filterable by the five palette families, switchable live in place
  * from both the login window and the session Settings tab.
  *
@@ -41,7 +54,7 @@ import javax.swing.ListSelectionModel
  *  - [PcLiveDesignPreviewCard] live header preview with 72×48 Graphics2D
  *    wireframe, family/status/glass badges, and optional Pip-Boy CRT
  *    scanline overlay;
- *  - all 12 [PcAppearancePicker.FEATURED_COMBOS] one-tap chips with
+ *  - all 13 [PcAppearancePicker.FEATURED_COMBOS] one-tap chips with
  *    3-colour swatches;
  *  - 48×32 Graphics2D layout wireframes in every layout pack cell;
  *  - conditional CRT (Pip-Boy) and Glass (glass-capable packs) switches
@@ -59,6 +72,9 @@ class AppearancePanel(
     private val onGlassEffectsChanged: (Boolean) -> Unit = {},
     private val onMovementPadReset: (PcTouchJoystickState) -> Unit = {},
     private val onSelect: (paletteKey: String, layoutKey: String) -> Unit,
+    initialCustomThemeJson: String = "",
+    initialCustomThemeActive: Boolean = false,
+    private val onCustomThemeChanged: (json: String, active: Boolean) -> Unit = { _, _ -> },
 ) : JPanel(BorderLayout(0, 6)) {
 
     constructor(
@@ -83,6 +99,13 @@ class AppearancePanel(
     private var family: PcPaletteFamily = PcPaletteFamily.ALL
     private var suppressingEvents: Boolean = false
 
+    private var customThemeDraft: PcCustomTheme =
+        PcCustomThemeCodec.parsePersistedOrNull(initialCustomThemeJson)
+            ?: PcCustomThemeCodec.themeFromPalette(PcPalettes.byKey(paletteKey))
+    private var customThemeActive: Boolean =
+        initialCustomThemeActive && PcCustomThemeCodec.parsePersistedOrNull(initialCustomThemeJson) != null
+    private var activeCustomTokenKey: String = PcCustomThemeCodec.EDITABLE_THEME_TOKENS.first().key
+
     private var movementPadResetCounter: Int = 0
     private var lastResetState: PcTouchJoystickState = PcMovementPad.resetState()
 
@@ -93,7 +116,7 @@ class AppearancePanel(
     private val layoutSectionLabel = JLabel()
     private val layoutModel = DefaultListModel<PcLayoutPack>()
     private val layoutList = JList(layoutModel)
-    private val familyCombo = JComboBox(PcPaletteFamily.entries.toTypedArray())
+    private val familyCombo = PcAccessibleControls.accessibleComboBox("Family", PcPaletteFamily.entries.toTypedArray())
 
     // Live Design Preview Card widgets
     private val livePreviewCardPanel = JPanel(BorderLayout(10, 4))
@@ -107,9 +130,22 @@ class AppearancePanel(
     private val livePreviewStatusBadge = JLabel()
     private val livePreviewGlassBadge = JLabel()
 
-    // Featured Combos strip (12 chips in 3x4 grid so no label truncates)
-    private val featuredCombosGrid = JPanel(GridLayout(3, 4, 4, 4))
+    // Featured Combos strip (13 chips in a 4-column grid so no label truncates)
+    private val featuredCombosGrid = JPanel(GridLayout(0, 4, 4, 4))
     private val featuredComboButtons = linkedMapOf<String, JButton>()
+
+    // Main tabs: Presets & Layouts | Custom Theme Studio
+    private val mainTabs = JTabbedPane()
+
+    // Custom Theme Studio widgets
+    private val customThemeActiveCheckBox = JCheckBox(PcStrings.desktop("Enable custom theme"))
+    private val customThemeNameField = JTextField(18)
+    private val customThemeStatusLabel = JLabel(" ")
+    private val customContrastBanner = JLabel()
+    private val customContrastList = JTextArea(8, 28)
+    private val customTokenSwatchButtons = linkedMapOf<String, JButton>()
+    private val customTokenHexFields = linkedMapOf<String, JTextField>()
+    private val customActiveTokenLabel = JLabel()
 
     // Conditional CRT & Glass switches
     private val switchesPanel = JPanel()
@@ -174,7 +210,7 @@ class AppearancePanel(
         val header = JPanel(BorderLayout())
         header.add(summaryLabel, BorderLayout.WEST)
         val familyRow = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 2))
-        familyRow.add(JLabel(PcStrings.desktop("Family")))
+        familyRow.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Family"), familyCombo))
         familyRow.add(familyCombo)
         header.add(familyRow, BorderLayout.EAST)
         topStack.add(header)
@@ -201,10 +237,11 @@ class AppearancePanel(
         previewTextCol.add(badgeRow)
         livePreviewCardPanel.add(previewTextCol, BorderLayout.CENTER)
         topStack.add(livePreviewCardPanel)
+        add(topStack, BorderLayout.NORTH)
 
-        // Featured Design Combos strip (all 12 combos)
+        // Featured Design Combos strip (all 13 combos) inside Presets tab
         val combosSection = JPanel(BorderLayout(0, 3))
-        combosSection.border = BorderFactory.createEmptyBorder(4, 2, 2, 2)
+        combosSection.border = BorderFactory.createEmptyBorder(4, 2, 4, 2)
         combosSection.add(JLabel(PcTheme.headerText("Featured combos (${PcAppearancePicker.FEATURED_COMBOS.size})")), BorderLayout.NORTH)
         for (combo in PcAppearancePicker.FEATURED_COMBOS) {
             val btn = JButton(combo.label)
@@ -215,11 +252,8 @@ class AppearancePanel(
             featuredCombosGrid.add(btn)
         }
         combosSection.add(featuredCombosGrid, BorderLayout.CENTER)
-        topStack.add(combosSection)
 
-        add(topStack, BorderLayout.NORTH)
-
-        // ---- Center: Layout packs (with wireframes + conditional switches) | Colour preset groups ----
+        // ---- Presets tab: Featured combos + Layout packs | Colour preset groups ----
         val summaryStrip = JPanel(BorderLayout())
         summaryStrip.add(activeSummarySwatches, BorderLayout.WEST)
         val summaryText = JPanel()
@@ -255,11 +289,20 @@ class AppearancePanel(
 
         lists.add(left, BorderLayout.WEST)
         lists.add(right, BorderLayout.CENTER)
-        add(lists, BorderLayout.CENTER)
+
+        val presetsTab = JPanel(BorderLayout(0, 4))
+        presetsTab.add(combosSection, BorderLayout.NORTH)
+        presetsTab.add(lists, BorderLayout.CENTER)
+
+        val studioTab = buildCustomThemeStudioTab()
+        mainTabs.addTab(PcStrings.desktop("Presets & Layouts"), presetsTab)
+        mainTabs.addTab(PcStrings.desktop("Custom Theme Studio"), studioTab)
+        add(mainTabs, BorderLayout.CENTER)
 
         refillPalettes()
+        refreshCustomThemeUi()
         refreshSummary()
-        preferredSize = Dimension(820, 520)
+        preferredSize = Dimension(880, 620)
     }
 
     // ---- public state (also the SelfTest hooks) ----
@@ -430,10 +473,373 @@ class AppearancePanel(
         if (idx >= 0) list.selectedIndex = idx
     }
 
+    // ---- Custom Theme Studio public API (also SelfTest hooks) ----
+
+    fun selectStudioTab(studio: Boolean) {
+        mainTabs.selectedIndex = if (studio) 1 else 0
+    }
+
+    fun isCustomThemeActive(): Boolean = customThemeActive
+
+    fun customThemeDraft(): PcCustomTheme = customThemeDraft
+
+    fun customThemeContrastWarnings(): List<PcThemeContrastWarning> =
+        PcCustomThemeCodec.auditCustomThemeContrast(
+            customThemeDraft.colors,
+            PcCustomThemeCodec.fallbackColorsForPalette(PcPalettes.byKey(paletteKey)),
+        )
+
+    fun customThemeStatusMessage(): String = customThemeStatusLabel.text
+
+    fun setCustomThemeActive(active: Boolean) {
+        customThemeActive = active
+        customThemeDraft = customThemeDraft.copy(active = active)
+        suppressingEvents = true
+        try {
+            customThemeActiveCheckBox.isSelected = active
+        } finally {
+            suppressingEvents = false
+        }
+        persistAndNotifyCustomTheme()
+    }
+
+    fun setCustomThemeToken(tokenKey: String, hex: String): Boolean {
+        if (!PcCustomThemeCodec.isValidHexColor(hex)) return false
+        if (PcCustomThemeCodec.EDITABLE_THEME_TOKENS.none { it.key == tokenKey }) return false
+        val normalized = PcCustomThemeCodec.normalizeHexColor(hex)
+        val updatedColors = LinkedHashMap(customThemeDraft.colors)
+        updatedColors[tokenKey] = normalized
+        customThemeDraft = customThemeDraft.copy(colors = updatedColors)
+        activeCustomTokenKey = tokenKey
+        customThemeStatusLabel.text = PcStrings.desktop("Updated $tokenKey to $normalized")
+        refreshCustomThemeUi()
+        refreshSummary()
+        return true
+    }
+
+    fun importCustomThemeJson(json: String): PcThemeValidationResult {
+        val result = PcCustomThemeCodec.validateThemeJson(json)
+        if (result.valid && result.theme != null) {
+            customThemeDraft = result.theme.copy(active = true)
+            customThemeActive = true
+            customThemeStatusLabel.text = PcStrings.desktop("Imported custom theme: ${result.theme.name}")
+            persistAndNotifyCustomTheme()
+        } else {
+            val msg = result.errors.firstOrNull()?.formatMessage() ?: "Invalid theme JSON"
+            customThemeStatusLabel.text = PcStrings.desktop("Import failed: $msg")
+        }
+        return result
+    }
+
+    fun importCustomThemeShareLink(linkOrJson: String): PcThemeValidationResult {
+        val trimmed = linkOrJson.trim()
+        if (trimmed.startsWith("{")) {
+            return importCustomThemeJson(trimmed)
+        }
+        val decoded = PcCustomThemeCodec.decodeSharedTheme(trimmed)
+        if (decoded != null) {
+            customThemeDraft = decoded.copy(active = true)
+            customThemeActive = true
+            customThemeStatusLabel.text = PcStrings.desktop("Imported theme: ${decoded.name}")
+            persistAndNotifyCustomTheme()
+            return PcThemeValidationResult(valid = true, errors = emptyList(), theme = customThemeDraft)
+        }
+        val err = PcThemeValidationError.InvalidJsonSyntax("Invalid share link or theme payload")
+        customThemeStatusLabel.text = PcStrings.desktop("Import failed: ${err.formatMessage()}")
+        return PcThemeValidationResult(valid = false, errors = listOf(err), theme = null)
+    }
+
+    fun exportCustomThemeJson(): String = PcCustomThemeCodec.toJsonString(customThemeDraft, pretty = true)
+
+    fun exportCustomThemeShareLink(): String = PcCustomThemeCodec.encodeShareLink(customThemeDraft)
+
+    fun resetCustomTheme() {
+        customThemeDraft = PcCustomThemeCodec.themeFromPalette(PcPalettes.byKey(paletteKey), active = false)
+        customThemeActive = false
+        customThemeStatusLabel.text = PcStrings.desktop("Reset custom theme to active palette")
+        persistAndNotifyCustomTheme()
+    }
+
     // ---- internals ----
 
-    private fun resolvedColors(): PcThemeColors =
-        PcTheme.resolve(PcPalettes.byKey(paletteKey), PcLayoutPacks.byKey(layoutKey))
+    private fun resolvedColors(): PcThemeColors {
+        val base = PcPalettes.byKey(paletteKey)
+        val effective = if (customThemeActive) {
+            PcCustomThemeCodec.mergeWithPalette(base, customThemeDraft.copy(active = true))
+        } else {
+            base
+        }
+        return PcTheme.resolve(effective, PcLayoutPacks.byKey(layoutKey))
+    }
+
+    private fun persistAndNotifyCustomTheme() {
+        val trimmedName = PcCustomThemeCodec.normalizeThemeName(customThemeNameField.text)
+        customThemeDraft = customThemeDraft.copy(name = trimmedName, active = customThemeActive)
+        triggerMovementPadReset()
+        refreshCustomThemeUi()
+        refreshSummary()
+        val json = PcCustomThemeCodec.toJsonString(customThemeDraft, pretty = false)
+        onCustomThemeChanged(json, customThemeActive)
+    }
+
+    private fun buildCustomThemeStudioTab(): JPanel {
+        val root = JPanel(BorderLayout(6, 6))
+        root.border = BorderFactory.createEmptyBorder(6, 6, 6, 6)
+
+        // Top controls: active toggle, theme name, seed & reset buttons
+        val topBar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
+        customThemeActiveCheckBox.isSelected = customThemeActive
+        customThemeActiveCheckBox.addActionListener {
+            if (suppressingEvents) return@addActionListener
+            setCustomThemeActive(customThemeActiveCheckBox.isSelected)
+        }
+        topBar.add(customThemeActiveCheckBox)
+        topBar.add(JLabel(PcStrings.desktop("Theme name")))
+        customThemeNameField.text = customThemeDraft.name
+        customThemeNameField.addFocusListener(object : FocusAdapter() {
+            override fun focusLost(e: FocusEvent?) {
+                val cleaned = PcCustomThemeCodec.normalizeThemeName(customThemeNameField.text)
+                customThemeNameField.text = cleaned
+                customThemeDraft = customThemeDraft.copy(name = cleaned)
+            }
+        })
+        topBar.add(customThemeNameField)
+
+        val seedBtn = JButton(PcStrings.desktop("Seed from palette"))
+        seedBtn.addActionListener {
+            customThemeDraft = PcCustomThemeCodec.themeFromPalette(PcPalettes.byKey(paletteKey), active = customThemeActive)
+            customThemeStatusLabel.text = PcStrings.desktop("Seeded tokens from ${PcPalettes.byKey(paletteKey).name}")
+            refreshCustomThemeUi()
+            refreshSummary()
+        }
+        topBar.add(seedBtn)
+
+        val resetBtn = JButton(PcStrings.desktop("Reset"))
+        resetBtn.addActionListener { resetCustomTheme() }
+        topBar.add(resetBtn)
+
+        // Quick-picker swatch bar (8 swatches applied to the selected token)
+        val quickBar = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
+        quickBar.add(JLabel(PcStrings.desktop("Quick swatches:")))
+        quickBar.add(customActiveTokenLabel)
+        for (swatch in PcCustomThemeCodec.QUICK_PICKER_SWATCHES) {
+            val swatchBtn = JButton("")
+            swatchBtn.margin = java.awt.Insets(0, 0, 0, 0)
+            swatchBtn.preferredSize = Dimension(24, 22)
+            swatchBtn.background = PcCustomThemeCodec.parseHexToColor(swatch.hex) ?: Color.GRAY
+            swatchBtn.isOpaque = true
+            swatchBtn.toolTipText = "${swatch.name} (${swatch.hex})"
+            swatchBtn.addActionListener {
+                setCustomThemeToken(activeCustomTokenKey, swatch.hex)
+                if (customThemeActive) persistAndNotifyCustomTheme()
+            }
+            quickBar.add(swatchBtn)
+        }
+
+        val northCol = JPanel()
+        northCol.layout = BoxLayout(northCol, BoxLayout.Y_AXIS)
+        northCol.add(topBar)
+        northCol.add(quickBar)
+        root.add(northCol, BorderLayout.NORTH)
+
+        // Center-left: 15 editable color token rows
+        val tokensGrid = JPanel(GridLayout(0, 1, 0, 4))
+        tokensGrid.border = BorderFactory.createEmptyBorder(4, 4, 4, 4)
+        for (token in PcCustomThemeCodec.EDITABLE_THEME_TOKENS) {
+            val row = JPanel(BorderLayout(6, 0))
+            val lbl = JLabel(PcStrings.desktop(token.label))
+            lbl.preferredSize = Dimension(160, 24)
+            row.add(lbl, BorderLayout.WEST)
+
+            val rightControls = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0))
+            val swatchBtn = JButton("")
+            swatchBtn.margin = java.awt.Insets(0, 0, 0, 0)
+            swatchBtn.preferredSize = Dimension(32, 24)
+            swatchBtn.isOpaque = true
+            swatchBtn.toolTipText = PcStrings.desktop("Pick color for ${token.label}")
+            swatchBtn.addActionListener {
+                activeCustomTokenKey = token.key
+                refreshActiveTokenLabel()
+                val fallback = PcCustomThemeCodec.fallbackColorsForPalette(PcPalettes.byKey(paletteKey))[token.key] ?: "#808080"
+                val currentColor = PcCustomThemeCodec.parseHexToColor(customThemeDraft.colors[token.key] ?: fallback) ?: Color.GRAY
+                val picked = JColorChooser.showDialog(this, PcStrings.desktop("Choose ${token.label}"), currentColor)
+                if (picked != null) {
+                    val hex = PcCustomThemeCodec.colorToHex(picked)
+                    setCustomThemeToken(token.key, hex)
+                    if (customThemeActive) persistAndNotifyCustomTheme()
+                }
+            }
+            customTokenSwatchButtons[token.key] = swatchBtn
+            rightControls.add(swatchBtn)
+
+            val hexField = JTextField(8)
+            hexField.font = Font(Font.MONOSPACED, Font.PLAIN, 12)
+            val commitHex = {
+                val raw = hexField.text.trim()
+                if (setCustomThemeToken(token.key, raw)) {
+                    if (customThemeActive) persistAndNotifyCustomTheme()
+                } else {
+                    customThemeStatusLabel.text = PcStrings.desktop("Invalid hex for ${token.label}: expected #RRGGBB")
+                    hexField.text = customThemeDraft.colors[token.key] ?: ""
+                }
+            }
+            hexField.addActionListener { commitHex() }
+            hexField.addFocusListener(object : FocusAdapter() {
+                override fun focusGained(e: FocusEvent?) {
+                    activeCustomTokenKey = token.key
+                    refreshActiveTokenLabel()
+                }
+                override fun focusLost(e: FocusEvent?) {
+                    val current = customThemeDraft.colors[token.key] ?: ""
+                    if (hexField.text.trim().uppercase() != current) {
+                        commitHex()
+                    }
+                }
+            })
+            customTokenHexFields[token.key] = hexField
+            rightControls.add(hexField)
+
+            row.add(rightControls, BorderLayout.EAST)
+            tokensGrid.add(row)
+        }
+        val tokensScroll = JScrollPane(tokensGrid)
+        tokensScroll.preferredSize = Dimension(430, 260)
+
+        // Center-right: Live 34-pair WCAG AA contrast audit
+        val auditPanel = JPanel(BorderLayout(4, 4))
+        auditPanel.border = BorderFactory.createTitledBorder(PcStrings.desktop("WCAG AA Contrast Audit (34 pairs)"))
+        customContrastBanner.font = customContrastBanner.font.deriveFont(Font.BOLD, 12f)
+        auditPanel.add(customContrastBanner, BorderLayout.NORTH)
+        customContrastList.isEditable = false
+        customContrastList.lineWrap = true
+        customContrastList.wrapStyleWord = true
+        auditPanel.add(JScrollPane(customContrastList), BorderLayout.CENTER)
+
+        val split = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, tokensScroll, auditPanel)
+        split.resizeWeight = 0.56
+        root.add(split, BorderLayout.CENTER)
+
+        // Bottom: Apply/Save, Import/Export JSON, Share Link copy/paste + status line
+        val actionsBar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
+        val applyBtn = JButton(PcStrings.desktop("Apply & Save"))
+        applyBtn.addActionListener {
+            customThemeActive = true
+            suppressingEvents = true
+            try {
+                customThemeActiveCheckBox.isSelected = true
+            } finally {
+                suppressingEvents = false
+            }
+            customThemeStatusLabel.text = PcStrings.desktop("Applied custom theme: ${customThemeDraft.name}")
+            persistAndNotifyCustomTheme()
+        }
+        actionsBar.add(applyBtn)
+
+        val importJsonBtn = JButton(PcStrings.desktop("Import JSON…"))
+        importJsonBtn.addActionListener {
+            val chooser = JFileChooser()
+            chooser.fileFilter = FileNameExtensionFilter(PcStrings.desktop("Theme JSON (*.json)"), "json")
+            if (chooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
+                val file = chooser.selectedFile
+                val bytes = runCatching { file.readBytes() }.getOrNull()
+                if (bytes == null) {
+                    customThemeStatusLabel.text = PcStrings.desktop("Could not read file")
+                } else if (bytes.size > PcCustomThemeCodec.MAX_THEME_FILE_SIZE) {
+                    customThemeStatusLabel.text = PcStrings.desktop("File exceeds 500 KB limit")
+                } else {
+                    importCustomThemeJson(bytes.toString(Charsets.UTF_8))
+                }
+            }
+        }
+        actionsBar.add(importJsonBtn)
+
+        val exportJsonBtn = JButton(PcStrings.desktop("Export JSON…"))
+        exportJsonBtn.addActionListener {
+            val chooser = JFileChooser()
+            chooser.selectedFile = File(PcCustomThemeCodec.exportFileName(customThemeDraft))
+            chooser.fileFilter = FileNameExtensionFilter(PcStrings.desktop("Theme JSON (*.json)"), "json")
+            if (chooser.showSaveDialog(this) == JFileChooser.APPROVE_OPTION) {
+                runCatching {
+                    chooser.selectedFile.writeText(exportCustomThemeJson(), Charsets.UTF_8)
+                    customThemeStatusLabel.text = PcStrings.desktop("Exported JSON to ${chooser.selectedFile.name}")
+                }.onFailure {
+                    customThemeStatusLabel.text = PcStrings.desktop("Export failed: ${it.message}")
+                }
+            }
+        }
+        actionsBar.add(exportJsonBtn)
+
+        val copyLinkBtn = JButton(PcStrings.desktop("Copy Share Link"))
+        copyLinkBtn.addActionListener {
+            val link = exportCustomThemeShareLink()
+            runCatching {
+                Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(link), null)
+                customThemeStatusLabel.text = PcStrings.desktop("Copied share link (${link.length} chars)")
+            }.onFailure {
+                customThemeStatusLabel.text = PcStrings.desktop("Clipboard unavailable")
+            }
+        }
+        actionsBar.add(copyLinkBtn)
+
+        val pasteLinkBtn = JButton(PcStrings.desktop("Paste Share Link…"))
+        pasteLinkBtn.addActionListener {
+            val input = JOptionPane.showInputDialog(
+                this,
+                PcStrings.desktop("Paste share link (?theme=…) or v1 theme JSON:"),
+                PcStrings.desktop("Import Share Link"),
+                JOptionPane.PLAIN_MESSAGE,
+            )
+            if (!input.isNullOrBlank()) {
+                importCustomThemeShareLink(input)
+            }
+        }
+        actionsBar.add(pasteLinkBtn)
+
+        val southCol = JPanel(BorderLayout(0, 2))
+        southCol.add(actionsBar, BorderLayout.NORTH)
+        southCol.add(customThemeStatusLabel, BorderLayout.SOUTH)
+        root.add(southCol, BorderLayout.SOUTH)
+
+        return root
+    }
+
+    private fun refreshActiveTokenLabel() {
+        val label = PcCustomThemeCodec.EDITABLE_THEME_TOKENS.firstOrNull { it.key == activeCustomTokenKey }?.label ?: activeCustomTokenKey
+        customActiveTokenLabel.text = "[$label]"
+    }
+
+    private fun refreshCustomThemeUi() {
+        suppressingEvents = true
+        try {
+            customThemeActiveCheckBox.isSelected = customThemeActive
+            if (customThemeNameField.text != customThemeDraft.name) {
+                customThemeNameField.text = customThemeDraft.name
+            }
+            val fallbackColors = PcCustomThemeCodec.fallbackColorsForPalette(PcPalettes.byKey(paletteKey))
+            for (token in PcCustomThemeCodec.EDITABLE_THEME_TOKENS) {
+                val hex = customThemeDraft.colors[token.key] ?: fallbackColors[token.key] ?: "#808080"
+                customTokenHexFields[token.key]?.text = hex
+                customTokenSwatchButtons[token.key]?.background =
+                    PcCustomThemeCodec.parseHexToColor(hex) ?: Color.GRAY
+            }
+            refreshActiveTokenLabel()
+            val warnings = customThemeContrastWarnings()
+            val totalPairs = PcCustomThemeCodec.CUSTOM_THEME_CONTRAST_PAIRS.size
+            if (warnings.isEmpty()) {
+                customContrastBanner.text = PcStrings.desktop("$totalPairs/$totalPairs pairs pass WCAG AA (4.5:1)")
+                customContrastList.text = PcStrings.desktop("All $totalPairs WCAG AA contrast pairs pass.")
+            } else {
+                customContrastBanner.text =
+                    PcStrings.desktop("${warnings.size} of $totalPairs pairs below 4.5:1 WCAG AA")
+                customContrastList.text = warnings.joinToString("\n") { w ->
+                    "• ${w.label}: ${"%.2f".format(w.ratio)}:1 (needs 4.5:1)"
+                }
+            }
+            customContrastList.caretPosition = 0
+        } finally {
+            suppressingEvents = false
+        }
+    }
 
     private fun triggerMovementPadReset() {
         val neutral = PcMovementPad.resetState()
@@ -943,7 +1349,16 @@ fun showAppearanceDialog(
         onSelect = { palette, layout ->
             current = current.copy(paletteKey = palette, layoutKey = layout)
             current.save()
-            PcTheme.apply(palette, layout)
+            PcTheme.apply(palette, layout, current.activeCustomTheme())
+            PcTheme.applyTo(panel)
+            onApplied(current)
+        },
+        initialCustomThemeJson = config.customThemeJson,
+        initialCustomThemeActive = config.customThemeActive,
+        onCustomThemeChanged = { json, active ->
+            current = current.copy(customThemeJson = json, customThemeActive = active)
+            current.save()
+            PcTheme.apply(current.paletteKey, current.layoutKey, current.activeCustomTheme())
             PcTheme.applyTo(panel)
             onApplied(current)
         },

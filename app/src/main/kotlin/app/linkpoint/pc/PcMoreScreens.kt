@@ -41,8 +41,8 @@ import kotlin.math.max
  * - The hub becomes data: enums + resolved style records
  *   (shapes as [PcCornerRadii], colours as resolved
  *   java.awt.Color + px). The WinUI 3 shell draws them; the
- *   bridge renders the same records with Swing when the More
- *   hub lands there (follow-up, gap G352-1). Geometry is
+ *   bridge renders the same records with Swing via
+ *   `PcMoreHubPanel.kt` (resolving gap G352-1). Geometry is
  *   evaluated from the [PcLayoutPack] tables, so the checks pin
  *   exact dp values for all 10 chromes.
  * - Colour-role mapping (Android Material ColorScheme ->
@@ -607,7 +607,7 @@ object PcMoreScreens {
     ): PcMoreSettingsCrt = PcMoreSettingsCrt(
         visible = layout.navChrome == PcNavChrome.PIP_BOY && toggleProvided,
         checked = crtEnabled,
-        title = "CRT scanlines & phosphor vignette",
+        title = pcStr("pc.ui.crt_scanlines_phosphor_vignette"),
         summary = "Subtle retro CRT texture over Pip-Boy chrome",
         testTag = "appearance_crt_scanlines_switch",
         border = PcChromeBorder(1f, PcNavChromeGeometry.withAlpha(colors.pri, 0.55f), "primary@0.55"),

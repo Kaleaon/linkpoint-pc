@@ -1,5 +1,6 @@
 package app.linkpoint.pc.layout.swing
 
+import app.linkpoint.pc.PcAccessibleControls
 import app.linkpoint.pc.PcLayoutPacks
 import app.linkpoint.pc.PcStrings
 import app.linkpoint.pc.layout.LpLayoutModel
@@ -204,7 +205,7 @@ class PcCommandPaletteDialog(
     private val onSelect: (LpPanelCatalogEntry) -> Unit,
 ) : JDialog(owner as? Frame, "Command Palette", true) {
 
-    val searchField = JTextField(32)
+    val searchField = PcAccessibleControls.accessibleTextField("Command palette search", columns = 32)
     val listModel = DefaultListModel<LpPanelCatalogEntry>()
     val resultList = JList(listModel)
 
@@ -214,7 +215,11 @@ class PcCommandPaletteDialog(
         content.border = BorderFactory.createEmptyBorder(10, 10, 10, 10)
 
         val header = JPanel(BorderLayout(4, 4))
-        val hint = JLabel(PcStrings.desktop("Jump to panel — Enter to open, Esc to close"))
+        val hint = PcAccessibleControls.accessibleLabel(
+            PcStrings.desktop("Jump to panel — Enter to open, Esc to close"),
+            searchField,
+            accessibleName = "Command palette search",
+        )
         header.add(hint, BorderLayout.NORTH)
         header.add(searchField, BorderLayout.CENTER)
         content.add(header, BorderLayout.NORTH)

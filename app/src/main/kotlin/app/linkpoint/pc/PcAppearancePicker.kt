@@ -393,12 +393,17 @@ object PcAppearancePicker {
      * everything else 2.
      */
     fun wireframeFrameRadius(chrome: PcNavChrome): Float = when (chrome) {
-        PcNavChrome.BOTTOM_DOCK -> 6f
+        PcNavChrome.BOTTOM_DOCK, PcNavChrome.SKEUOMORPH -> 6f
         PcNavChrome.ORBITAL_HUD, PcNavChrome.LIQUID_GLASS -> 10f
         PcNavChrome.M3_EXPRESSIVE -> 9f
         PcNavChrome.LCARS_SPLIT_FRAME -> 8f
         PcNavChrome.COMPACT_DOCK, PcNavChrome.STARGATE_COMMAND -> 3f
-        PcNavChrome.TOP_PIVOT, PcNavChrome.BOTTOM_EDITORIAL -> 0f
+        PcNavChrome.TOP_PIVOT,
+        PcNavChrome.BOTTOM_EDITORIAL,
+        PcNavChrome.SWISS_GRID,
+        PcNavChrome.BRUTALIST,
+        PcNavChrome.CYBERPUNK,
+        -> 0f
         else -> 2f
     }
 
@@ -583,6 +588,36 @@ object PcAppearancePicker {
                 ops += PcWireframeRoundRect(PcWireframeRole.SURFACE, 3f, 10f, w - 6f, h - 17f, 4f)
                 ops += PcWireframeRoundRect(PcWireframeRole.ACCENT, 7f, h - 6f, w - 14f, 4.5f, 4f, 0.7f)
             }
+            PcNavChrome.SWISS_GRID -> {
+                // International Typographic Style strict left column + crisp hairline grid rules.
+                ops += PcWireframeRect(PcWireframeRole.ACCENT, 2f, 2f, 11f, h - 4f)
+                ops += PcWireframeLine(PcWireframeRole.MUTED, 15f, 2f, 15f, h - 2f, 1f)
+                ops += PcWireframeLine(PcWireframeRole.MUTED, 15f, 10f, w - 2f, 10f, 1f)
+                ops += PcWireframeRect(PcWireframeRole.SURFACE, 17f, 12f, w - 19f, h - 14f)
+            }
+            PcNavChrome.BRUTALIST -> {
+                // Raw sharp-edged blocks, heavy 1.5dp divider rule, exposed bottom command bar.
+                ops += PcWireframeRect(PcWireframeRole.ACCENT, 2f, 2f, w - 4f, 6f)
+                ops += PcWireframeLine(PcWireframeRole.MUTED, 2f, 9.5f, w - 2f, 9.5f, 1.5f)
+                ops += PcWireframeRect(PcWireframeRole.SURFACE, 2f, 11f, w - 4f, h - 19f)
+                ops += PcWireframeRect(PcWireframeRole.MUTED, 2f, h - 6.5f, w - 4f, 4.5f)
+                ops += PcWireframeRect(PcWireframeRole.ACCENT, 3f, h - 5.5f, w * 0.32f, 2.5f)
+            }
+            PcNavChrome.SKEUOMORPH -> {
+                // Tactile soft-rounded top chrome, recessed viewport, and filled segmented dock.
+                ops += PcWireframeRoundRect(PcWireframeRole.MUTED, 2f, 2f, w - 4f, 6f, 4f, 0.8f)
+                ops += PcWireframeRoundRect(PcWireframeRole.SURFACE, 3f, 10f, w - 6f, h - 18f, 5f)
+                ops += PcWireframeRoundRect(PcWireframeRole.MUTED, 4f, h - 7f, w - 8f, 5f, 4f, 0.7f)
+                ops += PcWireframeRoundRect(PcWireframeRole.ACCENT, 5f, h - 6f, (w - 10f) * 0.42f, 3f, 3f)
+            }
+            PcNavChrome.CYBERPUNK -> {
+                // Left HUD telemetry rail + diagonal chamfer accent + sharp wireframe viewport + status bar.
+                ops += PcWireframeRect(PcWireframeRole.ACCENT, 2f, 2f, 9f, h - 4f)
+                ops += PcWireframeLine(PcWireframeRole.TERTIARY, 13f, 2f, w - 2f, 2f, 1.5f)
+                ops += PcWireframeRect(PcWireframeRole.SURFACE, 13f, 5f, w - 15f, h - 12f)
+                ops += PcWireframeRect(PcWireframeRole.MUTED, 13f, h - 5.5f, w - 15f, 3.5f, 0.75f)
+                ops += PcWireframeRect(PcWireframeRole.ACCENT, 14f, h - 5f, (w - 17f) * 0.38f, 2.5f)
+            }
         }
         return ops
     }
@@ -666,6 +701,7 @@ object PcAppearancePicker {
      * cycle), so every chip resolves.
      */
     val FEATURED_COMBOS: List<PcFeaturedDesignCombo> = listOf(
+        PcFeaturedDesignCombo("cyberpunk_vaporwave", "Cyberpunk", "cyberpunk", "vaporwave"),
         PcFeaturedDesignCombo("liquid_glass_light", "Liquid Glass", "liquid_glass", "liquid_glass"),
         PcFeaturedDesignCombo("pipboy_3000", "Pip-Boy 3000", "pipboy", "pipboy_green"),
         PcFeaturedDesignCombo("mojave_amber", "Mojave Amber", "pipboy", "pipboy_amber"),
@@ -745,7 +781,7 @@ object PcAppearancePicker {
     ): PcAppearanceLayoutPackSection {
         val isPipBoy = layout.navChrome == PcNavChrome.PIP_BOY
         val switch = if (!isPipBoy) null else PcCrtSwitchRow(
-            title = "CRT scanlines & phosphor vignette",
+            title = pcStr("pc.ui.crt_scanlines_phosphor_vignette"),
             summary = "Subtle retro CRT texture over Pip-Boy chrome",
             testTag = "appearance_crt_scanlines_switch",
             surface = PcNavChromeGeometry.surfaceContainerLow(colors),
@@ -754,7 +790,7 @@ object PcAppearancePicker {
         )
         val glassCapable = layout.navChrome.supportsGlassEffects()
         val glassSwitch = if (!glassCapable) null else PcGlassSwitchRow(
-            title = "Refractive glass & specular blur",
+            title = pcStr("pc.ui.refractive_glass_specular_blur"),
             summary = "Translucent glass chrome on glass-capable packs — WinUI treatment, never an AGSL shader",
             testTag = "appearance_glass_effects_switch",
             surface = PcNavChromeGeometry.surfaceContainerLow(colors),
@@ -762,7 +798,7 @@ object PcAppearancePicker {
             checked = glassEffectsEnabled,
         )
         return PcAppearanceLayoutPackSection(
-            title = "Layout Pack (${PcLayoutPacks.ALL.size})",
+            title = pcFmt("pc.tpl.layout_pack_count", PcLayoutPacks.ALL.size),
             subtitle = "Structural geometry, framing, typography and navigation chrome — " +
                 "pairs independently with any of the ${PcPalettes.ALL.size} colour presets.",
             crtSwitchVisible = isPipBoy,

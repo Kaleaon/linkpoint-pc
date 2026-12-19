@@ -73,6 +73,26 @@ data class AppConfig(
     val deviceId: String = Uuid.random().toString(),
     val soundEnabled: Boolean = true,
     val soundVolume: Int = 80,
+    // In-app alert engine toggles (default ON for social alert parity).
+    val alertImEnabled: Boolean = true,
+    val alertGroupEnabled: Boolean = true,
+    val alertOfferEnabled: Boolean = true,
+    val alertFriendOnlineEnabled: Boolean = true,
+    val alertToastsEnabled: Boolean = true,
+    val alertSoundsEnabled: Boolean = true,
+    val alertTaskbarFlashEnabled: Boolean = true,
+    val musicVolume: Int = AudioMixerState.DEFAULT_CHANNEL_VOLUME,
+    val musicMuted: Boolean = false,
+    val mediaVolume: Int = AudioMixerState.DEFAULT_CHANNEL_VOLUME,
+    val mediaMuted: Boolean = false,
+    val voiceVolume: Int = AudioMixerState.DEFAULT_VOICE_VOLUME,
+    val voiceMuted: Boolean = false,
+    val soundsVolume: Int = AudioMixerState.DEFAULT_CHANNEL_VOLUME,
+    val soundsMuted: Boolean = false,
+    val ambientVolume: Int = AudioMixerState.DEFAULT_CHANNEL_VOLUME,
+    val ambientMuted: Boolean = false,
+    val uiVolume: Int = AudioMixerState.DEFAULT_CHANNEL_VOLUME,
+    val uiMuted: Boolean = false,
     // Chat logs (mirror cycle 340): Android's `chat_logs_enabled`
     // pref (Prefs.kt, default true) — persist incoming/outgoing local
     // chat, IMs, and group messages to the per-account transcript
@@ -119,6 +139,9 @@ data class AppConfig(
     val renderVolumeLodFactor: Float = 1.0f,
     val drawDistance: Int = 192,
     val showLodDebug: Boolean = false,
+    // GPU geometry VBO pool budget in MiB (default 96 MiB, aligned with
+    // WinUI UploadedCpuEvictionPolicy::kDefaultMaxGeometryPoolBytes).
+    val geometryBudgetMb: Int = GEOMETRY_BUDGET_MB_DEFAULT,
     // Compact render-stats HUD (mirror cycle 416, Android b3e3f113):
     // trunk Prefs `show_render_stats`, default false; persisted under
     // that exact key. See PcRenderStatsHud.kt for the contract.
@@ -221,6 +244,10 @@ data class AppConfig(
     // either changes independently of the other (Theme.kt).
     val paletteKey: String = "ink",
     val layoutKey: String = "polished",
+    // Custom Theme Studio (schema v1 JSON + active flag, Android Prefs parity):
+    // persisted fail-open so corrupt or oversized JSON never blocks startup.
+    val customThemeJson: String = "",
+    val customThemeActive: Boolean = false,
     // CRT scanline & phosphor vignette overlay (Android Prefs
     // "crt_effects_enabled", default true — mirror cycle 353, R5):
     // the host boolean behind the Pip-Boy overlay gate. Closes
@@ -334,6 +361,10 @@ data class AppConfig(
     val maxDrawnObjects: Int = PcRenderOptimization.DEFAULT_DRAWN_OBJECTS,
     val dynamicResolutionEnabled: Boolean = true,
     val batterySaverEnabled: Boolean = false,
+    // Disable camera constraints (Android PR #1718 parity): unlock orbit
+    // distance, pitch, target bounds, and simulator collide plane while
+    // continuing to enforce active RLVa camera distance limits.
+    val disableCameraConstraints: Boolean = false,
     // Max avatar complexity (mirror cycle 344 — Android a60b1d1c
     // QuickPrefsDrawer slider): the ARC cap before JellyDoll
     // fallback (20k..350k, 5k step, default 120_000), persisted
@@ -377,6 +408,10 @@ data class AppConfig(
     // entry decodes fail-open to the default profile (the codec
     // never throws). Pref scope follows the animesh pattern.
     val aoProfiles: Map<String, String> = emptyMap(),
+    // Per-user Windows HKCU protocol registration: tracks whether first-run
+    // automatic unclaimed-scheme registration has already run so an explicit
+    // user Unregister is respected on subsequent launches.
+    val protocolAutoRegisterDone: Boolean = false,
 ) {
     /**
      * True only after the user has been shown this grid's Terms of
@@ -405,6 +440,45 @@ data class AppConfig(
      * ViewerHost.setGlassEffectsEnabled (prefs write + StateFlow update). */
     fun withGlassEffectsEnabled(enabled: Boolean): AppConfig =
         copy(glassEffectsEnabled = enabled)
+
+    /** Builds the 7-channel [AudioMixerState] from this config (`soundEnabled`/`soundVolume` map to Master). */
+    fun toAudioMixerState(): AudioMixerState = AudioMixerState(
+        masterVolume = soundVolume,
+        masterMuted = !soundEnabled,
+        musicVolume = musicVolume,
+        musicMuted = musicMuted,
+        mediaVolume = mediaVolume,
+        mediaMuted = mediaMuted,
+        voiceVolume = voiceVolume,
+        voiceMuted = voiceMuted,
+        soundsVolume = soundsVolume,
+        soundsMuted = soundsMuted,
+        ambientVolume = ambientVolume,
+        ambientMuted = ambientMuted,
+        uiVolume = uiVolume,
+        uiMuted = uiMuted,
+    ).clamped()
+
+    /** Returns a copy of this config with all 7 channels updated from [mixer]. */
+    fun withAudioMixerState(mixer: AudioMixerState): AppConfig {
+        val m = mixer.clamped()
+        return copy(
+            soundEnabled = !m.masterMuted,
+            soundVolume = m.masterVolume,
+            musicVolume = m.musicVolume,
+            musicMuted = m.musicMuted,
+            mediaVolume = m.mediaVolume,
+            mediaMuted = m.mediaMuted,
+            voiceVolume = m.voiceVolume,
+            voiceMuted = m.voiceMuted,
+            soundsVolume = m.soundsVolume,
+            soundsMuted = m.soundsMuted,
+            ambientVolume = m.ambientVolume,
+            ambientMuted = m.ambientMuted,
+            uiVolume = m.uiVolume,
+            uiMuted = m.uiMuted,
+        )
+    }
 
     /** The core's [AnimeshSettings] for this account's stored values. */
     fun toAnimeshSettings(): AnimeshSettings = AnimeshSettings(
@@ -531,6 +605,25 @@ data class AppConfig(
         p.setProperty("deviceId", deviceId)
         p.setProperty("soundEnabled", soundEnabled.toString())
         p.setProperty("soundVolume", soundVolume.toString())
+        p.setProperty("alert_im_enabled", alertImEnabled.toString())
+        p.setProperty("alert_group_enabled", alertGroupEnabled.toString())
+        p.setProperty("alert_offer_enabled", alertOfferEnabled.toString())
+        p.setProperty("alert_friend_online_enabled", alertFriendOnlineEnabled.toString())
+        p.setProperty("alert_toasts_enabled", alertToastsEnabled.toString())
+        p.setProperty("alert_sounds_enabled", alertSoundsEnabled.toString())
+        p.setProperty("alert_taskbar_flash_enabled", alertTaskbarFlashEnabled.toString())
+        p.setProperty("audio.music.volume", musicVolume.coerceIn(0, 100).toString())
+        p.setProperty("audio.music.muted", musicMuted.toString())
+        p.setProperty("audio.media.volume", mediaVolume.coerceIn(0, 100).toString())
+        p.setProperty("audio.media.muted", mediaMuted.toString())
+        p.setProperty("audio.voice.volume", voiceVolume.coerceIn(0, 100).toString())
+        p.setProperty("audio.voice.muted", voiceMuted.toString())
+        p.setProperty("audio.sounds.volume", soundsVolume.coerceIn(0, 100).toString())
+        p.setProperty("audio.sounds.muted", soundsMuted.toString())
+        p.setProperty("audio.ambient.volume", ambientVolume.coerceIn(0, 100).toString())
+        p.setProperty("audio.ambient.muted", ambientMuted.toString())
+        p.setProperty("audio.ui.volume", uiVolume.coerceIn(0, 100).toString())
+        p.setProperty("audio.ui.muted", uiMuted.toString())
         p.setProperty("chatLogsEnabled", chatLogsEnabled.toString())
         p.setProperty("presence_away_message", presenceAwayMessage)
         p.setProperty("presence_busy_message", presenceBusyMessage)
@@ -546,6 +639,7 @@ data class AppConfig(
         p.setProperty("renderVolumeLodFactor", renderVolumeLodFactor.toString())
         p.setProperty("drawDistance", drawDistance.toString())
         p.setProperty("showLodDebug", showLodDebug.toString())
+        p.setProperty("geometryBudgetMb", clampGeometryBudgetMb(geometryBudgetMb).toString())
         p.setProperty(PC_SHOW_RENDER_STATS_PREF_KEY, showRenderStats.toString())
         p.setProperty("shadowDetail", shadowDetail.toString())
         p.setProperty("showHudAttachments", showHudAttachments.toString())
@@ -568,6 +662,8 @@ data class AppConfig(
         p.setProperty("mediaTentativeAutoPlay", mediaTentativeAutoPlay.toString())
         p.setProperty("palette", paletteKey)
         p.setProperty("layout", layoutKey)
+        p.setProperty("custom_theme_json", customThemeJson)
+        p.setProperty("custom_theme_active", customThemeActive.toString())
         p.setProperty("crt_effects_enabled", crtEffectsEnabled.toString())
         p.setProperty("glass_effects_enabled", glassEffectsEnabled.toString())
         p.setProperty("layout.docked.enabled", dockedLayoutEnabled.toString())
@@ -591,6 +687,7 @@ data class AppConfig(
         p.setProperty("max_drawn_objects", PcRenderOptimization.clampMaxObjects(maxDrawnObjects).toString())
         p.setProperty("dynamic_resolution_enabled", dynamicResolutionEnabled.toString())
         p.setProperty("battery_saver_enabled", batterySaverEnabled.toString())
+        p.setProperty("disable_camera_constraints", disableCameraConstraints.toString())
         p.setProperty("max_avatar_complexity", pcClampMaxComplexity(maxAvatarComplexity).toString())
         p.setProperty("adaptive_quality_enabled", adaptiveQualityEnabled.toString())
         p.setProperty("vsync_mode", PcVSyncMode.byKey(vsyncModeKey).key)
@@ -611,10 +708,27 @@ data class AppConfig(
                 (cacheBucketEnabled[bucket.dirName] ?: true).toString(),
             )
         }
+        p.setProperty("protocol_auto_register_done", protocolAutoRegisterDone.toString())
         return p
     }
 
+    /** GPU geometry VBO pool budget in bytes, clamped to the supported MiB range. */
+    fun geometryBudgetBytes(): Long = clampGeometryBudgetMb(geometryBudgetMb).toLong() * 1024L * 1024L
+
+    /**
+     * Returns the parsed active [PcCustomTheme] if [customThemeActive] is true and
+     * [customThemeJson] is valid, or null otherwise (fail-open).
+     */
+    fun activeCustomTheme(): PcCustomTheme? =
+        if (customThemeActive) PcCustomThemeCodec.parsePersistedOrNull(customThemeJson) else null
+
     companion object {
+        const val GEOMETRY_BUDGET_MB_DEFAULT: Int = 96
+        const val GEOMETRY_BUDGET_MB_MIN: Int = 16
+        const val GEOMETRY_BUDGET_MB_MAX: Int = 2048
+
+        fun clampGeometryBudgetMb(mb: Int): Int = mb.coerceIn(GEOMETRY_BUDGET_MB_MIN, GEOMETRY_BUDGET_MB_MAX)
+
         val FILE: File
             get() = AppDataPaths.file("linkpoint-pc.properties")
 
@@ -630,7 +744,13 @@ data class AppConfig(
                 if (c.isLetterOrDigit() || c == '_' || c == '-' || c == '.') c else '_'
             }.joinToString("").ifBlank { "default" }
 
-        fun fromProperties(p: Properties): AppConfig = AppConfig(
+        fun fromProperties(p: Properties): AppConfig {
+            val rawCustomThemeJson = p.getProperty("custom_theme_json", "") ?: ""
+            val parsedCustomTheme = PcCustomThemeCodec.parsePersistedOrNull(rawCustomThemeJson)
+            val safeCustomThemeJson = if (parsedCustomTheme != null) rawCustomThemeJson else ""
+            val safeCustomThemeActive =
+                parsedCustomTheme != null && p.getProperty("custom_theme_active", "false") == "true"
+            return AppConfig(
             gridKey = p.getProperty("grid", "agni"),
             customUrl = p.getProperty("customUrl", ""),
             username = p.getProperty("username", ""),
@@ -643,6 +763,31 @@ data class AppConfig(
             // next save; MFA bypass tokens live in PcMfaTokenStore instead.
             soundEnabled = p.getProperty("soundEnabled", "true") != "false",
             soundVolume = p.getProperty("soundVolume", "80")?.toIntOrNull()?.coerceIn(0, 100) ?: 80,
+            alertImEnabled = p.getProperty("alert_im_enabled", "true") != "false",
+            alertGroupEnabled = p.getProperty("alert_group_enabled", "true") != "false",
+            alertOfferEnabled = p.getProperty("alert_offer_enabled", "true") != "false",
+            alertFriendOnlineEnabled = p.getProperty("alert_friend_online_enabled", "true") != "false",
+            alertToastsEnabled = p.getProperty("alert_toasts_enabled", "true") != "false",
+            alertSoundsEnabled = p.getProperty("alert_sounds_enabled", "true") != "false",
+            alertTaskbarFlashEnabled = p.getProperty("alert_taskbar_flash_enabled", "true") != "false",
+            musicVolume = p.getProperty("audio.music.volume", AudioMixerState.DEFAULT_CHANNEL_VOLUME.toString())
+                ?.toIntOrNull()?.coerceIn(0, 100) ?: AudioMixerState.DEFAULT_CHANNEL_VOLUME,
+            musicMuted = p.getProperty("audio.music.muted", "false") == "true",
+            mediaVolume = p.getProperty("audio.media.volume", AudioMixerState.DEFAULT_CHANNEL_VOLUME.toString())
+                ?.toIntOrNull()?.coerceIn(0, 100) ?: AudioMixerState.DEFAULT_CHANNEL_VOLUME,
+            mediaMuted = p.getProperty("audio.media.muted", "false") == "true",
+            voiceVolume = p.getProperty("audio.voice.volume", AudioMixerState.DEFAULT_VOICE_VOLUME.toString())
+                ?.toIntOrNull()?.coerceIn(0, 100) ?: AudioMixerState.DEFAULT_VOICE_VOLUME,
+            voiceMuted = p.getProperty("audio.voice.muted", "false") == "true",
+            soundsVolume = p.getProperty("audio.sounds.volume", AudioMixerState.DEFAULT_CHANNEL_VOLUME.toString())
+                ?.toIntOrNull()?.coerceIn(0, 100) ?: AudioMixerState.DEFAULT_CHANNEL_VOLUME,
+            soundsMuted = p.getProperty("audio.sounds.muted", "false") == "true",
+            ambientVolume = p.getProperty("audio.ambient.volume", AudioMixerState.DEFAULT_CHANNEL_VOLUME.toString())
+                ?.toIntOrNull()?.coerceIn(0, 100) ?: AudioMixerState.DEFAULT_CHANNEL_VOLUME,
+            ambientMuted = p.getProperty("audio.ambient.muted", "false") == "true",
+            uiVolume = p.getProperty("audio.ui.volume", AudioMixerState.DEFAULT_CHANNEL_VOLUME.toString())
+                ?.toIntOrNull()?.coerceIn(0, 100) ?: AudioMixerState.DEFAULT_CHANNEL_VOLUME,
+            uiMuted = p.getProperty("audio.ui.muted", "false") == "true",
             chatLogsEnabled = p.getProperty("chatLogsEnabled", "true") != "false",
             presenceAwayMessage = p.getProperty(
                 "presence_away_message",
@@ -668,6 +813,10 @@ data class AppConfig(
                 p.getProperty("drawDistance", "192")?.toIntOrNull() ?: 192,
             ),
             showLodDebug = p.getProperty("showLodDebug", "false") == "true",
+            geometryBudgetMb = clampGeometryBudgetMb(
+                p.getProperty("geometryBudgetMb", GEOMETRY_BUDGET_MB_DEFAULT.toString())?.toIntOrNull()
+                    ?: GEOMETRY_BUDGET_MB_DEFAULT,
+            ),
             showRenderStats = p.getProperty(PC_SHOW_RENDER_STATS_PREF_KEY, "false") == "true",
             shadowDetail = clampShadowDetail(
                 p.getProperty("shadowDetail", SHADOW_DETAIL_DEFAULT.toString())?.toIntOrNull()
@@ -696,6 +845,8 @@ data class AppConfig(
             mediaTentativeAutoPlay = p.getProperty("mediaTentativeAutoPlay", "true") != "false",
             paletteKey = PcPalettes.byKey(p.getProperty("palette", "ink")).key,
             layoutKey = PcLayoutPacks.byKey(p.getProperty("layout", "polished")).key,
+            customThemeJson = safeCustomThemeJson,
+            customThemeActive = safeCustomThemeActive,
             crtEffectsEnabled = p.getProperty("crt_effects_enabled", "true") != "false",
             glassEffectsEnabled = p.getProperty("glass_effects_enabled", "true") != "false",
             dockedLayoutEnabled = p.getProperty("layout.docked.enabled", "true") != "false",
@@ -739,6 +890,7 @@ data class AppConfig(
             ),
             dynamicResolutionEnabled = p.getProperty("dynamic_resolution_enabled", "true") != "false",
             batterySaverEnabled = p.getProperty("battery_saver_enabled", "false") == "true",
+            disableCameraConstraints = p.getProperty("disable_camera_constraints", "false") == "true",
             maxAvatarComplexity = pcClampMaxComplexity(
                 p.getProperty("max_avatar_complexity", QUICK_MAX_COMPLEXITY_DEFAULT.toString())?.toIntOrNull()
                     ?: QUICK_MAX_COMPLEXITY_DEFAULT,
@@ -778,7 +930,9 @@ data class AppConfig(
             cacheBucketEnabled = PcCacheBucket.entries.associate { bucket ->
                 bucket.dirName to (p.getProperty("cache_bucket_${bucket.dirName}", "true") != "false")
             },
+            protocolAutoRegisterDone = p.getProperty("protocol_auto_register_done", "false") == "true",
         )
+        }
 
         private data class CachedConfig(
             val config: AppConfig,

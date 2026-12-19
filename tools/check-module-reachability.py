@@ -32,10 +32,6 @@ VALID_CATEGORIES = {"blocked-on-base", "test-mirror", "spec-seam"}
 # in VALID_CATEGORIES and a concise explanation.
 ALLOWLIST: dict[str, tuple[str, str]] = {
     # Blocked on missing linkpoint-base verbs / animation subsystems
-    "PcNotecardEncoder.kt": (
-        "blocked-on-base",
-        "Waiting on linkpoint-base notecard upload verb before wiring into the bridge.",
-    ),
     "AnimConstraints.kt": (
         "blocked-on-base",
         "Waiting on linkpoint-base animation rig/skeleton subsystem before live wiring.",
@@ -43,10 +39,6 @@ ALLOWLIST: dict[str, tuple[str, str]] = {
     "AnimSlerp.kt": (
         "blocked-on-base",
         "Waiting on linkpoint-base animation blending/skeleton subsystem before live wiring.",
-    ),
-    "PcRlvaUiGates.kt": (
-        "blocked-on-base",
-        "Waiting on linkpoint-base RlvaEngine (U-67) before wiring desktop RLVa UI gates.",
     ),
     # Intentional CPU test mirrors for GLSL shaders verified in SelfTest.kt
     "PcWaterCaustics.kt": (
@@ -73,10 +65,6 @@ ALLOWLIST: dict[str, tuple[str, str]] = {
     "FilamentVersion.kt": (
         "spec-seam",
         "Filament 1.81.0 version pin and material-version contract for future WinUI 3 shell.",
-    ),
-    "PcMoreScreens.kt": (
-        "spec-seam",
-        "Android More-hub screen/section parity contract for future WinUI 3 shell.",
     ),
     "PcStreamingCache.kt": (
         "spec-seam",

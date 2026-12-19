@@ -55,10 +55,11 @@ import kotlin.math.min
  * NOT in this chunk (later chunks): the lazy-flush shape (a
  * pressure-independent 30 s unreferenced-eviction trigger would
  * re-fetch on re-entry and needs its own call), fetch priority by
- * virtual size (the fetcher has no per-face pixel area), the
- * 2-uploads-per-frame cap the Android `GpuTextures` carries (the
- * bridge uploads on demand in `SceneRenderer.glTexture`, so a burst
- * can still stall one frame — follow-up, not silently assumed present).
+ * virtual size (the fetcher has no per-face pixel area). The
+ * 2-uploads-per-frame cap ([TextureEviction.DEFAULT_MAX_UPLOADS_PER_FRAME])
+ * is now active via `GpuTextureStore.canUpload()` and enforced in
+ * `SceneRenderer.glTexture` so texture arrival bursts do not stall a
+ * single frame.
  * LOD policy is NOT in this list any more: it landed in mirror cycle
  * 13 (`MeshLod` resolver + `MeshLodFetcher` + `SceneRenderer`
  * mesh-cache keyed by (asset, LOD)).
@@ -72,6 +73,9 @@ object TextureEviction {
      * key), not hard-wired as parity.
      */
     const val DEFAULT_BUDGET_BYTES: Long = 256L * 1024 * 1024
+
+    /** Default per-frame cap on new GPU texture uploads to prevent frame stalls during bursts. */
+    const val DEFAULT_MAX_UPLOADS_PER_FRAME: Int = 2
 
     /** One uploaded texture as the policy sees it. */
     class Entry(val id: Uuid, val bytes: Long, val lastUsedFrame: Long)
@@ -149,9 +153,16 @@ object TextureEviction {
  */
 class GpuTextureStore(
     private val budgetBytes: Long = TextureEviction.DEFAULT_BUDGET_BYTES,
+    private val maxUploadsPerFrame: Int = TextureEviction.DEFAULT_MAX_UPLOADS_PER_FRAME,
     private val onDelete: (Int) -> Unit = {},
 ) {
-    private val ids = HashMap<Uuid, Int>()
+    /**
+     * Insertion order preserves admission order so [TextureEviction.selectVictims]'s
+     * stable sort breaks equal `lastUsedFrame` ties deterministically without a
+     * separate sequence map. Re-admitting an existing key in [record] removes and
+     * re-inserts it to move it to the back of admission order.
+     */
+    private val ids = LinkedHashMap<Uuid, Int>()
     private val bytes = HashMap<Uuid, Long>()
     /**
      * The fetched texture width remembered at upload (design §6, E-3
@@ -165,18 +176,9 @@ class GpuTextureStore(
     private val widths = HashMap<Uuid, Int>()
     private val lastUsed = HashMap<Uuid, Long>()
     private val usedThisFrame = HashSet<Uuid>()
-    /**
-     * Admission sequence: breaks lastUsedFrame ties in insertion
-     * order. The policy's `sortedBy` is stable, but a bare
-     * `HashMap.keys` order is NOT insertion order — without this the
-     * victim among same-frame textures would depend on hash buckets.
-     * (The Android `GpuTextures` has the same HashMap shape and the
-     * same latent nondeterminism; this store closes it.)
-     */
-    private val seq = HashMap<Uuid, Long>()
-    private var nextSeq = 0L
     private var frame = 0L
     private var bytesUsed = 0L
+    private var uploadsThisFrame = 0
 
     /** Uploaded textures currently held, for diagnostics. */
     val textureCount: Int get() = ids.size
@@ -185,9 +187,13 @@ class GpuTextureStore(
     /** Frames seen (advanced by [beginFrame]); the policy's clock. */
     val frameCount: Long get() = frame
 
+    /** True while another new texture upload is permitted in the current frame. */
+    fun canUpload(): Boolean = uploadsThisFrame < maxUploadsPerFrame
+
     /** Called once per frame so a burst of arrivals does not stall one frame. */
     fun beginFrame() {
         usedThisFrame.clear()
+        uploadsThisFrame = 0
         frame++
     }
 
@@ -224,27 +230,12 @@ class GpuTextureStore(
      * order as the Android `GpuTextures.get` (`evictFor` then upload).
      */
     fun evictFor(incomingBytes: Long): List<Uuid> {
-        var over = bytesUsed + incomingBytes - budgetBytes
-        if (over <= 0L) return emptyList()
-        val eligible = ArrayList<Uuid>()
-        for (id in ids.keys) {
-            if (id !in usedThisFrame) eligible += id
-        }
-        if (eligible.isEmpty()) return emptyList()
-        eligible.sortWith { a, b ->
-            val frameCmp = (lastUsed[a] ?: 0L).compareTo(lastUsed[b] ?: 0L)
-            if (frameCmp != 0) frameCmp else (seq[a] ?: 0L).compareTo(seq[b] ?: 0L)
-        }
-        val victims = ArrayList<Uuid>()
-        for (victim in eligible) {
-            if (over <= 0L) break
-            victims += victim
+        if (incomingBytes <= budgetBytes - bytesUsed) return emptyList()
+        val victims = TextureEviction.selectVictims(entries(), incomingBytes, budgetBytes, usedThisFrame)
+        for (victim in victims) {
             ids.remove(victim)?.let(onDelete)
-            val removedBytes = bytes.remove(victim) ?: 0L
-            bytesUsed -= removedBytes
-            over -= removedBytes
+            bytesUsed -= bytes.remove(victim) ?: 0L
             lastUsed.remove(victim)
-            seq.remove(victim)
             widths.remove(victim)
         }
         return victims
@@ -258,20 +249,24 @@ class GpuTextureStore(
      */
     fun record(id: Uuid, glId: Int, dataBytes: Long, width: Int? = null) {
         // Defensive: a re-admission over an existing entry replaces
-        // the old bytes instead of double-counting them.
+        // the old bytes instead of double-counting them, and removing
+        // before re-inserting moves it to the back of LinkedHashMap
+        // admission order for deterministic tie-breaking.
         bytes[id]?.let { bytesUsed -= it }
+        ids.remove(id)
         ids[id] = glId
         bytes[id] = dataBytes
         if (width != null) widths[id] = width else widths.remove(id)
         lastUsed[id] = frame
         usedThisFrame += id
-        seq[id] = nextSeq++
         bytesUsed += dataBytes
+        uploadsThisFrame++
     }
 
     /** Drop all accounting without deleting GL handles (context rebuild). */
     fun clear() {
-        ids.clear(); bytes.clear(); lastUsed.clear(); usedThisFrame.clear(); seq.clear(); widths.clear(); bytesUsed = 0L
+        ids.clear(); bytes.clear(); lastUsed.clear(); usedThisFrame.clear(); widths.clear()
+        bytesUsed = 0L; uploadsThisFrame = 0
     }
 
     /** Delete every held GL handle, then drop all accounting. */
@@ -279,6 +274,9 @@ class GpuTextureStore(
         for (glId in ids.values) onDelete(glId)
         clear()
     }
+
+    private fun entries(): List<TextureEviction.Entry> =
+        ids.keys.map { id -> TextureEviction.Entry(id, bytes[id] ?: 0L, lastUsed[id] ?: 0L) }
 }
 
 /**

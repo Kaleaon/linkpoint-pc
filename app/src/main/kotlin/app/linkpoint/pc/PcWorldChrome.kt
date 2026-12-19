@@ -311,6 +311,7 @@ object PcWorldToolsMenu {
     fun entries(developerMode: Boolean = DEVELOPER_MODE): List<PcToolsMenuEntry> = buildList {
         add(PcToolsMenuEntry("camera", "Camera", "camera", "Camera", enabled = true))
         add(PcToolsMenuEntry("search", "Search", "search", "Search", enabled = true))
+        add(PcToolsMenuEntry("snapshot", "Snapshot", "snapshot", "Snapshot", enabled = true))
         add(PcToolsMenuEntry("photo", "Photo", "photo_tools", "Photo tools", enabled = true))
         add(PcToolsMenuEntry("gestures", "Gestures", "text_mode", "Text mode", enabled = true))
         add(
@@ -321,8 +322,7 @@ object PcWorldToolsMenu {
         )
         add(
             PcToolsMenuEntry(
-                "rlva", "RLVa", null, null, enabled = false,
-                disabledReason = "No RLVa panel on Windows — the RLVa gate is a check hook only (Omnifilter / Director).",
+                "rlva", "RLVa", "rlva", "RLVa", enabled = true,
             ),
         )
         if (developerMode) {

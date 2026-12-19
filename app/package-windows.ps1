@@ -25,7 +25,9 @@ param(
     [string]$TimestampUrl = $(if ($env:WINDOWS_SIGN_TIMESTAMP_URL) { $env:WINDOWS_SIGN_TIMESTAMP_URL } else { "http://timestamp.digicert.com" }),
     [switch]$RequireSigning,
     [switch]$AllowUntrustedRoot,
-    [switch]$SkipInstaller
+    [switch]$SkipInstaller,
+    [string]$BudgetsPath = "",
+    [string]$SizeReportOut = ""
 )
 $ErrorActionPreference = "Stop"
 
@@ -98,8 +100,11 @@ $CdsWorkDir = Join-Path $DistDir "appcds-work"
 if (Test-Path $DistDir) { Remove-Item -Recurse -Force $DistDir }
 New-Item -ItemType Directory -Force $InputDir, $CdsWorkDir | Out-Null
 
-# jpackage input: the app jar plus every dependency jar, flat.
+# jpackage input: the app jar, native XInput DLL, and every dependency jar, flat.
 Copy-Item (Join-Path $AppDir "build\linkpoint-pc.jar") $InputDir
+$xinputDll = Join-Path $AppDir "build\linkpoint-xinput.dll"
+if (-not (Test-Path $xinputDll)) { throw "Native XInput DLL not found: $xinputDll (run app/build-windows.ps1 first)" }
+Copy-Item $xinputDll $InputDir
 Get-ChildItem (Join-Path $AppDir ".deps\*.jar") | Copy-Item -Destination $InputDir
 
 # Build a minimal JDK 21 runtime image via jlink containing only the modules
@@ -158,6 +163,7 @@ foreach ($requiredMod in @("java.desktop", "jdk.crypto.ec", "java.xml", "java.ne
     --main-jar linkpoint-pc.jar `
     --main-class app.linkpoint.pc.MainKt `
     --java-options "-Duser.dir=`$APPDIR\.." `
+    --java-options "-Djava.library.path=`$APPDIR" `
     --java-options "-Xshare:auto" `
     --java-options "-XX:SharedArchiveFile=`$APPDIR\linkpoint-pc.jsa" `
     --vendor "Linkpoint" `
@@ -264,9 +270,9 @@ echo Rollback failed. See update-apply.log for details.
 pause
 exit /b 1
 :launch
-if exist "LinkpointPC.exe" (start "" "LinkpointPC.exe" & exit /b 0)
+if exist "LinkpointPC.exe" (start "" "LinkpointPC.exe" %* & exit /b 0)
 if exist "jre\bin\javaw.exe" (
-  start "" "jre\bin\javaw.exe" -cp "app\linkpoint-pc.jar;app\lib\*" app.linkpoint.pc.MainKt
+  start "" "jre\bin\javaw.exe" -Djava.library.path=app -cp "app\linkpoint-pc.jar;app\lib\*" app.linkpoint.pc.MainKt %*
   exit /b 0
 )
 echo LinkpointPC.exe not found next to this file.
@@ -352,5 +358,65 @@ if ($violations.Count -gt 0) {
 }
 
 $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+
+# Measure JAR, jpackage app-image, and release zip sizes and enforce the
+# versioned package_sizes_mb budgets before publication.
+function Get-PathSizeMb {
+    param([Parameter(Mandatory = $true)][string]$TargetPath)
+    if (-not (Test-Path $TargetPath)) { throw "Size check target not found: $TargetPath" }
+    $item = Get-Item $TargetPath
+    if ($item.PSIsContainer) {
+        $bytes = (Get-ChildItem -Path $TargetPath -Recurse -File | Measure-Object -Property Length -Sum).Sum
+    } else {
+        $bytes = $item.Length
+    }
+    if (-not $bytes) { $bytes = 0 }
+    return [Math]::Round($bytes / 1MB, 3)
+}
+
+$jarFile = Join-Path $AppDir "build\linkpoint-pc.jar"
+$jarSizeMb = Get-PathSizeMb -TargetPath $jarFile
+$imageSizeMb = Get-PathSizeMb -TargetPath $ImageDir
+$zipSizeMb = Get-PathSizeMb -TargetPath $zip
+
+$sizeReport = [ordered]@{
+    schema_version = 1
+    suite          = "package_sizes_mb"
+    metrics        = [ordered]@{
+        app_jar_mb            = $jarSizeMb
+        jpackage_app_image_mb = $imageSizeMb
+        release_zip_mb        = $zipSizeMb
+    }
+}
+$reportPath = if ($SizeReportOut) { $SizeReportOut } else { Join-Path $DistDir "package-sizes.json" }
+$sizeReport | ConvertTo-Json -Depth 4 | Set-Content -Path $reportPath -Encoding UTF8
+Write-Host "SIZE_REPORT=$reportPath (jar=${jarSizeMb}MB, app_image=${imageSizeMb}MB, zip=${zipSizeMb}MB)"
+
+$effectiveBudgetsPath = if ($BudgetsPath) { $BudgetsPath } else { Join-Path $RepoDir "benchmarks\budgets.json" }
+if (-not (Test-Path $effectiveBudgetsPath)) {
+    throw "Package size budgets file not found: $effectiveBudgetsPath"
+}
+$budgetsJson = Get-Content -Path $effectiveBudgetsPath -Raw | ConvertFrom-Json
+$sizeBudgets = $budgetsJson.suites.package_sizes_mb
+$sizeViolations = New-Object System.Collections.Generic.List[string]
+foreach ($kv in $sizeReport.metrics.GetEnumerator()) {
+    $metric = $kv.Key
+    $measured = [double]$kv.Value
+    $rule = $sizeBudgets.$metric
+    if ($null -eq $rule) { continue }
+    $baseline = [double]$rule.baseline
+    $tolPct = [double]$rule.tolerance_pct
+    $minBudget = if ($null -ne $rule.min_budget) { [double]$rule.min_budget } else { 0.0 }
+    $limit = [Math]::Max($baseline * (1.0 + ($tolPct / 100.0)), $minBudget)
+    if ($measured -gt $limit) {
+        $sizeViolations.Add("${metric}: measured ${measured} MB exceeds budget $([Math]::Round($limit, 3)) MB (baseline ${baseline} MB, +${tolPct}%)")
+    } else {
+        Write-Host "SIZE OK: ${metric} = ${measured} MB (limit $([Math]::Round($limit, 3)) MB)"
+    }
+}
+if ($sizeViolations.Count -gt 0) {
+    throw "Package size budget gate failed: $($sizeViolations -join '; ')"
+}
+
 Write-Host "ZIP=$zip"
 Write-Host "SHA256=$sha"

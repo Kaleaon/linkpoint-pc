@@ -8,8 +8,34 @@
 #   BASE_SEED   linkpoint-base checkout   (default: ../../linkpoint-repos-work/base-seed sibling)
 #   KOTLINC     kotlinc binary
 #   JAVA_HOME   JDK 21 home
-#   DEPS_DIR    folder holding the three dependency jars (downloaded if absent)
+#   DEPS_DIR    folder holding the dependency jars from app/deps.sha256 (downloaded if absent)
 set -euo pipefail
+
+# Optional CLI flags: --benchmark [--benchmark-out <path>]
+RUN_BENCHMARK="${RUN_BENCHMARK:-0}"
+BENCHMARK_OUT="${BENCHMARK_OUT:-}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --benchmark)
+      RUN_BENCHMARK=1
+      shift
+      ;;
+    --benchmark-out)
+      BENCHMARK_OUT="${2:?--benchmark-out requires a path}"
+      RUN_BENCHMARK=1
+      shift 2
+      ;;
+    --benchmark-out=*)
+      BENCHMARK_OUT="${1#--benchmark-out=}"
+      RUN_BENCHMARK=1
+      shift
+      ;;
+    *)
+      echo "ERROR: unknown build.sh argument: $1" >&2
+      exit 2
+      ;;
+  esac
+done
 
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPOS_WORK="$(cd "$APP_DIR/../../.." && pwd)"   # linkpoint-repos-work/
@@ -66,9 +92,11 @@ fetch_and_verify() { # expected-sha256 name maven-path
 }
 
 jar_count=0
+CP=""
 while IFS= read -r raw_line || [ -n "$raw_line" ]; do
   line="${raw_line%$'\r'}"
-  # Skip blank lines and comments.
+  # Skip blank/whitespace-only lines and comments.
+  line="${line#"${line%%[![:space:]]*}"}"
   case "$line" in
     ""|\#*) continue ;;
   esac
@@ -85,6 +113,7 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
   case "$name" in
     *.jar)
       fetch_and_verify "$expected_sha" "$name" "$source"
+      CP="${CP:+$CP:}$DEPS_DIR/$name"
       jar_count=$((jar_count + 1))
       ;;
   esac
@@ -94,8 +123,6 @@ if [ "$jar_count" -eq 0 ]; then
   echo "ERROR: no JAR entries found in $MANIFEST" >&2
   exit 1
 fi
-
-CP="$DEPS_DIR/kotlinx-coroutines-core-jvm-1.10.2.jar:$DEPS_DIR/kotlinx-serialization-core-jvm-1.8.1.jar:$DEPS_DIR/kotlinx-serialization-json-jvm-1.8.1.jar:$DEPS_DIR/atomicfu-jvm-0.29.0.jar:$DEPS_DIR/kotlinx-datetime-jvm-0.8.0.jar:$DEPS_DIR/lwjgl-3.3.6.jar:$DEPS_DIR/lwjgl-3.3.6-natives-linux.jar:$DEPS_DIR/lwjgl-opengl-3.3.6.jar:$DEPS_DIR/lwjgl-openal-3.3.6.jar:$DEPS_DIR/lwjgl-openal-3.3.6-natives-linux.jar:$DEPS_DIR/lwjgl-stb-3.3.6.jar:$DEPS_DIR/lwjgl-stb-3.3.6-natives-linux.jar:$DEPS_DIR/lwjgl-jawt-3.3.6.jar:$DEPS_DIR/lwjgl3-awt-0.2.1.jar:$DEPS_DIR/webrtc-java-1.0.2.jar:$DEPS_DIR/webrtc-java-1.0.2-windows-x86_64.jar:$DEPS_DIR/jna-5.15.0.jar:$DEPS_DIR/jna-platform-5.15.0.jar"
 
 # The base gained a javaMain intermediate source set after M5.2 (the
 # JVM/Android-shared actuals: UrlConnectionHttp, JvmUdpSocket, the
@@ -134,4 +161,10 @@ if [ "${SKIP_SELFTEST:-0}" = "1" ]; then
 else
   echo "Running selftest (no network)…"
   java -cp "$OUT_DIR/linkpoint-pc.jar:$CP" app.linkpoint.pc.MainKt --selftest
+fi
+
+if [ "$RUN_BENCHMARK" = "1" ]; then
+  BENCH_TARGET="${BENCHMARK_OUT:-$OUT_DIR/jvm-benchmark.json}"
+  echo "Running headless JVM benchmark (output: $BENCH_TARGET)…"
+  java -cp "$OUT_DIR/linkpoint-pc.jar:$CP" app.linkpoint.pc.MainKt --benchmark --json-out "$BENCH_TARGET"
 fi

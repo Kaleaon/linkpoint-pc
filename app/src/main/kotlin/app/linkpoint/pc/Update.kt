@@ -147,13 +147,32 @@ fun isNewerVersion(remote: String, local: String): Boolean {
     return false
 }
 
+private val THREAD_LOCAL_SHA256: ThreadLocal<MessageDigest> =
+    ThreadLocal.withInitial { MessageDigest.getInstance("SHA-256") }
+
+private val HEX_DIGITS: CharArray = "0123456789abcdef".toCharArray()
+
+private fun bytesToLowerHex(bytes: ByteArray): String {
+    val chars = CharArray(bytes.size * 2)
+    for (i in bytes.indices) {
+        val v = bytes[i].toInt() and 0xFF
+        chars[i * 2] = HEX_DIGITS[v ushr 4]
+        chars[i * 2 + 1] = HEX_DIGITS[v and 0x0F]
+    }
+    return String(chars)
+}
+
 /** Lowercase hex SHA-256 of [bytes]. */
-fun sha256Hex(bytes: ByteArray): String =
-    MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+fun sha256Hex(bytes: ByteArray): String {
+    val digest = THREAD_LOCAL_SHA256.get()
+    digest.reset()
+    return bytesToLowerHex(digest.digest(bytes))
+}
 
 /** Lowercase hex SHA-256 of a file, streamed. */
 fun sha256Hex(file: File): String {
-    val digest = MessageDigest.getInstance("SHA-256")
+    val digest = THREAD_LOCAL_SHA256.get()
+    digest.reset()
     file.inputStream().buffered().use { input ->
         val buf = ByteArray(64 * 1024)
         while (true) {
@@ -162,7 +181,7 @@ fun sha256Hex(file: File): String {
             digest.update(buf, 0, n)
         }
     }
-    return digest.digest().joinToString("") { "%02x".format(it) }
+    return bytesToLowerHex(digest.digest())
 }
 
 object Updater {
@@ -171,6 +190,13 @@ object Updater {
     private const val MAX_REDIRECT_HOPS = 5
     private val REDIRECT_STATUS_CODES: Set<Int> = setOf(301, 302, 303, 307, 308)
 
+    internal fun readBoundedMetadata(stream: java.io.InputStream, declaredLength: Long): String =
+        PcBoundedHttp.readBoundedBytes(
+            stream,
+            declaredLength = declaredLength,
+            maxBytes = PcBoundedHttp.MAX_UPDATE_METADATA_BYTES.toLong(),
+        ).decodeToString()
+
     /** GET the manifest; null on any network or parse failure. */
     fun fetchLatest(manifestUrl: String = UPDATE_MANIFEST_URL): UpdateInfo? = try {
         val conn = openGet(manifestUrl, allowedHosts = UPDATE_METADATA_ALLOWED_HOSTS)
@@ -178,7 +204,10 @@ object Updater {
             if (conn.responseCode != 200) {
                 null
             } else {
-                parseUpdateManifest(conn.inputStream.bufferedReader().use { it.readText() })
+                val body = conn.inputStream.use { stream ->
+                    readBoundedMetadata(stream, conn.contentLengthLong)
+                }
+                parseUpdateManifest(body)
             }
         } finally {
             conn.disconnect()
@@ -199,7 +228,10 @@ object Updater {
             if (conn.responseCode != 200) {
                 null
             } else {
-                parsePcReleaseJson(conn.inputStream.bufferedReader().use { it.readText() })
+                val body = conn.inputStream.use { stream ->
+                    readBoundedMetadata(stream, conn.contentLengthLong)
+                }
+                parsePcReleaseJson(body)
             }
         } finally {
             conn.disconnect()
@@ -693,6 +725,11 @@ fun pcUpdateStatusText(state: PcUpdateState): String = when (state) {
  *    re-checks.
  *  - [busy] blocks overlapping check/download, mirroring Android.
  */
+/** Whether the update gate dialog should open once a newer release is found:
+ *  manual checks always prompt; automatic checks respect [canShowPrompt]. */
+fun shouldShowUpdateGatePrompt(manual: Boolean, canShowPrompt: Boolean): Boolean =
+    manual || canShowPrompt
+
 class PcUpdateController(
     private val getConfig: () -> AppConfig,
     private val saveConfig: (AppConfig) -> Unit,
@@ -712,13 +749,18 @@ class PcUpdateController(
         return nowMs - last >= AUTO_CHECK_INTERVAL_MS
     }
 
-    /** Automatic check (O-C76-4): call once, at login-window show, on a daemon thread — never blocks login. */
-    fun checkAuto(owner: java.awt.Component?) {
+    /** Automatic check (O-C76-4): call once, at login-window show, on a daemon thread — never blocks login.
+     *  [canShowPrompt] is evaluated on the EDT before opening the update gate dialog so async checks
+     *  do not interrupt an active login or pop up after the login window closes. */
+    fun checkAuto(
+        owner: java.awt.Component?,
+        canShowPrompt: () -> Boolean = { true },
+    ) {
         if (busy()) return
         val now = System.currentTimeMillis()
         if (!shouldAutoCheck(now)) return
         saveConfig(getConfig().copy(updateLastCheckMs = now))
-        runCheck(owner, manual = false)
+        runCheck(owner, manual = false, canShowPrompt = canShowPrompt)
     }
 
     /** Manual check: ignores the throttle and the skip list. Wired to both "Check for Updates" buttons. */
@@ -752,7 +794,11 @@ class PcUpdateController(
         if (listener != null) SwingUtilities.invokeLater { listener(next) }
     }
 
-    private fun runCheck(owner: java.awt.Component?, manual: Boolean) {
+    private fun runCheck(
+        owner: java.awt.Component?,
+        manual: Boolean,
+        canShowPrompt: () -> Boolean = { true },
+    ) {
         setState(PcUpdateState.Checking)
         Thread {
             val release = Updater.fetchBestRelease()
@@ -780,15 +826,16 @@ class PcUpdateController(
                         if (manual) {
                             JOptionPane.showMessageDialog(
                                 owner,
-                                "You're up to date — this is Linkpoint $LINKPOINT_PC_VERSION, the newest release.",
-                                "Check for Updates", JOptionPane.INFORMATION_MESSAGE,
+                                "You're up to date — this is Linkpoint $LINKPOINT_PC_VERSION, the newest release.",pcStr("pc.ui.check_for_updates"), JOptionPane.INFORMATION_MESSAGE,
                             )
                         }
                     }
                     skipped && !manual -> setState(PcUpdateState.Idle)
                     else -> {
                         setState(PcUpdateState.Available(release, LINKPOINT_PC_VERSION))
-                        showUpdateGateDialog(owner, release)
+                        if (shouldShowUpdateGatePrompt(manual = manual, canShowPrompt = canShowPrompt())) {
+                            showUpdateGateDialog(owner, release)
+                        }
                     }
                 }
             }
@@ -1083,7 +1130,7 @@ private fun downloadAndApply(
         javax.swing.SwingUtilities.getWindowAncestor(owner) as? java.awt.Frame,
         "Updating Linkpoint", true,
     )
-    dialog.contentPane.add(JLabel("  Downloading Linkpoint ${info.version}…  "), java.awt.BorderLayout.NORTH)
+    dialog.contentPane.add(locLabel("pc.tpl.downloading_update", info.version), java.awt.BorderLayout.NORTH)
     dialog.contentPane.add(bar, java.awt.BorderLayout.SOUTH)
     dialog.setSize(360, 90)
     dialog.setLocationRelativeTo(owner)
