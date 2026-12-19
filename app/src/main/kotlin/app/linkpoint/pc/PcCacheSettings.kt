@@ -50,7 +50,7 @@ class PcCacheSettingsSection(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val onStatus: (String) -> Unit,
 ) {
-    private val limitField = JTextField(8)
+    private val limitField = PcAccessibleControls.accessibleTextField("Total cache limit (MB)", columns = 8)
     private val bucketBoxes: Map<PcCacheBucket, JCheckBox> =
         PcCacheBucket.entries.associateWith { JCheckBox(it.label) }
     private val bucketClearButtons: Map<PcCacheBucket, JButton> =
@@ -263,10 +263,11 @@ class PcCacheSettingsSection(
     fun addRows(srow: (Int, JComponent) -> Unit, firstRow: Int): Int {
         var row = firstRow
         srow(row++, JLabel(PcStrings.desktop("Cache — disk cache (streaming cache)")))
-        val limitRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        limitRow.add(JLabel(PcStrings.desktop("Total cache limit (MB):")))
-        limitRow.add(limitField)
-        limitRow.add(JLabel(PcStrings.desktop("(256–102400, default 2048)")))
+        val limitRow = PcAccessibleControls.accessibleFormRow(
+            PcStrings.desktop("Total cache limit (MB):"),
+            limitField,
+            JLabel(PcStrings.desktop("(256–102400, default 2048)")),
+        )
         srow(row++, limitRow)
         val presetsRow = JPanel(FlowLayout(FlowLayout.LEFT))
         for ((label, mb) in PRESETS) {
