@@ -941,7 +941,12 @@ data class AppConfig(
             val fileKey: Any?,
             val sequence: Long = 0L,
             val pendingAsyncWrite: Boolean = false,
-        )
+        ) {
+            fun matches(attrs: BasicFileAttributes): Boolean =
+                lastModifiedTime == attrs.lastModifiedTime() &&
+                    size == attrs.size() &&
+                    fileKey == attrs.fileKey()
+        }
 
         private data class PendingWrite(
             val path: Path,
@@ -1071,6 +1076,29 @@ data class AppConfig(
         /** Test-only counter of atomic disk writes performed by [AppConfig]. */
         internal fun diskWriteCountForTest(): Long = diskWriteCount.get()
 
+        private fun loadAndCacheFromDisk(
+            path: Path,
+            attrs: BasicFileAttributes,
+            removeOnFailure: Boolean,
+        ): AppConfig {
+            val p = Properties()
+            val loaded = runCatching {
+                Files.newInputStream(path).use { p.load(it) }
+            }.isSuccess
+            val parsed = fromProperties(p)
+            if (loaded) {
+                cache[path] = CachedConfig(
+                    config = parsed,
+                    lastModifiedTime = attrs.lastModifiedTime(),
+                    size = attrs.size(),
+                    fileKey = attrs.fileKey(),
+                )
+            } else if (removeOnFailure) {
+                cache.remove(path)
+            }
+            return parsed
+        }
+
         fun load(file: File = FILE): AppConfig {
             val path = canonicalPath(file)
             val isDefault = path == canonicalPath(FILE)
@@ -1093,20 +1121,7 @@ data class AppConfig(
                         )
                         return defaults
                     }
-                    val p = Properties()
-                    val loaded = runCatching {
-                        Files.newInputStream(path).use { p.load(it) }
-                    }.isSuccess
-                    val parsed = fromProperties(p)
-                    if (loaded) {
-                        cache[path] = CachedConfig(
-                            config = parsed,
-                            lastModifiedTime = attrs.lastModifiedTime(),
-                            size = attrs.size(),
-                            fileKey = attrs.fileKey(),
-                        )
-                    }
-                    return parsed
+                    return loadAndCacheFromDisk(path, attrs, removeOnFailure = false)
                 }
             }
             // Custom file path (e.g. SelfTest temp files): isolate per canonical
@@ -1117,14 +1132,7 @@ data class AppConfig(
                 cache.remove(path)
                 return AppConfig()
             }
-            val lastModifiedTime = attrs.lastModifiedTime()
-            val size = attrs.size()
-            val fileKey = attrs.fileKey()
-            if (cachedEntry != null &&
-                cachedEntry.lastModifiedTime == lastModifiedTime &&
-                cachedEntry.size == size &&
-                cachedEntry.fileKey == fileKey
-            ) {
+            if (cachedEntry != null && cachedEntry.matches(attrs)) {
                 return cachedEntry.config
             }
             synchronized(loadLock) {
@@ -1137,32 +1145,10 @@ data class AppConfig(
                     cache.remove(path)
                     return AppConfig()
                 }
-                val curModifiedTime = currentAttrs.lastModifiedTime()
-                val curSize = currentAttrs.size()
-                val curFileKey = currentAttrs.fileKey()
-                if (entry != null &&
-                    entry.lastModifiedTime == curModifiedTime &&
-                    entry.size == curSize &&
-                    entry.fileKey == curFileKey
-                ) {
+                if (entry != null && entry.matches(currentAttrs)) {
                     return entry.config
                 }
-                val p = Properties()
-                val loaded = runCatching {
-                    Files.newInputStream(path).use { p.load(it) }
-                }.isSuccess
-                val parsed = fromProperties(p)
-                if (loaded) {
-                    cache[path] = CachedConfig(
-                        config = parsed,
-                        lastModifiedTime = curModifiedTime,
-                        size = curSize,
-                        fileKey = curFileKey,
-                    )
-                } else {
-                    cache.remove(path)
-                }
-                return parsed
+                return loadAndCacheFromDisk(path, currentAttrs, removeOnFailure = true)
             }
         }
     }

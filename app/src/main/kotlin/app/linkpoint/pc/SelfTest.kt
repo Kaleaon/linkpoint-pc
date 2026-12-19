@@ -32440,6 +32440,29 @@ object SelfTest {
                     fromDisk.deviceId == "dev-async" &&
                     writesPerformed in 1L..totalSaves.toLong())
 
+            val badReadFile = File(dir, "config-bad-read.properties")
+            badReadFile.writeText("username=StaleOne\nsoundVolume=44\n")
+            val originalMtime = java.nio.file.Files.getLastModifiedTime(badReadFile.toPath())
+            val cachedBeforeFailure = AppConfig.load(badReadFile)
+            // Malformed \uXXXX escape causes Properties.load to throw IllegalArgumentException
+            // while the file remains a regular file with changed attributes.
+            badReadFile.writeText("username=\\uZZZZ\n")
+            val afterFailedRead = AppConfig.load(badReadFile)
+            // Overwrite in-place with the exact same byte length and original mtime; if the
+            // stale cache entry was not evicted on failure, AppConfig.load would hit the stale
+            // cached snapshot instead of reading the fresh contents.
+            badReadFile.writeText("username=FreshTwo\nsoundVolume=55\n")
+            java.nio.file.Files.setLastModifiedTime(badReadFile.toPath(), originalMtime)
+            val afterRecovery = AppConfig.load(badReadFile)
+            check("appconfig async: failed read on a custom path evicts the stale cache entry",
+                cachedBeforeFailure.username == "StaleOne" &&
+                    cachedBeforeFailure.soundVolume == 44 &&
+                    afterFailedRead.username.isEmpty() &&
+                    afterFailedRead.soundVolume == AppConfig().soundVolume &&
+                    afterRecovery !== cachedBeforeFailure &&
+                    afterRecovery.username == "FreshTwo" &&
+                    afterRecovery.soundVolume == 55)
+
             check("appcds: runAppCdsWarmup completes deterministically with exit code 0",
                 runAppCdsWarmup() == 0)
         } finally {
