@@ -57,11 +57,15 @@ import app.linkpoint.core.macro.MacroSource
 import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.Friend
+import app.linkpoint.core.model.FriendRights
 import app.linkpoint.core.model.GroupChatInvite
 import app.linkpoint.core.model.GroupInfo
+import app.linkpoint.core.model.GroupMember
 import app.linkpoint.core.model.GroupNotice
 import app.linkpoint.core.model.GroupNoticeAttachment
 import app.linkpoint.core.model.GroupNoticeSummary
+import app.linkpoint.core.model.GroupProfile
+import app.linkpoint.core.model.GroupRole
 import app.linkpoint.core.mute.MuteType
 import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.InventoryItem
@@ -3032,6 +3036,28 @@ object SelfTest {
                 offerTitle(PendingOffer.Lure(bob, alice, "Alice A", "join me")) == "Teleport offer from Alice A")
         check("parseUuid accepts a canonical UUID", parseUuid(" 11111111-1111-1111-1111-111111111111 ") == alice)
         check("parseUuid rejects junk", parseUuid("not-a-uuid") == null && parseUuid("") == null)
+
+        // Friend rights formatting, toggling, and name-or-UUID target parsing.
+        check("friendRightsBadge returns empty for NONE and lists granted bits in order",
+            friendRightsBadge(FriendRights.NONE) == "" &&
+                friendRightsBadge(FriendRights.SEE_ONLINE) == "[Online]" &&
+                friendRightsBadge(FriendRights.SEE_ONLINE or FriendRights.SEE_ON_MAP) == "[Online, Map]" &&
+                friendRightsBadge(FriendRights.ALL) == "[Online, Map, Modify]")
+        check("friendLine appends rights badge when rights are granted",
+            friendLine(Friend(alice, "Alice A", true, FriendRights.SEE_ONLINE or FriendRights.MODIFY_OBJECTS, 0))
+                .endsWith("[Online, Modify]") &&
+                !friendLine(Friend(alice, "Alice A", true, FriendRights.NONE, 0)).contains("["))
+        check("toggleFriendRight couples SEE_ON_MAP with SEE_ONLINE and keeps MODIFY_OBJECTS independent",
+            toggleFriendRight(FriendRights.NONE, FriendRights.SEE_ON_MAP, true) == (FriendRights.SEE_ONLINE or FriendRights.SEE_ON_MAP) &&
+                toggleFriendRight(FriendRights.ALL, FriendRights.SEE_ONLINE, false) == FriendRights.MODIFY_OBJECTS &&
+                toggleFriendRight(FriendRights.SEE_ONLINE, FriendRights.MODIFY_OBJECTS, true) == (FriendRights.SEE_ONLINE or FriendRights.MODIFY_OBJECTS) &&
+                toggleFriendRight(FriendRights.ALL, FriendRights.MODIFY_OBJECTS, false) == (FriendRights.SEE_ONLINE or FriendRights.SEE_ON_MAP))
+        check("parseFriendRequestTarget distinguishes empty, UUID, and resident name",
+            parseFriendRequestTarget("   ") == FriendRequestTarget.Empty &&
+                parseFriendRequestTarget(" 11111111-1111-1111-1111-111111111111 ") == FriendRequestTarget.ByUuid(alice) &&
+                parseFriendRequestTarget("  Lyra Sunspire  ") == FriendRequestTarget.ByName("Lyra Sunspire"))
+        check("formatPeopleLookupRow shows full name and UUID",
+            formatPeopleLookupRow(app.linkpoint.core.names.PeopleHit(alice, "Lyra", "Sunspire", "", true, 0)) == "Lyra Sunspire ($alice)")
 
         // ---- Milestone 3: 3D view maths (pure, no GL, no network) ----
         fun close(a: Float, b: Float, eps: Float = 1e-4f) = abs(a - b) <= eps
@@ -18520,6 +18546,43 @@ object SelfTest {
         val tieRows = mergeGroupConversations(groups, tieEntries, setOf(groupA), notices, invites)
         check("group-chat c82g-14: mergeGroupConversations breaks timestamp ties by highest entry id",
             tieRows[0].preview == "Ada: tie-hi" && tieRows[0].lastTimestampMs == 5_000L)
+
+        // Active-group badge rendering and Group Info formatting.
+        check("groups-social-1: formatGroupListRow prepends [Active] for active group with or without conversation row",
+            formatGroupListRow(groups[0], rows[0], isActiveGroup = true, isSnoozed = false).startsWith("[Active] [Live] Builders") &&
+                formatGroupListRow(groups[1], null, isActiveGroup = true, isSnoozed = true).startsWith("[Active] Dancers [snoozed]") &&
+                !formatGroupListRow(groups[1], rows[1], isActiveGroup = false, isSnoozed = false).contains("[Active]"))
+        val sampleProfile = GroupProfile(
+            id = groupA,
+            name = "Builders",
+            charter = "Build together.",
+            showInList = true,
+            memberTitle = "Architect",
+            powers = 0L,
+            insigniaId = null,
+            founderId = otherId,
+            membershipFee = 25,
+            openEnrollment = true,
+            money = 0,
+            memberCount = 42,
+            roleCount = 3,
+            allowPublish = true,
+            maturePublish = false,
+            ownerRoleId = Uuid.ZERO,
+        )
+        check("groups-social-2: formatGroupProfileSummary handles unselected, loading, timeout, and loaded states",
+            formatGroupProfileSummary(null, null, null, false).contains("Select a group") &&
+                formatGroupProfileSummary(groups[0], null, null, false).contains("Loading group details") &&
+                formatGroupProfileSummary(groups[0], null, null, true).contains("timed out") &&
+                formatGroupProfileSummary(groups[0], sampleProfile, "Ada Builder", false).let {
+                    it.contains("Builders") && it.contains("Ada Builder") && it.contains("42") && it.contains("L$25") && it.contains("Build together.")
+                })
+        val sampleRole = GroupRole(Uuid(50L, 1L), "Officers", "Officer", "Leads events", 0L, 4)
+        val sampleMember = GroupMember(otherId, 0, "Online", 0L, "Officer", isOwner = true)
+        check("groups-social-3: formatGroupRoleLine and formatGroupMemberLine format role and member details",
+            formatGroupRoleLine(sampleRole).let { it.contains("Officers") && it.contains("(Officer)") && it.contains("4 members") && it.contains("Leads events") } &&
+                formatGroupMemberLine(sampleMember, "Ada Builder") == "Ada Builder — Officer [Owner] (Online)" &&
+                formatGroupMemberLine(sampleMember.copy(isOwner = false, title = ""), null).contains(otherId.toString()))
 
         val boundaryEntries = listOf(
             ChatEntry(100, ChatKind.IM, selfId, "Me", "ping", sessionId = groupA, outgoing = true, timestampMs = 10_000),
