@@ -18,6 +18,7 @@ import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.SimObject
 import app.linkpoint.core.scene.Vec3
 import app.linkpoint.core.terrain.TerrainComposition
+import java.nio.ByteBuffer
 import java.nio.FloatBuffer
 import java.nio.IntBuffer
 import java.util.Collections
@@ -194,6 +195,8 @@ class SceneRenderer(
     private val texStore = GpuTextureStore(budgetBytes = geometryBudget.textureBudgetBytes) { glId ->
         GL11.glDeleteTextures(glId)
     }
+    /** Reusable render-thread staging buffer for mip-level GL texture uploads. */
+    private var uploadBuf: ByteBuffer? = null
     /**
      * Object-media textures (design §6, Phase 5 playback, mirror cycle
      * 67): the pure pixel registry ([MediaTextureRegistry]) plus the GL
@@ -1505,7 +1508,7 @@ class SceneRenderer(
         primCache.clearWithoutDelete(); primDetailCache.clear(); geometryStore.clear()
         frameActiveFaces.clear()
         geometryUploadsThisFrame = 0
-        texStore.clear(); layerFallbackTex.clear()
+        texStore.clear(); layerFallbackTex.clear(); uploadBuf = null
         // Object-media textures die with the context too (never delete dead handles).
         mediaGlTex.clear(); mediaRegistry.clear()
         // Reflections cubemap (mirror cycle 93, D93-6): forget dead context handle.
@@ -1623,6 +1626,7 @@ class SceneRenderer(
         }
         litProg = 0; riggedLitProg = 0; terrainProg = 0; toneMapProg = 0
         shadowMaskedProg = 0; shadowRiggedMaskedProg = 0; particleProg = 0; grassProg = 0
+        uploadBuf = null
         glReady = false
     }
 
@@ -4733,6 +4737,7 @@ class SceneRenderer(
 
     private fun glTexture(id: Uuid, srgb: Boolean = true): Int? {
         texStore.get(id)?.let { return it }
+        if (!texStore.canUpload()) return null
         val data = texturePeek(id) ?: return null
         val bytes = TextureEviction.gpuBytes(data)
         texStore.evictFor(bytes)
@@ -4752,14 +4757,27 @@ class SceneRenderer(
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR)
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR_MIPMAP_LINEAR)
         val internalFormat = if (srgb) GL21.GL_SRGB8_ALPHA8 else GL11.GL_RGBA8
-        data.levels.forEachIndexed { level, bytes ->
-            val buf = BufferUtils.createByteBuffer(bytes.size)
-            buf.put(bytes); buf.flip()
-            GL11.glTexImage2D(
-                GL11.GL_TEXTURE_2D, level, internalFormat,
-                data.levelWidth(level), data.levelHeight(level), 0,
-                GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, buf,
-            )
+        try {
+            var buf = uploadBuf
+            data.levels.forEachIndexed { level, bytes ->
+                if (buf == null || buf.capacity() < bytes.size) {
+                    buf = BufferUtils.createByteBuffer(bytes.size)
+                    uploadBuf = buf
+                }
+                val b = buf!!
+                b.clear()
+                b.put(bytes)
+                b.flip()
+                GL11.glTexImage2D(
+                    GL11.GL_TEXTURE_2D, level, internalFormat,
+                    data.levelWidth(level), data.levelHeight(level), 0,
+                    GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, b,
+                )
+            }
+        } finally {
+            if ((uploadBuf?.capacity() ?: 0) > MAX_REUSABLE_UPLOAD_BUFFER_BYTES) {
+                uploadBuf = null
+            }
         }
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0)
         return tex
@@ -4935,6 +4953,8 @@ class SceneRenderer(
         const val TERRAIN_STRIDE = 2
         const val TERRAIN_REBUILD_MS = 500L
         const val HeightmapSize = 256
+        /** Release the reusable direct upload buffer after an upload if an oversized mip exceeds 16 MiB. */
+        const val MAX_REUSABLE_UPLOAD_BUFFER_BYTES = 16 * 1024 * 1024
 
         val AVATAR_BODY_PARAMS = PrimParams(pathCurve = 0x10, profileCurve = 0x00)
         val AVATAR_HEAD_PARAMS = PrimParams(pathCurve = 0x30, profileCurve = 0x05)
