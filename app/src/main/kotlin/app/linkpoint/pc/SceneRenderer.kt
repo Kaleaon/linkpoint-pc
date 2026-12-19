@@ -2915,16 +2915,7 @@ class SceneRenderer(
         setMatrix(litU, "uModel", Mat4.translation(Vec3(128f, 128f, z)))
         GL20.glUniformMatrix3fv(litU["uNormalMat"] ?: -1, false, Mat4.normalMatrix(Mat4.translation(Vec3(128f, 128f, z))))
         GL20.glUniform4f(litU["uColor"] ?: -1, water.fogColor[0].toFloat(), water.fogColor[1].toFloat(), water.fogColor[2].toFloat(), 0.78f)
-        GL20.glUniform1f(litU["uUseTex"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uFullbright"] ?: -1, 0f)
-        GL20.glUniform3f(litU["uEmissive"] ?: -1, 0f, 0f, 0f)
-        GL20.glUniform4f(litU["uUvT"] ?: -1, 1f, 1f, 0f, 0f)
-        GL20.glUniform2f(litU["uUvRot"] ?: -1, 1f, 0f)
-        bindTexture(0, whiteTex)
-        GL20.glUniform1i(litU["uTex"] ?: -1, 0)
-        GL11.glDisable(GL11.GL_CULL_FACE)
-        drawMesh(gpu, posLoc = litPos, normLoc = litNorm, uvLoc = litUv, compLoc = -1)
-        GL11.glEnable(GL11.GL_CULL_FACE)
+        drawUntexturedDoubleSidedMesh(gpu)
         GL20.glUseProgram(0)
     }
 
@@ -3219,16 +3210,7 @@ class SceneRenderer(
             setMatrix(litU, "uModel", lift)
             GL20.glUniformMatrix3fv(litU["uNormalMat"] ?: -1, false, Mat4.normalMatrix(lift))
             GL20.glUniform4f(litU["uColor"] ?: -1, p.colour.r, p.colour.g, p.colour.b, 0.78f)
-            GL20.glUniform1f(litU["uUseTex"] ?: -1, 0f)
-            GL20.glUniform1f(litU["uFullbright"] ?: -1, 0f)
-            GL20.glUniform3f(litU["uEmissive"] ?: -1, 0f, 0f, 0f)
-            GL20.glUniform4f(litU["uUvT"] ?: -1, 1f, 1f, 0f, 0f)
-            GL20.glUniform2f(litU["uUvRot"] ?: -1, 1f, 0f)
-            bindTexture(0, whiteTex)
-            GL20.glUniform1i(litU["uTex"] ?: -1, 0)
-            GL11.glDisable(GL11.GL_CULL_FACE)
-            drawMesh(gpu, posLoc = litPos, normLoc = litNorm, uvLoc = litUv, compLoc = -1)
-            GL11.glEnable(GL11.GL_CULL_FACE)
+            drawUntexturedDoubleSidedMesh(gpu)
             drawn++
         }
         // Side walls (mirror cycle 88): one wall set per finite-box prim,
@@ -3253,41 +3235,8 @@ class SceneRenderer(
         // are reset here (program state persists from the footprint loop
         // above, and from the object passes before it).
         GL20.glUniform1f(litU["uUseProjector"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uUseWaterGlint"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uWaterUnderwater"] ?: -1, 0f)
         GL20.glUniform1f(litU["uUseWaterFog"] ?: -1, 1f)
-        GL20.glUniform1f(litU["uDisplacerCount"] ?: -1, 0f)
-        // Normal-map scroll (mirror cycle 95, D95-10): the walls are the
-        // prim's own side faces, not its water surface — the gate resets
-        // here too, so a wall never takes the footprint's scroll.
-        GL20.glUniform1f(litU["uUseNormalMap"] ?: -1, 0f)
-        // Turbulence (mirror cycle 96, D96-6): the walls do not consume
-        // T — reset with the gate, same reason.
-        GL20.glUniform1f(litU["uTurbulence"] ?: -1, 0f)
-        // Dynamic waves (mirror cycle 105, D105-6): the walls do not
-        // consume Y either — reset with the gate, same reason.
-        GL20.glUniform1f(litU["uDynamicWaves"] ?: -1, 0f)
-        // Analytic four-wave fallback (mirror cycle 97, D97-2): the
-        // walls are the prim's own side faces, not its water surface —
-        // the gate resets here too, so a wall never takes the branch.
-        GL20.glUniform1f(litU["uUseWaterAnalytic"] ?: -1, 0f)
-        // Caustics (mirror cycle 109, D109-4): the walls do not consume
-        // C — reset with the gate, same reason.
-        GL20.glUniform1f(litU["uCaustics"] ?: -1, 0f)
-        // Volumetric lighting (mirror cycle 111, D111-5): the walls do
-        // not consume V either — reset with the gate, same reason
-        // (their fog is the plain water fog, never sun-brightened).
-        GL20.glUniform1f(litU["uVolumetric"] ?: -1, 0f)
-        // Screen-space refraction (mirror cycle 118, D118-7): the walls
-        // are the prim's own side faces, not its water surface — the
-        // gate and the plan uniforms reset here too, so a wall never
-        // samples the behind-water texture. Defaults are the .mat
-        // defaults (offset 0, eta 0, dispersion 0, depth 1.0).
-        GL20.glUniform1f(litU["uUseRefraction"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uRefractionOffset"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uRefractionEta"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uRefractionDispersion"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uRefractionDepth"] ?: -1, 1f)
+        resetWaterSurfaceUniforms()
         var wallsDrawn = 0
         for ((localId, walls) in waterPrimWalls) {
             val plan = waterPrimPlans.planFor(localId) as? WaterPrimRender.Plan.Water ?: continue
@@ -3330,16 +3279,7 @@ class SceneRenderer(
             // prim's own side faces (T88-7). fragAlpha = base.a; base.a <
             // 0.02 discards, so a fully transparent face-0 draws nothing.
             GL20.glUniform4f(litU["uColor"] ?: -1, p.colour.r, p.colour.g, p.colour.b, p.wallAlpha)
-            GL20.glUniform1f(litU["uUseTex"] ?: -1, 0f)
-            GL20.glUniform1f(litU["uFullbright"] ?: -1, 0f)
-            GL20.glUniform3f(litU["uEmissive"] ?: -1, 0f, 0f, 0f)
-            GL20.glUniform4f(litU["uUvT"] ?: -1, 1f, 1f, 0f, 0f)
-            GL20.glUniform2f(litU["uUvRot"] ?: -1, 1f, 0f)
-            bindTexture(0, whiteTex)
-            GL20.glUniform1i(litU["uTex"] ?: -1, 0)
-            GL11.glDisable(GL11.GL_CULL_FACE)
-            drawMesh(gpu, posLoc = litPos, normLoc = litNorm, uvLoc = litUv, compLoc = -1)
-            GL11.glEnable(GL11.GL_CULL_FACE)
+            drawUntexturedDoubleSidedMesh(gpu)
             wallsDrawn++
         }
         waterPrimWallsDrawnCount = wallsDrawn
@@ -3403,6 +3343,45 @@ class SceneRenderer(
                 GL20.glUniform1f(litU[wakes[i]] ?: -1, 0f)
             }
         }
+    }
+
+    /**
+     * Reset all water-surface program uniforms back to their non-water
+     * defaults so non-water passes (water-prim side walls and object passes)
+     * never inherit stale water-surface state from a preceding water draw.
+     */
+    private fun resetWaterSurfaceUniforms() {
+        GL20.glUniform1f(litU["uUseWaterGlint"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uWaterUnderwater"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uDisplacerCount"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uUseNormalMap"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uTurbulence"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uDynamicWaves"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uUseWaterAnalytic"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uCaustics"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uVolumetric"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uUseRefraction"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uRefractionOffset"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uRefractionEta"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uRefractionDispersion"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uRefractionDepth"] ?: -1, 1f)
+    }
+
+    /**
+     * Draw an untextured, non-fullbright, double-sided mesh on the lit
+     * program with identity UVs and the fallback white texture bound on unit 0.
+     */
+    private fun drawUntexturedDoubleSidedMesh(gpu: GpuMesh) {
+        GL20.glUniform1f(litU["uUseTex"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uFullbright"] ?: -1, 0f)
+        GL20.glUniform3f(litU["uEmissive"] ?: -1, 0f, 0f, 0f)
+        GL20.glUniform4f(litU["uUvT"] ?: -1, 1f, 1f, 0f, 0f)
+        GL20.glUniform2f(litU["uUvRot"] ?: -1, 1f, 0f)
+        bindTexture(0, whiteTex)
+        GL20.glUniform1i(litU["uTex"] ?: -1, 0)
+        GL11.glDisable(GL11.GL_CULL_FACE)
+        drawMesh(gpu, posLoc = litPos, normLoc = litNorm, uvLoc = litUv, compLoc = -1)
+        GL11.glEnable(GL11.GL_CULL_FACE)
     }
 
     // ------------------------------------------------------------------ objects
@@ -3543,43 +3522,10 @@ class SceneRenderer(
         setWaterFog(litU, resolveWaterFog(water, waterHeight, sun[2].toDouble(), eye.z.toDouble(), transparent))
         // The water glint + underwater variant (design §6, E-4 remainder,
         // mirror cycle 37): program state persists across the water draw
-        // between this pass and the next, so the object passes reset both
-        // gates — prim faces never take either branch. The normal-map
-        // scroll gate (mirror cycle 95, D95-10) resets here too, for the
-        // same reason — the transparent pass runs after the prim water.
-        // The turbulence uniform (mirror cycle 96, D96-6) resets here
-        // too, for the same reason.
-        GL20.glUniform1f(litU["uUseWaterGlint"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uWaterUnderwater"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uDisplacerCount"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uUseNormalMap"] ?: -1, 0f)
-        // Turbulence (mirror cycle 96, D96-6): prim faces never take the
-        // prim-water boost either — reset with the gate, same reason.
-        GL20.glUniform1f(litU["uTurbulence"] ?: -1, 0f)
-        // Dynamic waves (mirror cycle 105, D105-6): prim faces never
-        // take the prim-water wave-time gate either — reset with the
-        // gate, same reason.
-        GL20.glUniform1f(litU["uDynamicWaves"] ?: -1, 0f)
-        // Analytic four-wave fallback (mirror cycle 97, D97-2): prim
-        // faces never take the prim-water branch either — reset with
-        // the gate, same reason.
-        GL20.glUniform1f(litU["uUseWaterAnalytic"] ?: -1, 0f)
-        // Caustics (mirror cycle 109, D109-5): prim faces never take
-        // the prim-water shimmer either — reset with the gate, same
-        // reason.
-        GL20.glUniform1f(litU["uCaustics"] ?: -1, 0f)
-        // Volumetric lighting (mirror cycle 111, D111-5): prim faces
-        // never take the prim-water fog brightening either — reset
-        // with the gate, same reason.
-        GL20.glUniform1f(litU["uVolumetric"] ?: -1, 0f)
-        // Screen-space refraction (mirror cycle 118, D118-7): prim
-        // faces never sample the behind-water texture either — reset
-        // with the gate, same reason (defaults are the .mat defaults).
-        GL20.glUniform1f(litU["uUseRefraction"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uRefractionOffset"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uRefractionEta"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uRefractionDispersion"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uRefractionDepth"] ?: -1, 1f)
+        // between this pass and the next, so the object passes reset all
+        // water-surface gates and refraction uniforms — prim faces never
+        // take any water-surface branch.
+        resetWaterSurfaceUniforms()
         GL20.glUniform1i(litU["uTex"] ?: -1, 0)
         if (!transparent) {
             for (i in 0 until opaqueAvatarCount) {
@@ -4409,7 +4355,32 @@ void main() {
 }
 """
 
-        const val LIT_FRAGMENT = """
+        private const val PUNCTUAL_LIGHT_UNIFORMS = """uniform int uLightCount;
+uniform vec3 uLightPos[6];
+uniform vec3 uLightColor[6];
+uniform float uLightSize[6];
+uniform float uLightFalloff[6];
+uniform float uLightSpot[6];
+uniform vec3 uLightSpotDir[6];"""
+
+        private fun punctualLightLoop(accumulator: String): String = """    for (int i = 0; i < 6; i++) {
+        if (i >= uLightCount) break;
+        float lsize = uLightSize[i];
+        if (lsize <= 0.0) continue;
+        vec3 ld = uLightPos[i] - vWorld;
+        float ldist = length(ld);
+        if (ldist >= lsize) continue;
+        vec3 ldir = ld / max(ldist, 0.000001);
+        float nld = ldist / lsize;
+        float lt = 1.0 - clamp((nld + uLightFalloff[i]) / (1.0 + uLightFalloff[i]), 0.0, 1.0);
+        float latten = lt * lt * 2.0;
+        float pdiff = max(dot(n, ldir), 0.0);
+        float spot = max(dot(-ldir, uLightSpotDir[i]), 1.0 - uLightSpot[i]);
+        float spotAtten = spot * spot;
+        $accumulator += uLightColor[i] * pdiff * latten * spotAtten;
+    }"""
+
+        val LIT_FRAGMENT = """
 varying vec3 vN;
 varying vec2 vUv;
 varying vec3 vWorld;
@@ -4430,13 +4401,7 @@ uniform vec3 uEmissive;
 // spot flag (1 = spot, 0 = point), spot direction ((0,0,−1) rotated by
 // the prim quaternion). No cutoff uniform — it has no renderer caller
 // in the viewer either.
-uniform int uLightCount;
-uniform vec3 uLightPos[6];
-uniform vec3 uLightColor[6];
-uniform float uLightSize[6];
-uniform float uLightFalloff[6];
-uniform float uLightSpot[6];
-uniform vec3 uLightSpotDir[6];
+$PUNCTUAL_LIGHT_UNIFORMS
 // Spot-light projector (design §6, E-3 material pass, mirror cycle 31;
 // pinned spotLightF.glsl + deferredUtil.glsl at cf58687): the single bound
 // textured spot's frustum, resolved by SpotProjector.kt. The Filament spot
@@ -4838,22 +4803,7 @@ void main() {
     // sampled here: a spot lights as an untextured cone (spec §5.3) —
     // the bound projector's texture is sampled in the postLighting
     // term below instead (design §6, E-3 material pass, cycle 31).
-    for (int i = 0; i < 6; i++) {
-        if (i >= uLightCount) break;
-        float lsize = uLightSize[i];
-        if (lsize <= 0.0) continue;
-        vec3 ld = uLightPos[i] - vWorld;
-        float ldist = length(ld);
-        if (ldist >= lsize) continue;
-        vec3 ldir = ld / max(ldist, 0.000001);
-        float nld = ldist / lsize;
-        float lt = 1.0 - clamp((nld + uLightFalloff[i]) / (1.0 + uLightFalloff[i]), 0.0, 1.0);
-        float latten = lt * lt * 2.0;
-        float pdiff = max(dot(n, ldir), 0.0);
-        float spot = max(dot(-ldir, uLightSpotDir[i]), 1.0 - uLightSpot[i]);
-        float spotAtten = spot * spot;
-        light += uLightColor[i] * pdiff * latten * spotAtten;
-    }
+${punctualLightLoop("light")}
     vec3 col = base.rgb * light + uEmissive;
     // Screen-space refraction (Killer Frost water prims, spec §3 R/D/P;
     // Phase 5 track, step (c)+(d); mirror cycle 118 — the trunk
@@ -5118,7 +5068,7 @@ void main() {
 }
 """
 
-        const val TERRAIN_FRAGMENT = """
+        val TERRAIN_FRAGMENT = """
 varying vec3 vN;
 varying vec3 vWorld;
 varying float vComp;
@@ -5138,13 +5088,7 @@ uniform vec3 uCamPos;
 // as the lit program, spec §5.5): position, colour premultiplied by
 // intensity, forward size (= radius), falloff, spot flag, spot
 // direction. No cutoff uniform — it has no renderer caller.
-uniform int uLightCount;
-uniform vec3 uLightPos[6];
-uniform vec3 uLightColor[6];
-uniform float uLightSize[6];
-uniform float uLightFalloff[6];
-uniform float uLightSpot[6];
-uniform vec3 uLightSpotDir[6];
+$PUNCTUAL_LIGHT_UNIFORMS
 void main() {
     vec2 tuv = vWorld.xy / uTile;
     vec3 c0 = texture2D(uTex0, tuv).rgb;
@@ -5161,22 +5105,7 @@ void main() {
     float diff = max(dot(n, uSunDir), 0.0);
     // Punctual lights (same per-light terms as the lit program).
     vec3 plight = vec3(0.0);
-    for (int i = 0; i < 6; i++) {
-        if (i >= uLightCount) break;
-        float lsize = uLightSize[i];
-        if (lsize <= 0.0) continue;
-        vec3 ld = uLightPos[i] - vWorld;
-        float ldist = length(ld);
-        if (ldist >= lsize) continue;
-        vec3 ldir = ld / max(ldist, 0.000001);
-        float nld = ldist / lsize;
-        float lt = 1.0 - clamp((nld + uLightFalloff[i]) / (1.0 + uLightFalloff[i]), 0.0, 1.0);
-        float latten = lt * lt * 2.0;
-        float pdiff = max(dot(n, ldir), 0.0);
-        float spot = max(dot(-ldir, uLightSpotDir[i]), 1.0 - uLightSpot[i]);
-        float spotAtten = spot * spot;
-        plight += uLightColor[i] * pdiff * latten * spotAtten;
-    }
+${punctualLightLoop("plight")}
     vec3 col = base * (uAmbient + uSunColor * diff + plight);
     float dist = length(vWorld - uCamPos);
     float f = 1.0 - exp(-dist * 0.0011);
