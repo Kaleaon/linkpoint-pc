@@ -47,7 +47,6 @@ import app.linkpoint.pc.layout.LpLayoutModel
 import app.linkpoint.pc.layout.LpLayoutState
 import app.linkpoint.pc.layout.LpPackGeometry
 import app.linkpoint.pc.layout.LpPanelCategory
-import app.linkpoint.pc.layout.LpPanelDef
 import app.linkpoint.pc.layout.LpRect
 import app.linkpoint.pc.layout.LpViewport
 import app.linkpoint.pc.viewerModeHiddenPanelIds
@@ -768,7 +767,7 @@ class PcDockedSessionWindow(
         // 240-dp legacy strip.
         "notices", "teleport", "objects", "parcel", "outfits",
         "cache", "diagnostics", "offline_grid", "grid_console",
-        "asset_upload", "chat_logs", "ao_client", "quick_prefs",
+        "asset_upload", "chat_logs", "ao_client", "quick_prefs", "snapshot",
         "body_shape", "animation_explorer", "gestures",
     )
 

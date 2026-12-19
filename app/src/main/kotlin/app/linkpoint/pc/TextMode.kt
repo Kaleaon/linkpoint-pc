@@ -179,8 +179,8 @@ class GrabState {
 class TextModePanel(
     private val session: ViewerSession,
     private val scope: CoroutineScope,
+    private val rlvaGates: PcRlvaGateProvider? = null,
     private val onStatus: (String) -> Unit,
-    private val rlvaEngine: PcRlvaEngine = PcRlvaEngine(),
 ) : JPanel(BorderLayout()) {
     private val objectModel = DefaultListModel<SimObject>()
     private val objectList = JList(objectModel)
@@ -188,12 +188,12 @@ class TextModePanel(
     private val landmarkList = JList(landmarkModel)
     private val grabState = GrabState()
 
-    private val landmarkNameField = JTextField(20)
-    private val landmarkDescField = JTextField(20)
+    private val landmarkNameField = PcAccessibleControls.accessibleTextField("Landmark name", columns = 20)
+    private val landmarkDescField = PcAccessibleControls.accessibleTextField("Landmark description", columns = 20)
     private val createLandmarkButton = JButton(PcStrings.desktop("Create landmark here"))
     private val landmarkHintLabel = JLabel(" ")
-    private val gestureItemField = JTextField(36)
-    private val animationIdField = JTextField(36)
+    private val gestureItemField = PcAccessibleControls.accessibleTextField("Gesture item UUID", columns = 36)
+    private val animationIdField = PcAccessibleControls.accessibleTextField("Animation UUID", columns = 36)
 
     init {
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
@@ -254,9 +254,9 @@ class TextModePanel(
             }
         }
         val landmarkForm = JPanel(FlowLayout(FlowLayout.LEFT))
-        landmarkForm.add(JLabel(PcStrings.desktop("Name:")))
+        landmarkForm.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Name:"), landmarkNameField, "Landmark name"))
         landmarkForm.add(landmarkNameField)
-        landmarkForm.add(JLabel(PcStrings.desktop("Description:")))
+        landmarkForm.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Description:"), landmarkDescField, "Landmark description"))
         landmarkForm.add(landmarkDescField)
         landmarkForm.add(createLandmarkButton)
         val landmarkButtons = JPanel(FlowLayout(FlowLayout.LEFT))
@@ -290,11 +290,11 @@ class TextModePanel(
 
         // ---- Gestures + animations ----
         val gesturePane = JPanel(FlowLayout(FlowLayout.LEFT))
-        gesturePane.add(JLabel(PcStrings.desktop("Gesture item UUID:")))
+        gesturePane.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Gesture item UUID:"), gestureItemField))
         gesturePane.add(gestureItemField)
         val playGestureButton = JButton(PcStrings.desktop("Play gesture"))
         gesturePane.add(playGestureButton)
-        gesturePane.add(JLabel(PcStrings.desktop("Animation UUID:")))
+        gesturePane.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Animation UUID:"), animationIdField))
         gesturePane.add(animationIdField)
         val startAnimButton = JButton(PcStrings.desktop("Start animation"))
         val stopAnimButton = JButton(PcStrings.desktop("Stop animation"))
@@ -357,18 +357,33 @@ class TextModePanel(
     }
 
     private fun touch(obj: SimObject) {
-        // RLVa @fartouch pre-check: HUD points 31..38 and self-attached
-        // objects are exempt; unknown positions are not blocked.
-        val maxTouch = rlvaEngine.maxTouchDistanceMeters()
+        val maxTouch = rlvaGates?.maxTouchDistanceMeters()
         if (maxTouch != null) {
-            val selfObj = session.selfId?.let { session.scene.findByFullId(it) }
-            val selfAttached = selfObj != null && obj.parentId != 0L && obj.parentId == selfObj.localId
-            val hudOrSelf = selfAttached ||
-                (obj.pcode == app.linkpoint.core.scene.PCode.PRIM && PcRlvaEngine.isHudPoint(obj.state))
-            val positionsKnown = selfObj != null
-            val dist = if (selfObj != null) (obj.position - selfObj.position).length() else 0f
-            if (PcRlvaEngine.touchBlockedByFartouch(maxTouch, dist, hudOrSelf, positionsKnown)) {
-                onStatus(PcRlvaEngine.tooFarToTouchNotice(maxTouch))
+            val selfId = session.selfId
+            val attachment = session.attachments.attachmentByLocalId(obj.localId)
+                ?: obj.fullId?.let { session.attachments.attachmentByObjectId(it) }
+            val isSelfAttached = attachment != null && selfId != null && attachment.agentId == selfId
+            val attachPoint = attachment?.point?.id ?: 0
+            val selfPos = selfId?.let { id ->
+                session.scene.findByFullId(id)?.let { session.scene.worldTransform(it)?.first }
+            }
+            val objPos = session.scene.worldTransform(obj)?.first
+            val distance = if (selfPos != null && objPos != null) {
+                val dx = objPos.x - selfPos.x
+                val dy = objPos.y - selfPos.y
+                val dz = objPos.z - selfPos.z
+                kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+            } else {
+                null
+            }
+            val check = PcRlvaUiGates.checkTouchDistance(
+                distanceMeters = distance,
+                maxTouchDistanceMeters = maxTouch,
+                attachmentPoint = attachPoint,
+                isSelfAttached = isSelfAttached,
+            )
+            if (!check.allowed) {
+                onStatus(check.reason ?: "Touch blocked by RLVa")
                 return
             }
         }

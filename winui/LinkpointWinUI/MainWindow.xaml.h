@@ -11,6 +11,7 @@ namespace winrt::LinkpointWinUI::implementation
     struct MainWindow : MainWindowT<MainWindow>
     {
         MainWindow();
+        bool IsPriLoaded() const noexcept { return m_priLoaded; }
 
         void OnGridSelectionChanged(winrt::Windows::Foundation::IInspectable const& sender,
                                     winrt::Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const& args);
@@ -60,6 +61,7 @@ namespace winrt::LinkpointWinUI::implementation
         void RefreshFriendsList();
         void ShowSessionTab(int tabIndex);
 
+        bool m_priLoaded{ false };
         linkpoint::shell::SessionShellController controller_{};
         std::unique_ptr<linkpoint::viewport::FilamentViewportHost> viewportHost_;
         winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer deferredDrainTimer_{ nullptr };

@@ -85,12 +85,16 @@ jobs:
           path: linkpoint-pc/app/.deps
           key: maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256', 'linkpoint-pc/app/build.sh') }}
 
-      - name: Build and run the full selftest
+      - name: Build, run the full selftest, and collect JVM benchmarks
         shell: bash
         env:
           BASE_SEED: ${{ github.workspace }}/linkpoint-base
           KOTLINC: ${{ runner.temp }}/kotlinc/bin/kotlinc
-        run: bash linkpoint-pc/app/build.sh
+          RUN_BENCHMARK: "1"
+          BENCHMARK_OUT: ${{ github.workspace }}/benchmark-reports/jvm-benchmark-linux.json
+        run: |
+          mkdir -p "${{ github.workspace }}/benchmark-reports"
+          bash linkpoint-pc/app/build.sh
 
       - name: Check the generated .resw catalogue against the core inventory
         run: python3 linkpoint-pc/winui/generate_resw.py --check-only --base-seed linkpoint-base
@@ -122,6 +126,40 @@ jobs:
       - name: Run WinUI C++ policy tests, manifest audit, and localization scan
         run: python3 linkpoint-pc/winui/verify_winui.py
 
+      - name: Build and run unified native C++20 test and benchmark harness
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${{ github.workspace }}/benchmark-reports"
+          g++ -std=c++20 -O2 -ffp-contract=off -Wall -Wextra -DNOMINMAX \
+            linkpoint-pc/winui/PolicyTests/PolicyTests.cpp \
+            -o "$RUNNER_TEMP/PolicyTests"
+          "$RUNNER_TEMP/PolicyTests" \
+            --benchmark \
+            --json-out "${{ github.workspace }}/benchmark-reports/native-benchmark-linux.json"
+
+      - name: Run evaluator unit tests and enforce Linux benchmark and size budgets
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest linkpoint-pc/tools/test_evaluate_benchmarks.py
+          python3 linkpoint-pc/tools/evaluate-benchmarks.py \
+            --budgets linkpoint-pc/benchmarks/budgets.json \
+            --report "${{ github.workspace }}/benchmark-reports/native-benchmark-linux.json" \
+            --report "${{ github.workspace }}/benchmark-reports/jvm-benchmark-linux.json" \
+            --measure-size "app_jar_mb=linkpoint-pc/app/build/linkpoint-pc.jar" \
+            --size-report-out "${{ github.workspace }}/benchmark-reports/package-sizes-linux.json" \
+            --github-summary \
+            --title "Linux CI Native & JVM Benchmarks"
+
+      - name: Upload Linux benchmark reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ci-benchmarks-linux
+          path: benchmark-reports/
+          if-no-files-found: ignore
+
   build-and-selftest-windows:
     runs-on: windows-latest
     timeout-minutes: 45
@@ -149,16 +187,37 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/kotlinc
-          key: ${{ runner.os }}-kotlin-compiler-2.4.21
+          key: ${{ runner.os }}-kotlin-compiler-2.4.21-sha256-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
 
       - name: Install Kotlin compiler 2.4.21
         if: steps.kotlinc-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
+          $manifest = "linkpoint-pc\app\deps.sha256"
+          if (-not (Test-Path $manifest)) {
+            throw "Checksum manifest not found: $manifest"
+          }
+          $entry = Get-Content $manifest | Where-Object { $_ -match '^\s*[^#\s]+\s+kotlin-compiler-2\.4\.21\.zip(?:\s|$)' } | Select-Object -First 1
+          if (-not $entry) {
+            throw "kotlin-compiler-2.4.21.zip entry not found in $manifest"
+          }
+          $parts = $entry.Trim() -split '\s+'
+          if ($parts.Count -lt 3 -or $parts[0] -notmatch '^[0-9a-fA-F]{64}$' -or $parts[2] -notmatch '^https://') {
+            throw "Invalid kotlin-compiler-2.4.21.zip entry in ${manifest}: '$entry'"
+          }
+          $expectedSha = $parts[0].ToLowerInvariant()
+          $url = $parts[2]
           $zip = Join-Path $env:RUNNER_TEMP "kotlin.zip"
-          Invoke-WebRequest "https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-compiler-2.4.21.zip" -OutFile $zip
-          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP -Force
-          Remove-Item $zip -Force
+          try {
+            Invoke-WebRequest $url -OutFile $zip
+            $actualSha = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualSha -ne $expectedSha) {
+              throw "SHA-256 mismatch for kotlin-compiler-2.4.21.zip: expected $expectedSha, got $actualSha"
+            }
+            Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP -Force
+          } finally {
+            Remove-Item -Path $zip -Force -ErrorAction SilentlyContinue
+          }
 
       - name: Cache Maven dependencies
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -171,12 +230,71 @@ jobs:
         with:
           arch: x64
 
-      - name: Build and run the full selftest on Windows
+      - name: Build, run the full selftest, and collect JVM benchmarks on Windows
         shell: pwsh
         run: |
-          & linkpoint-pc\app\build-windows.ps1 -BaseSeed "$env:GITHUB_WORKSPACE\linkpoint-base" -KotlincHome "$env:RUNNER_TEMP\kotlinc"
+          New-Item -ItemType Directory -Force "$env:GITHUB_WORKSPACE\benchmark-reports-windows" | Out-Null
+          & linkpoint-pc\app\build-windows.ps1 `
+            -BaseSeed "$env:GITHUB_WORKSPACE\linkpoint-base" `
+            -KotlincHome "$env:RUNNER_TEMP\kotlinc" `
+            -RunBenchmark `
+            -BenchmarkOut "$env:GITHUB_WORKSPACE\benchmark-reports-windows\jvm-benchmark-windows.json"
 
       - name: Verify NTFS AtomicFiles and apply-update.bat staging/rollback on Windows
         shell: pwsh
         run: |
           & linkpoint-pc\tools\verify-windows-bridge.ps1
+
+      - name: Enforce Windows JVM benchmark and JAR size budgets
+        shell: pwsh
+        run: |
+          python linkpoint-pc\tools\evaluate-benchmarks.py `
+            --budgets linkpoint-pc\benchmarks\budgets.json `
+            --report "$env:GITHUB_WORKSPACE\benchmark-reports-windows\jvm-benchmark-windows.json" `
+            --measure-size "app_jar_mb=linkpoint-pc\app\build\linkpoint-pc.jar" `
+            --size-report-out "$env:GITHUB_WORKSPACE\benchmark-reports-windows\package-sizes-windows.json" `
+            --github-summary `
+            --title "Windows CI JVM Benchmarks"
+          if ($LASTEXITCODE -ne 0) { throw "Windows benchmark budget gate failed ($LASTEXITCODE)" }
+
+      - name: Read app version from Update.kt
+        id: app-version
+        shell: pwsh
+        run: |
+          $kt = Get-Content "linkpoint-pc\app\src\main\kotlin\app\linkpoint\pc\Update.kt" -Raw
+          if ($kt -notmatch 'LINKPOINT_PC_VERSION\s*=\s*"([^"]+)"') { throw "LINKPOINT_PC_VERSION not found in Update.kt" }
+          $appVersion = $Matches[1]
+          if ($appVersion -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid LINKPOINT_PC_VERSION format: '$appVersion' (expected X.Y.Z)" }
+          "version=$appVersion" >> $env:GITHUB_OUTPUT
+          Write-Host "Resolved LINKPOINT_PC_VERSION=$appVersion"
+
+      - name: Package unsigned Windows app-image and release zip
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.app-version.outputs.version }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          $pkgArgs = @{
+            Version = $env:APP_VERSION
+          }
+          if ($env:EVENT_NAME -eq "pull_request") {
+            $pkgArgs["SkipInstaller"] = $true
+          }
+          & linkpoint-pc\app\package-windows.ps1 @pkgArgs
+
+      - name: Audit the release zip payload
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.app-version.outputs.version }}
+        run: |
+          $v = $env:APP_VERSION
+          python linkpoint-pc\tools\audit-release-zip.py "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
+          if ($LASTEXITCODE -ne 0) { throw "Release zip payload audit failed ($LASTEXITCODE)" }
+
+      - name: Upload Windows benchmark reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ci-benchmarks-windows
+          path: benchmark-reports-windows/
+          if-no-files-found: ignore

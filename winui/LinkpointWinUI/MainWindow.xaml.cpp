@@ -163,7 +163,9 @@ namespace winrt::LinkpointWinUI::implementation
         GreetingText().Text(greeting.empty() ? winrt::hstring{ L"Linkpoint" } : greeting);
 
         auto catalogueValue = LoadLocalizedString(loader, L"screen.login");
-        if (!catalogueValue.empty())
+        m_priLoaded = !catalogueValue.empty();
+
+        if (m_priLoaded)
         {
             auto label = LoadLocalizedString(loader, L"windows_shell_catalogue_label");
             CatalogueText().Text(FormatLocalizedString(label, catalogueValue));

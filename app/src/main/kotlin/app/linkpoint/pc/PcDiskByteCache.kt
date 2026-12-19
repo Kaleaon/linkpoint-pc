@@ -5,6 +5,9 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 /**
  * Bridge-local port of the Android trunk's `core/cache/DiskByteCache` +
@@ -139,8 +142,15 @@ class PcDiskByteCache(
     initialDir: File,
     maxBytes: Long,
     val enabled: Boolean = true,
+    deferInitialScan: Boolean = false,
+    private val mtimeTouchIntervalMs: Long = DEFAULT_MTIME_TOUCH_INTERVAL_MS,
 ) {
+    private class CacheEntry(val size: Long, var lastMtimeTouchMs: Long)
+    private data class ScannedEntry(val name: String, val size: Long, val lastModifiedMs: Long)
+    private data class Victim(val name: String, val file: File, val size: Long, val snapshotDir: File)
+
     private val lock = Any()
+    private val keyLocks = Array(KEY_LOCK_STRIPES) { ReentrantReadWriteLock() }
     private var dir: File = initialDir
     private var maxBytes: Long = maxBytes.coerceAtLeast(0)
 
@@ -153,37 +163,47 @@ class PcDiskByteCache(
     /** Optional async write-behind hook; returns true when the write was accepted for background persistence. */
     @Volatile var backgroundWriter: ((key: String, data: ByteArray, timestampMs: Long) -> Boolean)? = null
 
-    /** File names (hash + `.dat`) in access order — eldest first. Values are sizes. */
-    private val entries = LinkedHashMap<String, Long>(16, 0.75f, true)
+    /** File names (hash + `.dat`) in access order — eldest first. */
+    private val entries = LinkedHashMap<String, CacheEntry>(16, 0.75f, true)
     private var totalBytes: Long = 0L
     private var hits: Long = 0
     private var misses: Long = 0
+    private var initialScanCompleted: Boolean = !deferInitialScan
+    private var dirGeneration: Long = 0L
+    private val mutatedDuringInit = HashSet<String>()
 
     init {
-        dir.mkdirs()
-        val scanned = scanDirectory(dir)
-        val victims = synchronized(lock) {
-            rescanLocked(scanned)
+        if (!deferInitialScan) {
+            dir.mkdirs()
+            val scanned = scanDirectory(dir)
+            val victims = synchronized(lock) {
+                rescanLocked(scanned)
+            }
+            deleteVictims(victims)
         }
-        deleteVictims(victims)
     }
+
+    private fun keyLockFor(fileName: String): ReentrantReadWriteLock =
+        keyLocks[fileName.hashCode() and (KEY_LOCK_STRIPES - 1)]
 
     private fun fileFor(key: String): File = File(dir, pcCacheFileName(key))
 
-    private fun putEntryLocked(name: String, size: Long) {
-        entries.remove(name)?.let { oldSize -> totalBytes -= oldSize }
-        entries[name] = size
+    private fun putEntryLocked(name: String, size: Long, lastMtimeTouchMs: Long) {
+        entries.remove(name)?.let { old -> totalBytes -= old.size }
+        entries[name] = CacheEntry(size, lastMtimeTouchMs)
         totalBytes += size
+        if (!initialScanCompleted) mutatedDuringInit.add(name)
     }
 
     private fun removeEntryLocked(name: String): Long? {
-        val oldSize = entries.remove(name) ?: return null
-        totalBytes -= oldSize
-        return oldSize
+        if (!initialScanCompleted) mutatedDuringInit.add(name)
+        val old = entries.remove(name) ?: return null
+        totalBytes -= old.size
+        return old.size
     }
 
     /** Scan [targetDir] outside [lock]: delete stray `.tmp` files and return `.dat` entries oldest-first. */
-    private fun scanDirectory(targetDir: File): List<Pair<String, Long>> {
+    private fun scanDirectory(targetDir: File): List<ScannedEntry> {
         val allFiles = targetDir.listFiles() ?: return emptyList()
         val datFiles = mutableListOf<File>()
         for (f in allFiles) {
@@ -195,18 +215,56 @@ class PcDiskByteCache(
             }
         }
         datFiles.sortBy { it.lastModified() }
-        return datFiles.map { it.name to it.length() }
+        return datFiles.map { ScannedEntry(it.name, it.length(), it.lastModified()) }
     }
 
     /** Rebuild [entries] and [totalBytes] from a directory scan and return trim victims. Caller must hold [lock]. */
-    private fun rescanLocked(scanned: List<Pair<String, Long>>): List<Pair<File, Long>> {
+    private fun rescanLocked(scanned: List<ScannedEntry>): List<Victim> {
         entries.clear()
         totalBytes = 0L
-        for ((name, size) in scanned) {
-            entries[name] = size
-            totalBytes += size
+        for (item in scanned) {
+            entries[item.name] = CacheEntry(item.size, item.lastModifiedMs)
+            totalBytes += item.size
         }
+        mutatedDuringInit.clear()
+        initialScanCompleted = true
         return collectTrimVictimsLocked(maxBytes)
+    }
+
+    /**
+     * Finish deferred startup indexing off the main thread. Safe to call multiple times
+     * or concurrently with early [get], [put], [evict], [clear], or [switchDirectory] calls.
+     */
+    fun completeInitialScan() {
+        val (snapshotDir, startGen) = synchronized(lock) {
+            if (initialScanCompleted) return
+            dir to dirGeneration
+        }
+        snapshotDir.mkdirs()
+        val scanned = scanDirectory(snapshotDir)
+        val victims = synchronized(lock) {
+            if (initialScanCompleted || dir != snapshotDir || dirGeneration != startGen) {
+                return
+            }
+            val existing = LinkedHashMap(entries)
+            entries.clear()
+            totalBytes = 0L
+            for (item in scanned) {
+                if (item.name !in mutatedDuringInit) {
+                    entries[item.name] = CacheEntry(item.size, item.lastModifiedMs)
+                    totalBytes += item.size
+                }
+            }
+            for ((name, entry) in existing) {
+                entries.remove(name)?.let { old -> totalBytes -= old.size }
+                entries[name] = entry
+                totalBytes += entry.size
+            }
+            mutatedDuringInit.clear()
+            initialScanCompleted = true
+            collectTrimVictimsLocked(maxBytes)
+        }
+        deleteVictims(victims)
     }
 
     /** Bytes currently stored. */
@@ -238,34 +296,54 @@ class PcDiskByteCache(
             return pending
         }
         val fileName = pcCacheFileName(key)
-        val (snapshotDir, file) = synchronized(lock) { dir to File(dir, fileName) }
-        if (!file.isFile) {
-            synchronized(lock) {
-                misses++
-                if (dir == snapshotDir) removeEntryLocked(fileName)
+        return keyLockFor(fileName).read {
+            val (snapshotDir, file) = synchronized(lock) { dir to File(dir, fileName) }
+            if (!file.isFile) {
+                synchronized(lock) {
+                    misses++
+                    if (dir == snapshotDir) removeEntryLocked(fileName)
+                }
+                return@read null
             }
-            return null
-        }
-        val bytes = runCatching { file.readBytes() }.getOrNull()
-        if (bytes == null) {
-            synchronized(lock) {
-                misses++
-                if (dir == snapshotDir) removeEntryLocked(fileName)
+            val bytes = runCatching { file.readBytes() }.getOrNull()
+            if (bytes == null) {
+                synchronized(lock) {
+                    misses++
+                    if (dir == snapshotDir) removeEntryLocked(fileName)
+                }
+                runCatching { file.delete() }
+                return@read null
             }
-            runCatching { file.delete() }
-            return null
-        }
-        synchronized(lock) {
-            hits++
-            // Touch: refresh the access order only if still tracked in the same dir
-            // (avoids reviving an entry concurrently removed by evict/clear).
-            if (dir == snapshotDir && entries.containsKey(fileName)) {
-                putEntryLocked(fileName, bytes.size.toLong())
+            val now = System.currentTimeMillis()
+            val shouldTouchMtime = synchronized(lock) {
+                hits++
+                if (dir != snapshotDir) {
+                    false
+                } else {
+                    // Accessing entries[fileName] refreshes LinkedHashMap access order in O(1).
+                    val existing = entries[fileName]
+                    if (existing != null) {
+                        val touch = mtimeTouchIntervalMs <= 0L || now - existing.lastMtimeTouchMs >= mtimeTouchIntervalMs
+                        if (touch) existing.lastMtimeTouchMs = now
+                        if (existing.size != bytes.size.toLong()) {
+                            putEntryLocked(fileName, bytes.size.toLong(), existing.lastMtimeTouchMs)
+                        }
+                        touch
+                    } else if (!initialScanCompleted && fileName !in mutatedDuringInit) {
+                        // Early read hit before deferred startup scan indexed this file.
+                        putEntryLocked(fileName, bytes.size.toLong(), now)
+                        true
+                    } else {
+                        false
+                    }
+                }
             }
+            // Refresh mtime outside lock only when the throttle window has elapsed.
+            if (shouldTouchMtime) {
+                runCatching { file.setLastModified(now) }
+            }
+            bytes
         }
-        // Refresh mtime outside lock so a later init scan orders by true recency.
-        runCatching { file.setLastModified(System.currentTimeMillis()) }
-        return bytes
     }
 
     /**
@@ -288,57 +366,65 @@ class PcDiskByteCache(
 
     /** Synchronous disk write used directly or by [PcBackgroundAssetCacheEngine]'s IO worker. */
     fun putImmediate(key: String, data: ByteArray, timestampMs: Long = System.currentTimeMillis()): Boolean {
-        val (snapshotDir, preTrimVictims) = synchronized(lock) {
+        val preTrimVictims = synchronized(lock) {
             if (data.isEmpty() || maxBytes <= 0 || data.size > maxBytes) return false
-            dir to collectTrimVictimsLocked(maxBytes - data.size)
+            collectTrimVictimsLocked(maxBytes - data.size)
         }
         deleteVictims(preTrimVictims)
 
         val hash = sha256Hex(key.encodeToByteArray())
         val fileName = "$hash.dat"
-        val file = File(snapshotDir, fileName)
-        val tmp = File(snapshotDir, "$hash.${UUID.randomUUID()}.tmp")
-        val written = runCatching {
-            tmp.outputStream().use { it.write(data) }
-            try {
-                Files.move(
-                    tmp.toPath(),
-                    file.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-            } catch (_: Exception) {
-                if (!tmp.renameTo(file)) {
-                    // renameTo is not guaranteed across filesystems; copy
-                    // + delete is the fallback, same bytes either way.
-                    tmp.copyTo(file, overwrite = true)
-                    tmp.delete()
-                }
+        val postTrimVictims = keyLockFor(fileName).write {
+            val snapshotDir = synchronized(lock) {
+                if (maxBytes <= 0 || data.size > maxBytes) return false
+                dir
             }
-            true
-        }.getOrDefault(false)
-        if (!written) {
-            runCatching { tmp.delete() }
-            return false
-        }
-        runCatching { file.setLastModified(timestampMs) }
-
-        var shouldDeleteOrphan = false
-        val postTrimVictims = synchronized(lock) {
-            if (dir != snapshotDir) {
+            if (!snapshotDir.isDirectory) snapshotDir.mkdirs()
+            val file = File(snapshotDir, fileName)
+            val tmp = File(snapshotDir, "$hash.${UUID.randomUUID()}.tmp")
+            val written = runCatching {
+                tmp.outputStream().use { it.write(data) }
+                try {
+                    Files.move(
+                        tmp.toPath(),
+                        file.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE,
+                    )
+                } catch (_: Exception) {
+                    if (!tmp.renameTo(file)) {
+                        // renameTo is not guaranteed across filesystems; copy
+                        // + delete is the fallback, same bytes either way.
+                        tmp.copyTo(file, overwrite = true)
+                        tmp.delete()
+                    }
+                }
+                true
+            }.getOrDefault(false)
+            if (!written) {
+                runCatching { tmp.delete() }
                 return false
             }
-            if (maxBytes <= 0 || data.size > maxBytes) {
-                shouldDeleteOrphan = true
-                emptyList()
-            } else {
-                putEntryLocked(fileName, data.size.toLong())
-                collectTrimVictimsLocked(maxBytes)
+            runCatching { file.setLastModified(timestampMs) }
+
+            var shouldDeleteOrphan = false
+            val victims = synchronized(lock) {
+                if (dir != snapshotDir) {
+                    return false
+                }
+                if (maxBytes <= 0 || data.size > maxBytes) {
+                    shouldDeleteOrphan = true
+                    emptyList()
+                } else {
+                    putEntryLocked(fileName, data.size.toLong(), timestampMs)
+                    collectTrimVictimsLocked(maxBytes)
+                }
             }
-        }
-        if (shouldDeleteOrphan) {
-            runCatching { file.delete() }
-            return false
+            if (shouldDeleteOrphan) {
+                runCatching { file.delete() }
+                return false
+            }
+            victims
         }
         deleteVictims(postTrimVictims)
         onBytesWritten?.invoke(data.size.toLong())
@@ -352,6 +438,9 @@ class PcDiskByteCache(
             totalBytes = 0L
             hits = 0
             misses = 0
+            dirGeneration++
+            mutatedDuringInit.clear()
+            initialScanCompleted = true
             dir
         }
         snapshotDir.listFiles()?.forEach { deleteRecursively(it) }
@@ -360,24 +449,28 @@ class PcDiskByteCache(
     /** Delete [key]'s entry if present. */
     fun evict(key: String): Boolean {
         val fileName = pcCacheFileName(key)
-        val (file, wasInEntries) = synchronized(lock) {
-            File(dir, fileName) to (removeEntryLocked(fileName) != null)
+        return keyLockFor(fileName).write {
+            val (file, wasInEntries) = synchronized(lock) {
+                File(dir, fileName) to (removeEntryLocked(fileName) != null)
+            }
+            val deleted = file.delete()
+            wasInEntries || deleted
         }
-        val deleted = file.delete()
-        return wasInEntries || deleted
     }
 
     /** Remove the least-recently-used entries until [bytesToFree] is freed; returns how much was removed. */
     fun evictOldest(bytesToFree: Long): PcPurgeResult {
         val victims = synchronized(lock) {
             var remaining = bytesToFree
-            val collected = mutableListOf<Pair<File, Long>>()
+            val collected = mutableListOf<Victim>()
             while (remaining > 0) {
                 val oldest = entries.entries.firstOrNull() ?: break
+                val size = oldest.value.size
                 entries.remove(oldest.key)
-                totalBytes -= oldest.value
-                collected += File(dir, oldest.key) to oldest.value
-                remaining -= oldest.value
+                totalBytes -= size
+                if (!initialScanCompleted) mutatedDuringInit.add(oldest.key)
+                collected += Victim(oldest.key, File(dir, oldest.key), size, dir)
+                remaining -= size
             }
             collected
         }
@@ -387,10 +480,10 @@ class PcDiskByteCache(
     /** Remove entries whose last access is older than [cutoffMs]; returns how much was removed. */
     fun purgeOlderThan(cutoffMs: Long): PcPurgeResult {
         val (snapshotDir, candidates) = synchronized(lock) {
-            dir to entries.entries.map { it.key to it.value }
+            dir to entries.keys.toList()
         }
         val expired = mutableListOf<Pair<String, File>>()
-        for ((name, _) in candidates) {
+        for (name in candidates) {
             val file = File(snapshotDir, name)
             val lastAccess = if (file.isFile) file.lastModified() else Long.MAX_VALUE
             if (lastAccess < cutoffMs) {
@@ -400,10 +493,10 @@ class PcDiskByteCache(
         if (expired.isEmpty()) return PcPurgeResult()
         val victims = synchronized(lock) {
             if (dir != snapshotDir) return PcPurgeResult()
-            val collected = mutableListOf<Pair<File, Long>>()
+            val collected = mutableListOf<Victim>()
             for ((name, file) in expired) {
                 val size = removeEntryLocked(name) ?: continue
-                collected += file to size
+                collected += Victim(name, file, size, snapshotDir)
             }
             collected
         }
@@ -417,26 +510,33 @@ class PcDiskByteCache(
     }
 
     /** Collect and remove least-recently-used entries until [totalBytes] <= [limit]. Caller must hold [lock]. */
-    private fun collectTrimVictimsLocked(limit: Long = maxBytes): List<Pair<File, Long>> {
+    private fun collectTrimVictimsLocked(limit: Long = maxBytes): List<Victim> {
         if (totalBytes <= limit || entries.isEmpty()) return emptyList()
-        val victims = mutableListOf<Pair<File, Long>>()
+        val victims = mutableListOf<Victim>()
         while (totalBytes > limit && entries.isNotEmpty()) {
             val oldest = entries.entries.firstOrNull() ?: break
+            val size = oldest.value.size
             entries.remove(oldest.key)
-            totalBytes -= oldest.value
-            victims += File(dir, oldest.key) to oldest.value
+            totalBytes -= size
+            if (!initialScanCompleted) mutatedDuringInit.add(oldest.key)
+            victims += Victim(oldest.key, File(dir, oldest.key), size, dir)
         }
         return victims
     }
 
-    private fun deleteVictims(victims: List<Pair<File, Long>>): PcPurgeResult {
+    private fun deleteVictims(victims: List<Victim>): PcPurgeResult {
         if (victims.isEmpty()) return PcPurgeResult()
         var removed = 0
         var freed = 0L
-        for ((file, size) in victims) {
-            if (file.delete()) {
-                removed++
-                freed += size
+        for (victim in victims) {
+            keyLockFor(victim.name).write {
+                val stillAbsent = synchronized(lock) {
+                    dir != victim.snapshotDir || !entries.containsKey(victim.name)
+                }
+                if (stillAbsent && victim.file.delete()) {
+                    removed++
+                    freed += victim.size
+                }
             }
         }
         return PcPurgeResult(removed, freed)
@@ -446,11 +546,13 @@ class PcDiskByteCache(
     fun evictEldest(): Boolean {
         val victim = synchronized(lock) {
             val eldest = entries.entries.firstOrNull() ?: return false
+            val size = eldest.value.size
             entries.remove(eldest.key)
-            totalBytes -= eldest.value
-            File(dir, eldest.key)
+            totalBytes -= size
+            if (!initialScanCompleted) mutatedDuringInit.add(eldest.key)
+            Victim(eldest.key, File(dir, eldest.key), size, dir)
         }
-        victim.delete()
+        deleteVictims(listOf(victim))
         return true
     }
 
@@ -481,12 +583,18 @@ class PcDiskByteCache(
         val scanned = scanDirectory(newDir)
         val victims = synchronized(lock) {
             dir = newDir
+            dirGeneration++
             rescanLocked(scanned)
         }
         deleteVictims(victims)
     }
 
     companion object {
+        private const val KEY_LOCK_STRIPES: Int = 64
+
+        /** Minimum interval between disk `setLastModified()` touches on repeated reads of the same key. */
+        const val DEFAULT_MTIME_TOUCH_INTERVAL_MS: Long = 60_000L
+
         /** Recursive delete (files + subdirs), mirroring Android's companion. */
         fun deleteRecursively(file: File) {
             if (file.isDirectory) file.listFiles()?.forEach { deleteRecursively(it) }
@@ -538,6 +646,7 @@ class PcAssetCacheManager(
     private val clearStreaming: () -> Unit = {},
     initialPolicy: PcDiskSpacePolicy = PcDiskSpacePolicy(),
     private val freeSpaceProvider: (File) -> Long = { file -> file.usableSpace },
+    deferInitialScan: Boolean = false,
 ) {
     private var root: File = rootDir
 
@@ -559,15 +668,53 @@ class PcAssetCacheManager(
     var lastPurgeReason: PcPurgeReason = PcPurgeReason.NONE
         private set
 
-    val sounds = PcDiskByteCache(File(root, PcCacheBucket.SOUNDS.dirName), 0)
-    val textures = PcDiskByteCache(File(root, PcCacheBucket.TEXTURES.dirName), 0)
-    val meshesAssets = PcDiskByteCache(File(root, PcCacheBucket.MESHES_ASSETS.dirName), 0)
-    val gltfAssets = PcDiskByteCache(File(root, PcCacheBucket.GLTF_ASSETS.dirName), 0)
-    val downloads = PcDiskByteCache(File(root, PcCacheBucket.DOWNLOADS.dirName), 0)
-
     init {
+        if (!deferInitialScan) {
+            root.mkdirs()
+        }
+    }
+
+    val sounds = PcDiskByteCache(
+        File(root, PcCacheBucket.SOUNDS.dirName),
+        bucketLimit(PcCacheBucket.SOUNDS),
+        enabled = isBucketEnabled(PcCacheBucket.SOUNDS),
+        deferInitialScan = deferInitialScan,
+    )
+    val textures = PcDiskByteCache(
+        File(root, PcCacheBucket.TEXTURES.dirName),
+        bucketLimit(PcCacheBucket.TEXTURES),
+        enabled = isBucketEnabled(PcCacheBucket.TEXTURES),
+        deferInitialScan = deferInitialScan,
+    )
+    val meshesAssets = PcDiskByteCache(
+        File(root, PcCacheBucket.MESHES_ASSETS.dirName),
+        bucketLimit(PcCacheBucket.MESHES_ASSETS),
+        enabled = isBucketEnabled(PcCacheBucket.MESHES_ASSETS),
+        deferInitialScan = deferInitialScan,
+    )
+    val gltfAssets = PcDiskByteCache(
+        File(root, PcCacheBucket.GLTF_ASSETS.dirName),
+        bucketLimit(PcCacheBucket.GLTF_ASSETS),
+        enabled = isBucketEnabled(PcCacheBucket.GLTF_ASSETS),
+        deferInitialScan = deferInitialScan,
+    )
+    val downloads = PcDiskByteCache(
+        File(root, PcCacheBucket.DOWNLOADS.dirName),
+        bucketLimit(PcCacheBucket.DOWNLOADS),
+        enabled = isBucketEnabled(PcCacheBucket.DOWNLOADS),
+        deferInitialScan = deferInitialScan,
+    )
+
+    /**
+     * Complete deferred startup directory indexing for all five disk buckets
+     * on a background thread, then enforce the global budget.
+     */
+    fun completeInitialScan() {
         root.mkdirs()
-        recomputeLimits()
+        for ((_, cache) in allDiskCaches()) {
+            cache.completeInitialScan()
+        }
+        enforceGlobalBudget()
     }
 
     /** The disk cache for [bucket], or null for the external STREAMING bucket. */
@@ -797,7 +944,7 @@ class PcAssetCacheManager(
         }
 
         /** Build the manager from [AppConfig]: root `[AppDataPaths.dataDir]/Cache/`, stored limits/enables. */
-        fun fromConfig(config: AppConfig): PcAssetCacheManager {
+        fun fromConfig(config: AppConfig, deferInitialScan: Boolean = false): PcAssetCacheManager {
             val root = AppDataPaths.file("Cache")
             val enabled = PcCacheBucket.entries.associateWith { bucket ->
                 config.cacheBucketEnabled[bucket.dirName] ?: true
@@ -806,6 +953,7 @@ class PcAssetCacheManager(
                 rootDir = root,
                 totalLimitBytes = config.cacheTotalLimitMb.toLong() * 1024L * 1024L,
                 bucketEnabled = enabled,
+                deferInitialScan = deferInitialScan,
             )
         }
     }

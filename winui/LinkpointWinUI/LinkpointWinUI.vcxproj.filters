@@ -35,6 +35,9 @@
     <ClInclude Include="AsciiStringUtils.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="PolicyCommon.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="CinematicLook.h">
       <Filter>Header Files</Filter>
     </ClInclude>
