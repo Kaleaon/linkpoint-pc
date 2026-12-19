@@ -3241,12 +3241,7 @@ class SessionWindow(
             mapAccount.username,
             WaypointStore.load(mapAccount.gridKey, mapAccount.username),
             onTeleportWaypoint = { wp ->
-                when (val res = navCoordinator.teleportToWaypoint(wp)) {
-                    is TeleportResolution.Target ->
-                        statusLabel.text = "Teleporting to ${res.location.toDisplayLabel()}…"
-                    is TeleportResolution.Unavailable ->
-                        statusLabel.text = res.reason
-                }
+                statusLabel.text = navCoordinator.teleportToWaypoint(wp).toStatusMessage()
             },
         ) { msg -> statusLabel.text = msg }
         minimapPanel = minimap
