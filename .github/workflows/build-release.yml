@@ -130,12 +130,18 @@ jobs:
         with:
           arch: ${{ matrix.arch }}
 
-      - name: Build the jar and run the full selftest (native Windows build, ${{ matrix.arch }})
+      - name: Build the jar, run the full selftest, and collect Windows JVM benchmarks (${{ matrix.arch }})
         shell: pwsh
         env:
           TARGET_ARCH: ${{ matrix.arch }}
         run: |
-          & linkpoint-pc\app\build-windows.ps1 -BaseSeed "$env:GITHUB_WORKSPACE\linkpoint-base" -KotlincHome "${{ runner.temp }}\kotlinc" -Arch $env:TARGET_ARCH
+          New-Item -ItemType Directory -Force "$env:GITHUB_WORKSPACE\release-benchmark-reports" | Out-Null
+          & linkpoint-pc\app\build-windows.ps1 `
+            -BaseSeed "$env:GITHUB_WORKSPACE\linkpoint-base" `
+            -KotlincHome "${{ runner.temp }}\kotlinc" `
+            -Arch $env:TARGET_ARCH `
+            -RunBenchmark `
+            -BenchmarkOut "$env:GITHUB_WORKSPACE\release-benchmark-reports\jvm-benchmark-release-$($env:TARGET_ARCH).json"
 
       - name: Prepare Authenticode signing certificate from protected secrets
         id: signing
@@ -169,8 +175,10 @@ jobs:
           WINDOWS_SIGN_TIMESTAMP_URL: ${{ vars.WINDOWS_SIGN_TIMESTAMP_URL }}
         run: |
           $pkgArgs = @{
-            Version = $env:RELEASE_VERSION
-            Arch = $env:TARGET_ARCH
+            Version       = $env:RELEASE_VERSION
+            Arch          = $env:TARGET_ARCH
+            BudgetsPath   = "linkpoint-pc\benchmarks\budgets.json"
+            SizeReportOut = "$env:GITHUB_WORKSPACE\release-benchmark-reports\package-sizes-release-$($env:TARGET_ARCH).json"
           }
           if ($env:SIGNING_ENABLED -eq "true") {
             $pkgArgs["SignCertPfxPath"] = $env:SIGNING_PFX_PATH
@@ -220,6 +228,27 @@ jobs:
           $arch = $env:TARGET_ARCH
           python linkpoint-pc\tools\audit-release-zip.py "linkpoint-pc\dist\linkpoint-pc-app-$v-$arch.zip"
           if ($LASTEXITCODE -ne 0) { throw "Release zip payload audit failed ($LASTEXITCODE)" }
+
+      - name: Enforce release benchmark and package-size budgets (${{ matrix.arch }})
+        shell: pwsh
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          python linkpoint-pc\tools\evaluate-benchmarks.py `
+            --budgets linkpoint-pc\benchmarks\budgets.json `
+            --report "$env:GITHUB_WORKSPACE\release-benchmark-reports\jvm-benchmark-release-$($env:TARGET_ARCH).json" `
+            --report "$env:GITHUB_WORKSPACE\release-benchmark-reports\package-sizes-release-$($env:TARGET_ARCH).json" `
+            --github-summary `
+            --title "Release Benchmark & Package Size Gates ($($env:TARGET_ARCH))"
+          if ($LASTEXITCODE -ne 0) { throw "Release benchmark/size budget gate failed ($LASTEXITCODE)" }
+
+      - name: Upload release benchmark reports (${{ matrix.arch }})
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-benchmarks-windows-${{ matrix.arch }}
+          path: release-benchmark-reports/
+          if-no-files-found: ignore
 
       - name: Upload release artifacts (${{ matrix.arch }})
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

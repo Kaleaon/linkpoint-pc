@@ -8,11 +8,14 @@
 #   BASE_SEED   linkpoint-base checkout   (default: ../../linkpoint-repos-work/base-seed sibling)
 #   KOTLINC     kotlinc binary
 #   JAVA_HOME   JDK 21 home
-#   DEPS_DIR    folder holding dependency jars (downloaded if absent; native jars live in DEPS_DIR/<arch>)
+#   DEPS_DIR    folder holding dependency jars from app/deps.sha256 (downloaded if absent; native jars live in DEPS_DIR/<arch>)
 #   TARGET_ARCH target Windows architecture: x64 (default) or arm64 (can also pass --arch <arch> or <arch>)
 set -euo pipefail
 
+# Optional CLI flags: --arch <x64|arm64>, --benchmark [--benchmark-out <path>]
 TARGET_ARCH="${TARGET_ARCH:-x64}"
+RUN_BENCHMARK="${RUN_BENCHMARK:-0}"
+BENCHMARK_OUT="${BENCHMARK_OUT:-}"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --arch)
@@ -31,9 +34,23 @@ while [ "$#" -gt 0 ]; do
       TARGET_ARCH="$1"
       shift
       ;;
+    --benchmark)
+      RUN_BENCHMARK=1
+      shift
+      ;;
+    --benchmark-out)
+      BENCHMARK_OUT="${2:?--benchmark-out requires a path}"
+      RUN_BENCHMARK=1
+      shift 2
+      ;;
+    --benchmark-out=*)
+      BENCHMARK_OUT="${1#--benchmark-out=}"
+      RUN_BENCHMARK=1
+      shift
+      ;;
     *)
-      echo "ERROR: unknown argument '$1' (expected --arch x64|arm64 or x64|arm64)" >&2
-      exit 1
+      echo "ERROR: unknown build.sh argument: $1" >&2
+      exit 2
       ;;
   esac
 done
@@ -45,7 +62,6 @@ case "$TARGET_ARCH" in
     exit 1
     ;;
 esac
-
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPOS_WORK="$(cd "$APP_DIR/../../.." && pwd)"   # linkpoint-repos-work/
 BASE_SEED="${BASE_SEED:-$REPOS_WORK/base-seed}"
@@ -113,7 +129,8 @@ jar_count=0
 CP=""
 while IFS= read -r raw_line || [ -n "$raw_line" ]; do
   line="${raw_line%$'\r'}"
-  # Skip blank lines and comments.
+  # Skip blank/whitespace-only lines and comments.
+  line="${line#"${line%%[![:space:]]*}"}"
   case "$line" in
     ""|\#*) continue ;;
   esac
@@ -185,4 +202,10 @@ if [ "${SKIP_SELFTEST:-0}" = "1" ]; then
 else
   echo "Running selftest (no network)…"
   java -cp "$OUT_DIR/linkpoint-pc.jar:$CP" app.linkpoint.pc.MainKt --selftest
+fi
+
+if [ "$RUN_BENCHMARK" = "1" ]; then
+  BENCH_TARGET="${BENCHMARK_OUT:-$OUT_DIR/jvm-benchmark.json}"
+  echo "Running headless JVM benchmark (output: $BENCH_TARGET)…"
+  java -cp "$OUT_DIR/linkpoint-pc.jar:$CP" app.linkpoint.pc.MainKt --benchmark --json-out "$BENCH_TARGET"
 fi
