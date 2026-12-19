@@ -350,6 +350,16 @@ if ($violations.Count -gt 0) {
     throw "Release zip payload audit failed ($($violations.Count) disallowed entries): $($violations -join ', ')"
 }
 
-$sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+$sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+$checksumLines = New-Object System.Collections.Generic.List[string]
+$checksumLines.Add("$sha  $(Split-Path -Leaf $zip)")
+$installers = @(Get-ChildItem $DistDir -Filter "LinkpointPC-*.exe" -ErrorAction SilentlyContinue | Sort-Object Name)
+foreach ($exe in $installers) {
+    $exeSha = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $checksumLines.Add("$exeSha  $($exe.Name)")
+}
+$checksumsPath = Join-Path $DistDir "SHA256SUMS.txt"
+Set-Content -Path $checksumsPath -Value $checksumLines -Encoding Ascii
 Write-Host "ZIP=$zip"
 Write-Host "SHA256=$sha"
+Write-Host "SHA256SUMS=$checksumsPath"

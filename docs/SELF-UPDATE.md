@@ -170,7 +170,13 @@ Scratch kotlinc build against base snapshot 9ab9dd4 (fixed
    manually with that version). `build-release.yml` first gates the
    tag/dispatch version against `LINKPOINT_PC_VERSION` and fails the
    run on a mismatch, then builds, selftests on Windows, packages
-   (app-image zip + per-user installer exe), and publishes.
+   (app-image zip + optional per-user installer exe), writes
+   `dist/SHA256SUMS.txt` (lowercase SHA-256 digests in GNU coreutils
+   format for the zip and any built installer `.exe`), signs SLSA build
+   provenance attestations for the packaged binaries via
+   `actions/attest-build-provenance@v2`, and publishes the binaries
+   together with `SHA256SUMS.txt` on GitHub Releases (verifiable with
+   `Get-FileHash` and `gh attestation verify <file> --repo Kaleaon/linkpoint-pc`).
 4. The workflow's final step rewrites `update.json` with the real
    SHA-256 and commits it to main — CI goes green again and installed
    copies start offering the update.
