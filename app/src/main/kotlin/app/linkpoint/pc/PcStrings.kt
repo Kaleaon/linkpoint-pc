@@ -42,6 +42,7 @@ object PcStrings {
         val resolved = LanguageResolver.resolve(codeOrTag, systemLang)
         val changed = resolved != activeLanguage
         activeLanguage = resolved
+        PcLocale.setLanguage(resolved, systemLang)
         if (changed) {
             for (listener in listeners) {
                 runCatching { listener(resolved) }
