@@ -5,7 +5,10 @@ import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.GroupChatInvite
 import app.linkpoint.core.model.GroupInfo
+import app.linkpoint.core.model.GroupMember
 import app.linkpoint.core.model.GroupNotice
+import app.linkpoint.core.model.GroupProfile
+import app.linkpoint.core.model.GroupRole
 
 /**
  * Group chat sessions (mirror cycle 82 — Android PR #5 "group chat sessions,
@@ -150,3 +153,83 @@ fun groupInviteLine(invite: GroupChatInvite): String {
     val what = if (invite.voice) "voice chat invitation" else "chat invitation"
     return "Chat invitation from $who — $what" + if (invite.text.isNotBlank()) ": ${invite.text}" else ""
 }
+
+/**
+ * Render one row in the Groups tab list, showing the active-group badge
+ * (`[Active]`), open chat session badge (`[Live]`), unread count, notice count,
+ * snooze tag, and preview or notice preference. Pure; covered by --selftest.
+ */
+fun formatGroupListRow(
+    info: GroupInfo,
+    row: PcGroupConversation?,
+    isActiveGroup: Boolean,
+    isSnoozed: Boolean,
+): String {
+    val activeTag = if (isActiveGroup) "[Active] " else ""
+    val snoozedTag = if (isSnoozed) " [snoozed]" else ""
+    return if (row == null) {
+        "$activeTag${info.name}$snoozedTag — group notices ${if (info.acceptNotices) "on" else "off"}"
+    } else {
+        val live = if (row.isActive) "[Live] " else ""
+        val unread = if (row.unreadCount > 0) " (${row.unreadCount} new)" else ""
+        val notices = if (row.noticeCount > 0) " (${row.noticeCount} notices)" else ""
+        "$activeTag$live${row.name}$unread$notices$snoozedTag — ${row.preview}"
+    }
+}
+
+/**
+ * Format the Group Info charter and summary panel text. Reports an honest
+ * timeout message when the grid did not answer the profile query.
+ * Pure; covered by --selftest.
+ */
+fun formatGroupProfileSummary(
+    group: GroupInfo?,
+    profile: GroupProfile?,
+    founderName: String?,
+    timedOut: Boolean,
+): String {
+    if (group == null) return "Select a group to inspect its details."
+    if (profile == null) {
+        return if (timedOut) {
+            "${group.name}\n\nGroup details did not arrive from the grid (timed out or unsupported on this region)."
+        } else {
+            "${group.name}\n\nLoading group details…"
+        }
+    }
+    val founder = founderName?.takeIf { it.isNotBlank() }
+        ?: if (profile.founderId == Uuid.ZERO) "Unknown" else profile.founderId.toString()
+    val enrollment = if (profile.openEnrollment) "Open enrollment" else "Invite only"
+    val fee = if (profile.membershipFee > 0) "L$${profile.membershipFee}" else "Free"
+    val charter = profile.charter.trim().ifEmpty { "(No charter set)" }
+    val sb = StringBuilder()
+    sb.append(profile.name.ifBlank { group.name }).append('\n')
+    sb.append("Founder: ").append(founder).append('\n')
+    sb.append("Members: ").append(profile.memberCount)
+        .append("  |  Roles: ").append(profile.roleCount).append('\n')
+    sb.append("Enrollment: ").append(enrollment)
+        .append("  |  Fee: ").append(fee).append('\n')
+    if (profile.memberTitle.isNotBlank()) {
+        sb.append("Your title: ").append(profile.memberTitle).append('\n')
+    }
+    sb.append('\n').append("Charter:\n").append(charter)
+    return sb.toString()
+}
+
+/** Format one [GroupRole] row for the Group Info roles list. Pure; covered by --selftest. */
+fun formatGroupRoleLine(role: GroupRole): String {
+    val name = role.name.ifBlank { "Unnamed role" }
+    val title = role.title.trim().takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: ""
+    val members = "${role.memberCount} ${if (role.memberCount == 1) "member" else "members"}"
+    val desc = role.description.trim().takeIf { it.isNotEmpty() }?.let { " — $it" } ?: ""
+    return "$name$title — $members$desc"
+}
+
+/** Format one [GroupMember] row for the Group Info members list. Pure; covered by --selftest. */
+fun formatGroupMemberLine(member: GroupMember, resolvedName: String?): String {
+    val name = resolvedName?.takeIf { it.isNotBlank() } ?: member.id.toString()
+    val title = member.title.trim().ifEmpty { "Member" }
+    val ownerTag = if (member.isOwner) " [Owner]" else ""
+    val online = member.onlineStatus.trim().ifEmpty { "status unknown" }
+    return "$name — $title$ownerTag ($online)"
+}
+

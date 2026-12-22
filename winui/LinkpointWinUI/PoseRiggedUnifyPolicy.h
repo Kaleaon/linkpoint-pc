@@ -68,6 +68,8 @@
 #include <string>
 #include <vector>
 
+#include "PolicyCommon.h"
+
 namespace linkpoint::pose_rigged_unify {
 
 struct Quat {
@@ -284,10 +286,7 @@ inline std::size_t boneBufferCapacity(std::size_t existing,
     return existing >= boneCount * 64 ? existing : boneCount * 64;
 }
 
-struct SelfTestResult {
-    int checks = 0;
-    int failures = 0;
-};
+using linkpoint::policy::SelfTestResult;
 
 inline SelfTestResult poseRiggedUnifySelfTest() {
     SelfTestResult r;

@@ -19,8 +19,10 @@ version the app already carries makes "Check for Updates" a permanent
 no-op; one that points at a different zip name 404s mid-download. Both
 are silent on the user's side, so both are checked here.
 
-Exits non-zero and prints every problem it found; exits 0 silently when
-the pair is consistent.
+Exits non-zero and prints every problem it found; exits 0 when
+consistent. Pass --pre-release to validate the four source surfaces
+before update.json is rewritten, and --expected-version <version> to
+verify LINKPOINT_PC_VERSION against an expected release tag/version.
 """
 
 from __future__ import annotations
@@ -139,29 +141,55 @@ def validate_manifest(manifest: object, version: str | None) -> list[str]:
     return problems
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Check release version and update.json consistency.")
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Check release-version surfaces against LINKPOINT_PC_VERSION in Update.kt."
+    )
     parser.add_argument(
         "--manifest",
         type=Path,
         default=MANIFEST,
         help="Path to update.json (defaults to repo root update.json)",
     )
-    args = parser.parse_args(argv)
+    parser.add_argument(
+        "--pre-release",
+        action="store_true",
+        help="Validate Update.kt, SelfTest.kt, README.md, and winui/LinkpointWinUI/app.manifest "
+        "while skipping update.json checks (for release-prep commits before update.json is rewritten).",
+    )
+    parser.add_argument(
+        "--expected-version",
+        metavar="VERSION",
+        default=None,
+        help="Require LINKPOINT_PC_VERSION in Update.kt to equal VERSION.",
+    )
+    return parser.parse_args(argv)
 
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     problems: list[str] = []
 
     version = app_version()
     if version is None:
         problems.append(f"no LINKPOINT_PC_VERSION constant found in {UPDATE_KT.relative_to(ROOT)}")
 
-    try:
-        manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        print(f"FAIL: update.json is missing or not valid JSON ({exc})")
-        return 1
+    if args.expected_version is not None:
+        if not args.expected_version.strip():
+            problems.append("--expected-version must not be empty")
+        elif version is not None and version != args.expected_version:
+            problems.append(
+                f"Update.kt LINKPOINT_PC_VERSION is {version!r}, expected {args.expected_version!r}"
+            )
 
-    problems.extend(validate_manifest(manifest, version))
+    if not args.pre_release:
+        try:
+            manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"FAIL: update.json is missing or not valid JSON ({exc})")
+            return 1
+
+        problems.extend(validate_manifest(manifest, version))
 
     if version is not None:
         readme = README_RE.search(README.read_text(encoding="utf-8"))
@@ -191,7 +219,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"FAIL: {problem}")
         return 1
 
-    print(f"OK: update.json, README, SelfTest literal and app.manifest agree with the app version constant on {version}")
+    if args.pre_release:
+        print(
+            f"OK (pre-release): README, SelfTest literal and app.manifest agree with the app version constant on {version}"
+        )
+    else:
+        print(
+            f"OK: update.json, README, SelfTest literal and app.manifest agree with the app version constant on {version}"
+        )
     return 0
 
 
