@@ -1443,7 +1443,8 @@ object PcWorldSurfaceA11y {
     /**
      * Resolve a screen-reader HUD activation across all visible HUD layers
      * by running real CPU ray picking ([HudPicker.pick]) at `(centerX, centerY)`.
-     * Returns [PcHudActivation.Touch] when the ray hits a valid face,
+     * Preserves full linkset parent-chain transforms while filtering hits to
+     * [localId]. Returns [PcHudActivation.Touch] when the ray hits a valid face,
      * [PcHudActivation.FallbackPending] when the target prim exists but geometry
      * is still streaming or hollow at centre, and [PcHudActivation.NoTarget]
      * when [localId] is not in any visible HUD layer.
@@ -1460,9 +1461,8 @@ object PcWorldSurfaceA11y {
         val ownerLayer = layersBackToFront.asReversed().firstOrNull { layer ->
             layer.members.any { it.localId == localId }
         } ?: return PcHudActivation.NoTarget
-        val targetOnly = ownerLayer.members.filter { it.localId == localId }
         val pick = HudPicker.pick(
-            members = targetOnly,
+            members = ownerLayer.members,
             bounds = ownerLayer.bounds,
             fit = ownerLayer.fit,
             viewportW = viewWidth,
@@ -1470,6 +1470,7 @@ object PcWorldSurfaceA11y {
             touchX = centerX,
             touchY = centerY,
             facesFor = facesFor,
+            targetLocalId = localId,
         )
         return resolveHudActivation(localId, ownerLayer.members, pick)
     }

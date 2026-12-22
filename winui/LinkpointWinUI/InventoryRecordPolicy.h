@@ -106,6 +106,7 @@
 #include <vector>
 
 #include "AsciiStringUtils.h"
+#include "PolicyCommon.h"
 
 namespace linkpoint::inventory_record {
 
@@ -278,10 +279,7 @@ inline std::string activeErrorBugReportTitle(const std::string& code,
     return "[" + code + "] " + category;
 }
 
-struct SelfTestResult {
-    int checks = 0;
-    int failures = 0;
-};
+using linkpoint::policy::SelfTestResult;
 
 inline SelfTestResult inventoryRecordSelfTest() {
     SelfTestResult r;

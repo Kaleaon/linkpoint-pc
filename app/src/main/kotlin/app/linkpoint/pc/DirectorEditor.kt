@@ -64,10 +64,9 @@ import kotlin.math.abs
  * rows are present but disabled with their honest line
  * (`NEEDS THE 3D VIEW (M3)`): in-world path drawing, format bars +
  * rule-of-thirds overlay, isolation + green screen, the free camera,
- * and RECORD. The RLVa camera gate is live via [PcRlvaEngine] —
- * active `camdistmin` / `camdistmax` bounds clamp camera distance on
- * scrub, playback, and drive, and zero-distance locks refuse Director
- * playback/scrub/lock actions.
+ * and RECORD. The RLVa camera gate clamps outgoing Director camera
+ * distances against active `@camdistmin` / `@camdistmax` limits when
+ * [rlvaGates] is supplied (falling back to allow-all when null).
  *
  * The dialog drives the session surface directly
  * (`setDirectorTrack` / `captureDirectorKeyframe` /
@@ -88,17 +87,17 @@ class DirectorEditorDialog(
     private val session: ViewerSession,
     private val gridKey: String,
     private val username: String,
+    private val rlvaGates: PcRlvaGateProvider? = null,
     private val onCameraApplied: (CameraState) -> Unit,
-    private val rlvaEngine: PcRlvaEngine = PcRlvaEngine(),
 ) : JDialog(owner, "DIRECTOR", false) {
 
-    private fun applyCameraClamped(state: CameraState) {
-        onCameraApplied(rlvaEngine.clampCameraState(state))
-    }
-
-    private fun checkRlvaCameraGate(action: String): String? {
-        val decision = rlvaEngine.directorCameraGate().check(action)
-        return (decision as? app.linkpoint.core.macro.EnforcementDecision.Deny)?.reason
+    private fun applyGatedCamera(state: CameraState) {
+        val clamped = clampDirectorCameraState(
+            state = state,
+            minLimitMeters = rlvaGates?.minCameraDistanceMeters(),
+            maxLimitMeters = rlvaGates?.maxCameraDistanceMeters(),
+        )
+        onCameraApplied(clamped)
     }
 
     /** The working document — published to the session on every edit (the session is the live document; the file is the saved copy). */
@@ -584,12 +583,12 @@ class DirectorEditorDialog(
         val rotation = CameraState.lookAt(state.position, target, roll)
         val next = state.copy(rotation = rotation, fovRadians = fov)
         runCatching { session.updateCameraState(next) }
-        onCameraApplied(next)
+        applyGatedCamera(next)
     }
 
     private fun returnToPreDirectorView() {
         runCatching { session.updateCameraState(preDirectorView) }
-        onCameraApplied(preDirectorView)
+        applyGatedCamera(preDirectorView)
         syncLiveViewFromSession()
         statusLabel.text = "Returned to the pre-Director view."
     }
@@ -626,14 +625,10 @@ class DirectorEditorDialog(
     }
 
     private fun scrubTo(timeSeconds: Double) {
-        checkRlvaCameraGate("director-scrub")?.let { reason ->
-            statusLabel.text = "Scrub refused ($reason)."
-            return
-        }
         lastScrubTimeSeconds = timeSeconds.coerceIn(0.0, doc.totalDuration().coerceAtLeast(0.0))
         val ok = runCatching { session.scrubDirectorTo(timeSeconds) }.getOrDefault(false)
         if (ok) {
-            runCatching { session.cameraState.value }.onSuccess { applyCameraClamped(it) }
+            runCatching { session.cameraState.value }.onSuccess { applyGatedCamera(it) }
             syncLiveViewFromSession()
         } else {
             statusLabel.text = "Scrub refused (RLVa gate or no track)."
@@ -739,11 +734,6 @@ class DirectorEditorDialog(
 
     /** The lock from the camera's focus, M2 shape: the self avatar at the chosen joint (Alt+click picking needs the M3 view). */
     private fun lockSelf() {
-        checkRlvaCameraGate("director-lock")?.let { reason ->
-            lockLabel.text = "LOCK REFUSED (RLVa gate)"
-            statusLabel.text = "Lock refused ($reason)."
-            return
-        }
         val joint = DirectorJoint.entries.getOrNull(jointCombo.selectedIndex) ?: return
         // agentId is private on the session; selfId is the public
         // accessor (null before login — the window only opens on a live
@@ -756,11 +746,6 @@ class DirectorEditorDialog(
     }
 
     private fun lockUuid() {
-        checkRlvaCameraGate("director-lock")?.let { reason ->
-            lockLabel.text = "LOCK REFUSED (RLVa gate)"
-            statusLabel.text = "Lock refused ($reason)."
-            return
-        }
         val id = runCatching { Uuid.fromString(lockUuidField.text.trim()) }.getOrNull()
         if (id == null) {
             statusLabel.text = "That is not a valid avatar/object UUID."
@@ -787,10 +772,6 @@ class DirectorEditorDialog(
     // ---- Playback (spec §9) --------------------------------------------------
 
     private fun play() {
-        checkRlvaCameraGate("director-play")?.let { reason ->
-            statusLabel.text = "Playback refused ($reason)."
-            return
-        }
         if (doc.name.isBlank()) {
             statusLabel.text = "NAME THE TRACK FIRST — PLAY stays blocked until the track has a name."
             return
@@ -813,7 +794,7 @@ class DirectorEditorDialog(
 
     private fun stopPlayback() {
         runCatching { session.stopDirectorPlayback() }
-        runCatching { session.cameraState.value }.onSuccess { applyCameraClamped(it) }
+        runCatching { session.cameraState.value }.onSuccess { applyGatedCamera(it) }
         syncLiveViewFromSession()
         statusLabel.text = "Playback stopped — camera returned to the pre-play view."
     }
@@ -845,7 +826,7 @@ class DirectorEditorDialog(
         if (!isVisible) return
         val state = runCatching { session.directorState.value }.getOrNull() ?: return
         if (state == DirectorPlaybackState.IDLE) return
-        runCatching { session.cameraState.value }.onSuccess { applyCameraClamped(it) }
+        runCatching { session.cameraState.value }.onSuccess { applyGatedCamera(it) }
     }
 
     // ---- Refresh / close ------------------------------------------------------
@@ -904,7 +885,7 @@ class DirectorEditorDialog(
         driveTimer.stop()
         runCatching { session.stopDirectorPlayback() }
         runCatching { session.updateCameraState(preDirectorView) }
-        onCameraApplied(preDirectorView)
+        applyGatedCamera(preDirectorView)
         isVisible = false
         dispose()
     }
@@ -1061,16 +1042,45 @@ class DirectorEditorDialog(
     }
 }
 
+/**
+ * Clamp a Director [CameraState]'s eye-to-focus distance against active RLVa
+ * `@camdistmin` / `@camdistmax` bounds. No-op when both limits are null.
+ */
+fun clampDirectorCameraState(
+    state: CameraState,
+    minLimitMeters: Float?,
+    maxLimitMeters: Float?,
+): CameraState {
+    if (minLimitMeters == null && maxLimitMeters == null) return state
+    val dx = state.position.x - state.focus.x
+    val dy = state.position.y - state.focus.y
+    val dz = state.position.z - state.focus.z
+    val dist = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+    val clamped = PcRlvaUiGates.clampCameraDistance(dist, minLimitMeters, maxLimitMeters)
+    if (abs(clamped - dist) < 1e-4f) return state
+    val newPos = if (dist > 1e-5f) {
+        val scale = clamped / dist
+        Vec3(
+            state.focus.x + dx * scale,
+            state.focus.y + dy * scale,
+            state.focus.z + dz * scale,
+        )
+    } else {
+        Vec3(state.focus.x, state.focus.y - clamped, state.focus.z)
+    }
+    return state.copy(position = newPos)
+}
+
 /** Opens the Director floater (spec §1) — the bridge's DIRECTOR button target. */
 fun openDirectorEditor(
     owner: Frame,
     session: ViewerSession,
     gridKey: String,
     username: String,
-    rlvaEngine: PcRlvaEngine = PcRlvaEngine(),
+    rlvaGates: PcRlvaGateProvider? = null,
     onCameraApplied: (CameraState) -> Unit,
 ) {
     SwingUtilities.invokeLater {
-        DirectorEditorDialog(owner, session, gridKey, username, onCameraApplied, rlvaEngine).apply { isVisible = true }
+        DirectorEditorDialog(owner, session, gridKey, username, rlvaGates, onCameraApplied).apply { isVisible = true }
     }
 }

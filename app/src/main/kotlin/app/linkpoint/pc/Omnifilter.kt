@@ -279,9 +279,6 @@ fun omnifilterDelaySteps(): List<Double> = (0..30).map { it / 10.0 }
 /** The delay a slider value carries, in ms (the model's unit, clamped 0..3000). */
 fun omnifilterDelayMs(seconds: Double): Int = (seconds * 1000).toInt().coerceIn(0, 3000)
 
-/** The "Aa" checkbox means CASE SENSITIVE when checked (K-U65-3) — the stored flag is the inverse. */
-fun caseSensitiveFromAaChecked(aaChecked: Boolean): Boolean = aaChecked
-
 /** New rules default to case-insensitive substring on both fields (survey). */
 fun newOmnifilterRule(name: String = "", order: Int = 0): MessageRule = MessageRule(
     name = name,

@@ -48,6 +48,7 @@
 #include "../LinkpointWinUI/NetworkRecoveryPolicy.h"
 #include "../LinkpointWinUI/NotecardCodecPolicy.h"
 #include "../LinkpointWinUI/NotificationCenterPolicy.h"
+#include "../LinkpointWinUI/PolicyCommon.h"
 #include "../LinkpointWinUI/PoseRiggedUnifyPolicy.h"
 #include "../LinkpointWinUI/PredictivePreloadPolicy.h"
 #include "../LinkpointWinUI/RendererCrashSafetyPolicy.h"
@@ -84,8 +85,8 @@ struct RunnerStats {
         }
     }
 
-    template <typename ResultT>
-    void recordResultSuite(std::string_view name, const ResultT& r) {
+    void recordResultSuite(std::string_view name,
+                           const linkpoint::policy::SelfTestResult& r) {
         ++suites;
         totalChecks += r.checks;
         if (r.checks > 0 && r.failures == 0) {

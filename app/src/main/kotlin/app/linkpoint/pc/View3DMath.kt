@@ -3,7 +3,6 @@ package app.linkpoint.pc
 import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.Vec3
 import kotlin.math.cos
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -344,37 +343,25 @@ class OrbitCamera {
     var yaw: Float = 0f
     var pitch: Float = 0.45f
     var distance: Float = 35f
-    var minDistanceLimit: Float?
+
+    /** Optional RLVa camera distance bounds (`@camdistmin` / `@camdistmax`). */
+    val minDistanceLimit: Float?
         get() = rlvaMinDistance
-        set(value) { rlvaMinDistance = value }
 
-    var maxDistanceLimit: Float?
+    val maxDistanceLimit: Float?
         get() = rlvaMaxDistance
-        set(value) { rlvaMaxDistance = value }
-
-    fun effectiveMaxDistance(
-        defaultMax: Float = if (disableCameraConstraints) UNLOCKED_MAX_DISTANCE else DEFAULT_MAX_DISTANCE,
-    ): Float =
-        rlvaMaxDistance?.coerceIn(0f, defaultMax) ?: defaultMax
-
-    fun effectiveMinDistance(
-        defaultMin: Float = if (disableCameraConstraints) UNLOCKED_MIN_DISTANCE else DEFAULT_MIN_DISTANCE,
-        defaultMax: Float = if (disableCameraConstraints) UNLOCKED_MAX_DISTANCE else DEFAULT_MAX_DISTANCE,
-    ): Float {
-        val hi = effectiveMaxDistance(defaultMax)
-        val lo = rlvaMinDistance?.coerceIn(0f, defaultMax) ?: defaultMin
-        return min(lo, hi)
-    }
-
-    fun clampDistance() {
-        distance = effectiveDistance(distance)
-    }
 
     fun applyDistanceLimits(minMeters: Float?, maxMeters: Float?) {
         rlvaMinDistance = minMeters
         rlvaMaxDistance = maxMeters
         clampDistance()
     }
+
+    fun clampDistance() {
+        distance = effectiveDistance(distance)
+    }
+
+    fun clampDistanceValue(requestedMeters: Float): Float = effectiveDistance(requestedMeters)
 
     /**
      * True while in first-person Mouselook mode: [eye] sits directly at
@@ -392,7 +379,10 @@ class OrbitCamera {
     var disableCameraConstraints: Boolean = false
 
     /** Optional active RLVa `@camdistmin` / `@camdistmax` bounds (always enforced). */
+    @Volatile
     var rlvaMinDistance: Float? = null
+
+    @Volatile
     var rlvaMaxDistance: Float? = null
 
     /**
@@ -411,9 +401,7 @@ class OrbitCamera {
         val minLim = rlvaMinDistance
         val maxLim = rlvaMaxDistance
         if (minLim == null && maxLim == null) return base
-        val hi = maxLim?.coerceAtLeast(0f) ?: Float.POSITIVE_INFINITY
-        val lo = (minLim?.coerceAtLeast(0f) ?: 0f).coerceAtMost(hi)
-        return base.coerceIn(lo, hi)
+        return PcRlvaUiGates.clampCameraDistance(base, minLim, maxLim)
     }
 
     fun effectivePitch(requested: Float): Float = when {
@@ -506,8 +494,10 @@ class OrbitCamera {
     /**
      * Point the orbit camera so its eye sits at [eye] looking at [target]
      * (U-61 live-camera drive): distance / pitch / yaw are derived from
-     * the eye–target vector, the inverse of [eye]. Respects both
-     * [disableCameraConstraints] and active RLVa distance bounds.
+     * the eye–target vector, the inverse of [eye]. Pitch and distance are
+     * clamped via [effectivePitch] and [effectiveDistance] (respecting
+     * [disableCameraConstraints] and any active RLVa distance bounds); a
+     * zero-length vector leaves the camera alone.
      */
     fun lookFrom(eye: Vec3, target: Vec3) {
         val offset = eye - target
@@ -615,6 +605,3 @@ fun distanceSq(a: Vec3, b: Vec3): Float {
     val dx = a.x - b.x; val dy = a.y - b.y; val dz = a.z - b.z
     return dx * dx + dy * dy + dz * dz
 }
-
-/** Clamp helper kept here so the renderer and the selftest share it. */
-fun clampF(v: Float, lo: Float, hi: Float): Float = max(lo, min(hi, v))

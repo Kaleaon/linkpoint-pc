@@ -2662,10 +2662,15 @@ class SceneRenderer(
 
     /**
      * Build the ordered back-to-front list of visible HUD layers with
-     * anchor-aware fits for picking and accessibility projection.
+     * anchor + root-offset fits, shared across overlay rendering, CPU
+     * ray picking, and accessibility projection so geometry never diverges.
      */
-    private fun buildVisibleHudLayers(viewportW: Int, viewportH: Int): List<HudPicker.HudPickLayer> {
-        if (!showHudAttachments || viewportW <= 0 || viewportH <= 0) return emptyList()
+    private fun buildVisibleHudLayers(
+        viewportW: Int,
+        viewportH: Int,
+        includeHudOverride: Boolean? = null,
+    ): List<HudPicker.HudPickLayer> {
+        if (!(includeHudOverride ?: showHudAttachments) || viewportW <= 0 || viewportH <= 0) return emptyList()
         val visibleIds = hudDisplay.visibleHudIds
         if (visibleIds.isEmpty()) return emptyList()
         val allHudObjs = hudItems.map { it.obj }
@@ -2677,8 +2682,9 @@ class SceneRenderer(
             if (memberObjs.isEmpty()) continue
             val bounds = Hud.linksetBounds(memberObjs) ?: continue
             val point = hudPointByRoot[rootId] ?: app.linkpoint.core.scene.AttachmentPoint.HudCenter
+            val rootOffset = memberObjs.firstOrNull { it.localId == rootId }?.position ?: Vec3.ZERO
             val transform = hudDisplay.transformFor(rootId)
-            val fit = Hud.fit(bounds, transform, point, aspect)
+            val fit = Hud.fit(bounds, transform, point, aspect, rootOffset)
             out += HudPicker.HudPickLayer(rootId, point, memberObjs, bounds, fit)
         }
         return out
@@ -2686,22 +2692,19 @@ class SceneRenderer(
 
     /**
      * The multi-HUD overlay pass: drawn after the world frame,
-     * composited over it. Iterates all `hudDisplay.visibleHudIds` in
+     * composited over it. Iterates all visible HUD layers in
      * back-to-front order, positioning each HUD using its attachment-point
-     * anchor and per-HUD transform, and clears the depth buffer between
-     * HUD layers so front HUDs cleanly occlude back HUDs and world
-     * geometry never occludes HUDs.
+     * anchor, linkset root offset, and per-HUD transform, and clears the
+     * depth buffer between HUD layers so front HUDs cleanly occlude back
+     * HUDs and world geometry never occludes HUDs.
      */
     private fun drawHudOverlay(
         width: Int, height: Int,
         sun: FloatArray, sunColor: DoubleArray, ambient: DoubleArray, horizon: DoubleArray,
         includeHudOverride: Boolean? = null,
     ) {
-        if (!(includeHudOverride ?: showHudAttachments) || width <= 0 || height <= 0) return
-        val visibleIds = hudDisplay.visibleHudIds
-        if (visibleIds.isEmpty()) return
-        val allHudObjs = hudItems.map { it.obj }
-        if (allHudObjs.isEmpty()) return
+        val layers = buildVisibleHudLayers(width, height, includeHudOverride)
+        if (layers.isEmpty()) return
         val itemById = hudItems.associateBy { it.obj.localId }
         val aspect = (width.toFloat() / height.toFloat()).coerceAtLeast(0.1f)
 
@@ -2713,14 +2716,9 @@ class SceneRenderer(
         // No water fog in screen space.
         GL20.glUniform1f(litU["uUseWaterFog"] ?: -1, 0f)
         GL20.glUniform1i(litU["uTex"] ?: -1, 0)
-        for (rootId in visibleIds) {
-            val memberObjs = Hud.linksetMembers(allHudObjs, rootId)
-            if (memberObjs.isEmpty()) continue
-            val bounds = Hud.linksetBounds(memberObjs) ?: continue
-            val point = hudPointByRoot[rootId] ?: app.linkpoint.core.scene.AttachmentPoint.HudCenter
-            val fit = Hud.fit(bounds, hudDisplay.transformFor(rootId), point, aspect)
-            val transforms = Hud.linksetTransforms(memberObjs)
-            val hudModel = fit.modelMatrix()
+        for (layer in layers) {
+            val transforms = Hud.linksetTransforms(layer.members)
+            val hudModel = layer.fit.modelMatrix()
 
             // Clear depth before each HUD layer so world geometry never occludes
             // HUDs and front HUDs cleanly occlude back HUDs.
@@ -2731,7 +2729,7 @@ class SceneRenderer(
                     GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA)
                     GL11.glDepthMask(false)
                 }
-                for (o in memberObjs) {
+                for (o in layer.members) {
                     val item = itemById[o.localId] ?: continue
                     val (pos, rot) = transforms[o.localId] ?: continue
                     Mat4.writeModel(pos, rot, o.scale, scratchHudItemModel)
@@ -2757,7 +2755,6 @@ class SceneRenderer(
      * returns false on miss or while a mesh/sculpt asset is still loading.
      */
     fun handleHudPress(session: ViewerSession, touchX: Int, touchY: Int, viewportW: Int, viewportH: Int): Boolean {
-        if (!showHudAttachments) return false
         val layers = buildVisibleHudLayers(viewportW, viewportH)
         if (layers.isEmpty()) return false
         val hit = HudPicker.pickMulti(
@@ -2774,7 +2771,6 @@ class SceneRenderer(
 
     /** Project accessibility nodes for all currently visible HUDs. */
     fun hudA11yNodes(session: ViewerSession, viewportW: Int, viewportH: Int): List<PcHudA11yNode> {
-        if (!showHudAttachments) return emptyList()
         val layers = buildVisibleHudLayers(viewportW, viewportH)
         if (layers.isEmpty()) return emptyList()
         return PcWorldSurfaceA11y.hudA11yNodes(
@@ -2794,7 +2790,6 @@ class SceneRenderer(
         viewportW: Int,
         viewportH: Int,
     ): Boolean {
-        if (!showHudAttachments) return false
         val layers = buildVisibleHudLayers(viewportW, viewportH)
         if (layers.isEmpty()) return false
         val activation = PcWorldSurfaceA11y.resolveHudActivation(
@@ -3176,16 +3171,7 @@ class SceneRenderer(
         setMatrix(litU, "uModel", Mat4.translation(Vec3(128f, 128f, z)))
         GL20.glUniformMatrix3fv(litU["uNormalMat"] ?: -1, false, Mat4.normalMatrix(Mat4.translation(Vec3(128f, 128f, z))))
         GL20.glUniform4f(litU["uColor"] ?: -1, water.fogColor[0].toFloat(), water.fogColor[1].toFloat(), water.fogColor[2].toFloat(), 0.78f)
-        GL20.glUniform1f(litU["uUseTex"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uFullbright"] ?: -1, 0f)
-        GL20.glUniform3f(litU["uEmissive"] ?: -1, 0f, 0f, 0f)
-        GL20.glUniform4f(litU["uUvT"] ?: -1, 1f, 1f, 0f, 0f)
-        GL20.glUniform2f(litU["uUvRot"] ?: -1, 1f, 0f)
-        bindTexture(0, whiteTex)
-        GL20.glUniform1i(litU["uTex"] ?: -1, 0)
-        GL11.glDisable(GL11.GL_CULL_FACE)
-        drawMesh(gpu, posLoc = litPos, normLoc = litNorm, uvLoc = litUv, compLoc = -1)
-        GL11.glEnable(GL11.GL_CULL_FACE)
+        drawUntexturedDoubleSidedMesh(gpu)
         GL20.glUseProgram(0)
     }
 
@@ -3480,16 +3466,7 @@ class SceneRenderer(
             setMatrix(litU, "uModel", lift)
             GL20.glUniformMatrix3fv(litU["uNormalMat"] ?: -1, false, Mat4.normalMatrix(lift))
             GL20.glUniform4f(litU["uColor"] ?: -1, p.colour.r, p.colour.g, p.colour.b, 0.78f)
-            GL20.glUniform1f(litU["uUseTex"] ?: -1, 0f)
-            GL20.glUniform1f(litU["uFullbright"] ?: -1, 0f)
-            GL20.glUniform3f(litU["uEmissive"] ?: -1, 0f, 0f, 0f)
-            GL20.glUniform4f(litU["uUvT"] ?: -1, 1f, 1f, 0f, 0f)
-            GL20.glUniform2f(litU["uUvRot"] ?: -1, 1f, 0f)
-            bindTexture(0, whiteTex)
-            GL20.glUniform1i(litU["uTex"] ?: -1, 0)
-            GL11.glDisable(GL11.GL_CULL_FACE)
-            drawMesh(gpu, posLoc = litPos, normLoc = litNorm, uvLoc = litUv, compLoc = -1)
-            GL11.glEnable(GL11.GL_CULL_FACE)
+            drawUntexturedDoubleSidedMesh(gpu)
             drawn++
         }
         // Side walls (mirror cycle 88): one wall set per finite-box prim,
@@ -3514,41 +3491,8 @@ class SceneRenderer(
         // are reset here (program state persists from the footprint loop
         // above, and from the object passes before it).
         GL20.glUniform1f(litU["uUseProjector"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uUseWaterGlint"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uWaterUnderwater"] ?: -1, 0f)
         GL20.glUniform1f(litU["uUseWaterFog"] ?: -1, 1f)
-        GL20.glUniform1f(litU["uDisplacerCount"] ?: -1, 0f)
-        // Normal-map scroll (mirror cycle 95, D95-10): the walls are the
-        // prim's own side faces, not its water surface — the gate resets
-        // here too, so a wall never takes the footprint's scroll.
-        GL20.glUniform1f(litU["uUseNormalMap"] ?: -1, 0f)
-        // Turbulence (mirror cycle 96, D96-6): the walls do not consume
-        // T — reset with the gate, same reason.
-        GL20.glUniform1f(litU["uTurbulence"] ?: -1, 0f)
-        // Dynamic waves (mirror cycle 105, D105-6): the walls do not
-        // consume Y either — reset with the gate, same reason.
-        GL20.glUniform1f(litU["uDynamicWaves"] ?: -1, 0f)
-        // Analytic four-wave fallback (mirror cycle 97, D97-2): the
-        // walls are the prim's own side faces, not its water surface —
-        // the gate resets here too, so a wall never takes the branch.
-        GL20.glUniform1f(litU["uUseWaterAnalytic"] ?: -1, 0f)
-        // Caustics (mirror cycle 109, D109-4): the walls do not consume
-        // C — reset with the gate, same reason.
-        GL20.glUniform1f(litU["uCaustics"] ?: -1, 0f)
-        // Volumetric lighting (mirror cycle 111, D111-5): the walls do
-        // not consume V either — reset with the gate, same reason
-        // (their fog is the plain water fog, never sun-brightened).
-        GL20.glUniform1f(litU["uVolumetric"] ?: -1, 0f)
-        // Screen-space refraction (mirror cycle 118, D118-7): the walls
-        // are the prim's own side faces, not its water surface — the
-        // gate and the plan uniforms reset here too, so a wall never
-        // samples the behind-water texture. Defaults are the .mat
-        // defaults (offset 0, eta 0, dispersion 0, depth 1.0).
-        GL20.glUniform1f(litU["uUseRefraction"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uRefractionOffset"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uRefractionEta"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uRefractionDispersion"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uRefractionDepth"] ?: -1, 1f)
+        resetWaterSurfaceUniforms()
         var wallsDrawn = 0
         for ((localId, walls) in waterPrimWalls) {
             val plan = waterPrimPlans.planFor(localId) as? WaterPrimRender.Plan.Water ?: continue
@@ -3591,16 +3535,7 @@ class SceneRenderer(
             // prim's own side faces (T88-7). fragAlpha = base.a; base.a <
             // 0.02 discards, so a fully transparent face-0 draws nothing.
             GL20.glUniform4f(litU["uColor"] ?: -1, p.colour.r, p.colour.g, p.colour.b, p.wallAlpha)
-            GL20.glUniform1f(litU["uUseTex"] ?: -1, 0f)
-            GL20.glUniform1f(litU["uFullbright"] ?: -1, 0f)
-            GL20.glUniform3f(litU["uEmissive"] ?: -1, 0f, 0f, 0f)
-            GL20.glUniform4f(litU["uUvT"] ?: -1, 1f, 1f, 0f, 0f)
-            GL20.glUniform2f(litU["uUvRot"] ?: -1, 1f, 0f)
-            bindTexture(0, whiteTex)
-            GL20.glUniform1i(litU["uTex"] ?: -1, 0)
-            GL11.glDisable(GL11.GL_CULL_FACE)
-            drawMesh(gpu, posLoc = litPos, normLoc = litNorm, uvLoc = litUv, compLoc = -1)
-            GL11.glEnable(GL11.GL_CULL_FACE)
+            drawUntexturedDoubleSidedMesh(gpu)
             wallsDrawn++
         }
         waterPrimWallsDrawnCount = wallsDrawn
@@ -3664,6 +3599,45 @@ class SceneRenderer(
                 GL20.glUniform1f(litU[wakes[i]] ?: -1, 0f)
             }
         }
+    }
+
+    /**
+     * Reset all water-surface program uniforms back to their non-water
+     * defaults so non-water passes (water-prim side walls and object passes)
+     * never inherit stale water-surface state from a preceding water draw.
+     */
+    private fun resetWaterSurfaceUniforms() {
+        GL20.glUniform1f(litU["uUseWaterGlint"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uWaterUnderwater"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uDisplacerCount"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uUseNormalMap"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uTurbulence"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uDynamicWaves"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uUseWaterAnalytic"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uCaustics"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uVolumetric"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uUseRefraction"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uRefractionOffset"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uRefractionEta"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uRefractionDispersion"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uRefractionDepth"] ?: -1, 1f)
+    }
+
+    /**
+     * Draw an untextured, non-fullbright, double-sided mesh on the lit
+     * program with identity UVs and the fallback white texture bound on unit 0.
+     */
+    private fun drawUntexturedDoubleSidedMesh(gpu: GpuMesh) {
+        GL20.glUniform1f(litU["uUseTex"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uFullbright"] ?: -1, 0f)
+        GL20.glUniform3f(litU["uEmissive"] ?: -1, 0f, 0f, 0f)
+        GL20.glUniform4f(litU["uUvT"] ?: -1, 1f, 1f, 0f, 0f)
+        GL20.glUniform2f(litU["uUvRot"] ?: -1, 1f, 0f)
+        bindTexture(0, whiteTex)
+        GL20.glUniform1i(litU["uTex"] ?: -1, 0)
+        GL11.glDisable(GL11.GL_CULL_FACE)
+        drawMesh(gpu, posLoc = litPos, normLoc = litNorm, uvLoc = litUv, compLoc = -1)
+        GL11.glEnable(GL11.GL_CULL_FACE)
     }
 
     // ------------------------------------------------------------------ objects
@@ -3804,43 +3778,10 @@ class SceneRenderer(
         setWaterFog(litU, resolveWaterFog(water, waterHeight, sun[2].toDouble(), eye.z.toDouble(), transparent))
         // The water glint + underwater variant (design §6, E-4 remainder,
         // mirror cycle 37): program state persists across the water draw
-        // between this pass and the next, so the object passes reset both
-        // gates — prim faces never take either branch. The normal-map
-        // scroll gate (mirror cycle 95, D95-10) resets here too, for the
-        // same reason — the transparent pass runs after the prim water.
-        // The turbulence uniform (mirror cycle 96, D96-6) resets here
-        // too, for the same reason.
-        GL20.glUniform1f(litU["uUseWaterGlint"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uWaterUnderwater"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uDisplacerCount"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uUseNormalMap"] ?: -1, 0f)
-        // Turbulence (mirror cycle 96, D96-6): prim faces never take the
-        // prim-water boost either — reset with the gate, same reason.
-        GL20.glUniform1f(litU["uTurbulence"] ?: -1, 0f)
-        // Dynamic waves (mirror cycle 105, D105-6): prim faces never
-        // take the prim-water wave-time gate either — reset with the
-        // gate, same reason.
-        GL20.glUniform1f(litU["uDynamicWaves"] ?: -1, 0f)
-        // Analytic four-wave fallback (mirror cycle 97, D97-2): prim
-        // faces never take the prim-water branch either — reset with
-        // the gate, same reason.
-        GL20.glUniform1f(litU["uUseWaterAnalytic"] ?: -1, 0f)
-        // Caustics (mirror cycle 109, D109-5): prim faces never take
-        // the prim-water shimmer either — reset with the gate, same
-        // reason.
-        GL20.glUniform1f(litU["uCaustics"] ?: -1, 0f)
-        // Volumetric lighting (mirror cycle 111, D111-5): prim faces
-        // never take the prim-water fog brightening either — reset
-        // with the gate, same reason.
-        GL20.glUniform1f(litU["uVolumetric"] ?: -1, 0f)
-        // Screen-space refraction (mirror cycle 118, D118-7): prim
-        // faces never sample the behind-water texture either — reset
-        // with the gate, same reason (defaults are the .mat defaults).
-        GL20.glUniform1f(litU["uUseRefraction"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uRefractionOffset"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uRefractionEta"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uRefractionDispersion"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uRefractionDepth"] ?: -1, 1f)
+        // between this pass and the next, so the object passes reset all
+        // water-surface gates and refraction uniforms — prim faces never
+        // take any water-surface branch.
+        resetWaterSurfaceUniforms()
         GL20.glUniform1i(litU["uTex"] ?: -1, 0)
         // Extract six view-frustum planes for this pass (main or planar mirror).
         Mat4.writeMultiply(proj.m, view.m, scratchViewProj)
@@ -5083,7 +5024,32 @@ void main() {
 }
 """
 
-        const val LIT_FRAGMENT = """#version 330 core
+        private const val PUNCTUAL_LIGHT_UNIFORMS = """uniform int uLightCount;
+uniform vec3 uLightPos[6];
+uniform vec3 uLightColor[6];
+uniform float uLightSize[6];
+uniform float uLightFalloff[6];
+uniform float uLightSpot[6];
+uniform vec3 uLightSpotDir[6];"""
+
+        private fun punctualLightLoop(accumulator: String): String = """    for (int i = 0; i < 6; i++) {
+        if (i >= uLightCount) break;
+        float lsize = uLightSize[i];
+        if (lsize <= 0.0) continue;
+        vec3 ld = uLightPos[i] - vWorld;
+        float ldist = length(ld);
+        if (ldist >= lsize) continue;
+        vec3 ldir = ld / max(ldist, 0.000001);
+        float nld = ldist / lsize;
+        float lt = 1.0 - clamp((nld + uLightFalloff[i]) / (1.0 + uLightFalloff[i]), 0.0, 1.0);
+        float latten = lt * lt * 2.0;
+        float pdiff = max(dot(n, ldir), 0.0);
+        float spot = max(dot(-ldir, uLightSpotDir[i]), 1.0 - uLightSpot[i]);
+        float spotAtten = spot * spot;
+        $accumulator += uLightColor[i] * pdiff * latten * spotAtten;
+    }"""
+
+        val LIT_FRAGMENT = """#version 330 core
 in vec3 vN;
 in vec2 vUv;
 in vec3 vWorld;
@@ -5113,13 +5079,7 @@ uniform mat4 uMirrorViewProj;
 // spot flag (1 = spot, 0 = point), spot direction ((0,0,−1) rotated by
 // the prim quaternion). No cutoff uniform — it has no renderer caller
 // in the viewer either.
-uniform int uLightCount;
-uniform vec3 uLightPos[6];
-uniform vec3 uLightColor[6];
-uniform float uLightSize[6];
-uniform float uLightFalloff[6];
-uniform float uLightSpot[6];
-uniform vec3 uLightSpotDir[6];
+$PUNCTUAL_LIGHT_UNIFORMS
 // Spot-light projector (design §6, E-3 material pass, mirror cycle 31;
 // pinned spotLightF.glsl + deferredUtil.glsl at cf58687): the single bound
 // textured spot's frustum, resolved by SpotProjector.kt. The Filament spot
@@ -5560,22 +5520,7 @@ void main() {
     // sampled here: a spot lights as an untextured cone (spec §5.3) —
     // the bound projector's texture is sampled in the postLighting
     // term below instead (design §6, E-3 material pass, cycle 31).
-    for (int i = 0; i < 6; i++) {
-        if (i >= uLightCount) break;
-        float lsize = uLightSize[i];
-        if (lsize <= 0.0) continue;
-        vec3 ld = uLightPos[i] - vWorld;
-        float ldist = length(ld);
-        if (ldist >= lsize) continue;
-        vec3 ldir = ld / max(ldist, 0.000001);
-        float nld = ldist / lsize;
-        float lt = 1.0 - clamp((nld + uLightFalloff[i]) / (1.0 + uLightFalloff[i]), 0.0, 1.0);
-        float latten = lt * lt * 2.0;
-        float pdiff = max(dot(n, ldir), 0.0);
-        float spot = max(dot(-ldir, uLightSpotDir[i]), 1.0 - uLightSpot[i]);
-        float spotAtten = spot * spot;
-        light += uLightColor[i] * pdiff * latten * spotAtten;
-    }
+${punctualLightLoop("light")}
     vec3 col = base.rgb * light + uEmissive;
     if (uFullbright < 0.5 && uUseWaterGlint < 0.5) {
         vec3 pbrV = normalize(uCamPos - vWorld);
@@ -5860,7 +5805,7 @@ void main() {
 }
 """
 
-        const val TERRAIN_FRAGMENT = """#version 330 core
+        val TERRAIN_FRAGMENT = """#version 330 core
 in vec3 vN;
 in vec3 vWorld;
 in float vComp;
@@ -5891,13 +5836,7 @@ uniform float uLinearOutput;
 // as the lit program, spec §5.5): position, colour premultiplied by
 // intensity, forward size (= radius), falloff, spot flag, spot
 // direction. No cutoff uniform — it has no renderer caller.
-uniform int uLightCount;
-uniform vec3 uLightPos[6];
-uniform vec3 uLightColor[6];
-uniform float uLightSize[6];
-uniform float uLightFalloff[6];
-uniform float uLightSpot[6];
-uniform vec3 uLightSpotDir[6];
+$PUNCTUAL_LIGHT_UNIFORMS
 
 float sampleTerrainShadow(vec3 worldPos, vec3 n) {
     if (uShadowParams.x < 0.5) return 1.0;
@@ -5968,22 +5907,7 @@ void main() {
 
     // Punctual lights (same per-light terms as the lit program).
     vec3 plight = vec3(0.0);
-    for (int i = 0; i < 6; i++) {
-        if (i >= uLightCount) break;
-        float lsize = uLightSize[i];
-        if (lsize <= 0.0) continue;
-        vec3 ld = uLightPos[i] - vWorld;
-        float ldist = length(ld);
-        if (ldist >= lsize) continue;
-        vec3 ldir = ld / max(ldist, 0.000001);
-        float nld = ldist / lsize;
-        float lt = 1.0 - clamp((nld + uLightFalloff[i]) / (1.0 + uLightFalloff[i]), 0.0, 1.0);
-        float latten = lt * lt * 2.0;
-        float pdiff = max(dot(n, ldir), 0.0);
-        float spot = max(dot(-ldir, uLightSpotDir[i]), 1.0 - uLightSpot[i]);
-        float spotAtten = spot * spot;
-        plight += uLightColor[i] * pdiff * latten * spotAtten;
-    }
+${punctualLightLoop("plight")}
     vec3 direct = (kD * base + min(spec, vec3(4.0))) * uSunColor * nDotL * shadowFactor;
     vec3 col = base * (uAmbient + plight) + direct;
     float dist = length(vWorld - uCamPos);
