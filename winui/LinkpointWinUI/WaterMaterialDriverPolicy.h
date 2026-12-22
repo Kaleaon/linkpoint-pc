@@ -54,6 +54,8 @@
 #include <string_view>
 #include <vector>
 
+#include "PolicyCommon.h"
+
 namespace linkpoint::water_material_driver {
 
 // ---- Wave tables + init defaults (verbatim from PR #61) ------
@@ -754,10 +756,7 @@ inline GuardResult runWaterDriverGuard(const std::vector<SourceFile>& files) {
 
 // ---- Self-test -------------------------------------------------
 
-struct SelfTestResult {
-    int checks = 0;
-    int failures = 0;
-};
+using linkpoint::policy::SelfTestResult;
 
 inline SelfTestResult runWaterMaterialDriverPolicySelfTest() {
     SelfTestResult r;

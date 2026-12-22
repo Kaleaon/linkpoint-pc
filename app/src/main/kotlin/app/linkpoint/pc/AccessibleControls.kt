@@ -893,6 +893,12 @@ object PcAccessibleControls {
         })
     }
 
+    private fun <T : JComponent> T.withOptionalAccessibleName(accessibleName: String?): T = apply {
+        if (accessibleName != null) {
+            accessibleContext.accessibleName = accessibleName
+        }
+    }
+
     /**
      * Live-region-backed status label (WCAG 2.2 SC 4.1.3 / ARIA22).
      * Initial constructor text is never announced; subsequent non-blank
@@ -905,11 +911,7 @@ object PcAccessibleControls {
     ): PcStatusLabel = PcStatusLabel(
         initialText = initialText,
         preserveName = accessibleName != null,
-    ).apply {
-        if (accessibleName != null) {
-            accessibleContext.accessibleName = accessibleName
-        }
-    }
+    ).withOptionalAccessibleName(accessibleName)
 
     /**
      * Live-region-backed error or warning banner (WCAG 2.2 SC 3.3.1 /
@@ -920,14 +922,10 @@ object PcAccessibleControls {
     fun accessibleErrorBanner(
         initialText: String = "",
         accessibleName: String? = null,
-    ): PcStatusLabel = PcStatusLabel(
+    ): PcStatusLabel = accessibleStatusLabel(
         initialText = initialText,
-        preserveName = accessibleName != null,
-    ).apply {
-        if (accessibleName != null) {
-            accessibleContext.accessibleName = accessibleName
-        }
-    }
+        accessibleName = accessibleName,
+    )
 
     /**
      * Live-region-backed multiline read-only status area (WCAG 2.2
@@ -939,10 +937,26 @@ object PcAccessibleControls {
     ): PcStatusTextArea = PcStatusTextArea(
         initialText = initialText,
         preserveName = accessibleName != null,
-    ).apply {
-        if (accessibleName != null) {
-            accessibleContext.accessibleName = accessibleName
+    ).withOptionalAccessibleName(accessibleName)
+}
+
+private class StatusAnnouncementHelper(
+    target: JComponent,
+    initialText: String,
+    preserveName: Boolean,
+) {
+    private val liveRegion = PcLiveRegion(target, preserveName = preserveName)
+    private var lastAnnounced: String? = initialText.trim().takeIf { it.isNotEmpty() }
+
+    fun announce(text: String?, assertive: Boolean = false) {
+        val normalized = text?.trim().orEmpty()
+        if (normalized.isEmpty()) {
+            lastAnnounced = null
+            return
         }
+        if (!assertive && normalized == lastAnnounced) return
+        lastAnnounced = normalized
+        liveRegion.announce(normalized, assertive = assertive)
     }
 }
 
@@ -956,8 +970,7 @@ class PcStatusLabel(
     initialText: String = " ",
     preserveName: Boolean = false,
 ) : JLabel(initialText) {
-    private val liveRegion = PcLiveRegion(this, preserveName = preserveName)
-    private var lastAnnounced: String? = initialText.trim().takeIf { it.isNotEmpty() }
+    private val announcementHelper = StatusAnnouncementHelper(this, initialText, preserveName)
     private var ready: Boolean = true
 
     init {
@@ -967,14 +980,7 @@ class PcStatusLabel(
     override fun setText(text: String?) {
         super.setText(text)
         if (!ready) return
-        val normalized = text?.trim().orEmpty()
-        if (normalized.isEmpty()) {
-            lastAnnounced = null
-            return
-        }
-        if (normalized == lastAnnounced) return
-        lastAnnounced = normalized
-        liveRegion.announce(normalized, assertive = false)
+        announcementHelper.announce(text, assertive = false)
     }
 
     /**
@@ -984,14 +990,7 @@ class PcStatusLabel(
      */
     fun announceError(text: String, assertive: Boolean = false) {
         super.setText(text)
-        val normalized = text.trim()
-        if (normalized.isEmpty()) {
-            lastAnnounced = null
-            return
-        }
-        if (!assertive && normalized == lastAnnounced) return
-        lastAnnounced = normalized
-        liveRegion.announce(normalized, assertive = assertive)
+        announcementHelper.announce(text, assertive = assertive)
     }
 }
 
@@ -1004,8 +1003,7 @@ class PcStatusTextArea(
     initialText: String = "",
     preserveName: Boolean = false,
 ) : JTextArea(initialText) {
-    private val liveRegion = PcLiveRegion(this, preserveName = preserveName)
-    private var lastAnnounced: String? = initialText.trim().takeIf { it.isNotEmpty() }
+    private val announcementHelper = StatusAnnouncementHelper(this, initialText, preserveName)
     private var ready: Boolean = true
 
     init {
@@ -1032,14 +1030,7 @@ class PcStatusTextArea(
     override fun setText(t: String?) {
         super.setText(t)
         if (!ready) return
-        val normalized = t?.trim().orEmpty()
-        if (normalized.isEmpty()) {
-            lastAnnounced = null
-            return
-        }
-        if (normalized == lastAnnounced) return
-        lastAnnounced = normalized
-        liveRegion.announce(normalized, assertive = false)
+        announcementHelper.announce(t, assertive = false)
     }
 
     /**
@@ -1048,14 +1039,7 @@ class PcStatusTextArea(
      */
     fun announceError(text: String, assertive: Boolean = false) {
         super.setText(text)
-        val normalized = text.trim()
-        if (normalized.isEmpty()) {
-            lastAnnounced = null
-            return
-        }
-        if (!assertive && normalized == lastAnnounced) return
-        lastAnnounced = normalized
-        liveRegion.announce(normalized, assertive = assertive)
+        announcementHelper.announce(text, assertive = assertive)
     }
 }
 

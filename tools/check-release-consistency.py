@@ -19,12 +19,15 @@ version the app already carries makes "Check for Updates" a permanent
 no-op; one that points at a different zip name 404s mid-download. Both
 are silent on the user's side, so both are checked here.
 
-Exits non-zero and prints every problem it found; exits 0 silently when
-the pair is consistent.
+Exits non-zero and prints every problem it found; exits 0 when
+consistent. Pass --pre-release to validate the four source surfaces
+before update.json is rewritten, and --expected-version <version> to
+verify LINKPOINT_PC_VERSION against an expected release tag/version.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import sys
@@ -53,39 +56,68 @@ def app_version() -> str | None:
     return match.group(1) if match else None
 
 
-def main() -> int:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Check release-version surfaces against LINKPOINT_PC_VERSION in Update.kt."
+    )
+    parser.add_argument(
+        "--pre-release",
+        action="store_true",
+        help="Validate Update.kt, SelfTest.kt, README.md, and winui/LinkpointWinUI/app.manifest "
+        "while skipping update.json checks (for release-prep commits before update.json is rewritten).",
+    )
+    parser.add_argument(
+        "--expected-version",
+        metavar="VERSION",
+        default=None,
+        help="Require LINKPOINT_PC_VERSION in Update.kt to equal VERSION.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     problems: list[str] = []
 
     version = app_version()
     if version is None:
         problems.append(f"no LINKPOINT_PC_VERSION constant found in {UPDATE_KT.relative_to(ROOT)}")
 
-    try:
-        manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        print(f"FAIL: update.json is missing or not valid JSON ({exc})")
-        return 1
+    if args.expected_version is not None:
+        if not args.expected_version.strip():
+            problems.append("--expected-version must not be empty")
+        elif version is not None and version != args.expected_version:
+            problems.append(
+                f"Update.kt LINKPOINT_PC_VERSION is {version!r}, expected {args.expected_version!r}"
+            )
 
-    fields = {k: manifest.get(k) for k in ("version", "downloadUrl", "sha256")}
-    for name, value in fields.items():
-        if not isinstance(value, str) or not value.strip():
-            problems.append(f"update.json: '{name}' is missing or empty")
+    if not args.pre_release:
+        try:
+            manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"FAIL: update.json is missing or not valid JSON ({exc})")
+            return 1
 
-    if version is not None and fields["version"] != version:
-        problems.append(
-            f"update.json version is {fields['version']!r} but the app reports {version!r} "
-            f"— bump both together (an installed copy only offers a strictly newer version)"
-        )
+        fields = {k: manifest.get(k) for k in ("version", "downloadUrl", "sha256")}
+        for name, value in fields.items():
+            if not isinstance(value, str) or not value.strip():
+                problems.append(f"update.json: '{name}' is missing or empty")
 
-    sha = fields["sha256"] or ""
-    if not SHA_RE.match(sha):
-        problems.append("update.json: 'sha256' is not 64 lowercase hex characters")
+        if version is not None and fields["version"] != version:
+            problems.append(
+                f"update.json version is {fields['version']!r} but the app reports {version!r} "
+                f"— bump both together (an installed copy only offers a strictly newer version)"
+            )
 
-    url = fields["downloadUrl"] or ""
-    if version is not None:
-        expected_tail = f"/releases/download/v{version}/linkpoint-pc-app-{version}.zip"
-        if not url.endswith(expected_tail):
-            problems.append(f"update.json: 'downloadUrl' should end with {expected_tail!r}")
+        sha = fields["sha256"] or ""
+        if not SHA_RE.match(sha):
+            problems.append("update.json: 'sha256' is not 64 lowercase hex characters")
+
+        url = fields["downloadUrl"] or ""
+        if version is not None:
+            expected_tail = f"/releases/download/v{version}/linkpoint-pc-app-{version}.zip"
+            if not url.endswith(expected_tail):
+                problems.append(f"update.json: 'downloadUrl' should end with {expected_tail!r}")
 
     if version is not None:
         readme = README_RE.search(README.read_text(encoding="utf-8"))
@@ -115,7 +147,14 @@ def main() -> int:
             print(f"FAIL: {problem}")
         return 1
 
-    print(f"OK: update.json, README, SelfTest literal and app.manifest agree with the app version constant on {version}")
+    if args.pre_release:
+        print(
+            f"OK (pre-release): README, SelfTest literal and app.manifest agree with the app version constant on {version}"
+        )
+    else:
+        print(
+            f"OK: update.json, README, SelfTest literal and app.manifest agree with the app version constant on {version}"
+        )
     return 0
 
 
