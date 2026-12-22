@@ -30577,6 +30577,12 @@ object SelfTest {
         health.resetForRetry()
         check("recovery: resetForRetry clears circuit breaker and failure count",
             !health.circuitTripped && health.consecutiveFailures == 0)
+        check("recovery: RegisterClassEx failure names driver/window-class cause (Erin Win10)",
+            plainRenderError(RuntimeException("RegisterClassEx failed"))
+                .contains("GPU driver"))
+        check("recovery: bug-report confirmation says not sent until GitHub submit",
+            PcCrashPromptDialog.GITHUB_FORM_OPENED_LINE.contains("NOT sent yet") &&
+                PcCrashPromptDialog.GITHUB_FORM_OPENED_LINE.contains("Submit new issue"))
 
         repeat(4) {
             check("recovery: fewer than 5 glReady==false frames do not trip breaker",
