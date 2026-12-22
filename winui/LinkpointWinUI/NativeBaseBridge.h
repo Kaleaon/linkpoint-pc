@@ -464,4 +464,4 @@ inline int runNativeBaseBridgeSelfTest() {
     return failures;
 }
 
-}  // namespace linkpoint::native_bridge
+} // namespace linkpoint::native_bridge

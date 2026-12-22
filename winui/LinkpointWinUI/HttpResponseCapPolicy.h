@@ -235,7 +235,10 @@ inline CapResult checkDeclaredLength(std::string_view method,
 }
 
 // rawSocketRequest body-mode selection.
-enum class RawBodyMode { Empty, Chunked, FixedLength, CloseDelimited };
+enum class RawBodyMode { Empty,
+                         Chunked,
+                         FixedLength,
+                         CloseDelimited };
 inline RawBodyMode rawBodyMode(std::string_view method, int status,
                                bool chunked, bool hasContentLength) {
     if (method == "HEAD" || status == 204 || status == 304) {
@@ -433,7 +436,11 @@ inline bool shouldStoreInCache(bool cacheable, int status,
 }
 
 // Http.request dispatch + defaults.
-enum class Verb { Get, Post, Put, Delete, Unsupported };
+enum class Verb { Get,
+                  Post,
+                  Put,
+                  Delete,
+                  Unsupported };
 inline Verb dispatchVerb(std::string_view method) {
     std::string m(method);
     for (char& c : m) {
@@ -454,23 +461,42 @@ inline std::string_view defaultContentType(
 
 // Domain cap table (PR #113 call sites).
 enum class Domain {
-    CapabilityRpc, LoginXmlRpc, GridInfo, GridSplash,
-    VoiceSignaling, MaterialWriter, Sound, Texture, Mesh,
-    Sculpt, Generic,
+    CapabilityRpc,
+    LoginXmlRpc,
+    GridInfo,
+    GridSplash,
+    VoiceSignaling,
+    MaterialWriter,
+    Sound,
+    Texture,
+    Mesh,
+    Sculpt,
+    Generic,
 };
 inline std::int64_t domainCap(Domain d) {
     switch (d) {
-        case Domain::CapabilityRpc: return kMaxCapabilityResponseBytes;
-        case Domain::LoginXmlRpc: return kMaxLoginResponseBytes;
-        case Domain::GridInfo: return kMaxGridMetadataBytes;
-        case Domain::GridSplash: return kMaxGridMetadataBytes;
-        case Domain::VoiceSignaling: return kMaxVoiceSignalingBytes;
-        case Domain::MaterialWriter: return kMaxCapabilityResponseBytes;
-        case Domain::Sound: return kDefaultMaxBytesPerSound;
-        case Domain::Texture: return kMaxTextureResponseBytes;
-        case Domain::Mesh: return kMaxMeshResponseBytes;
-        case Domain::Sculpt: return kMaxSculptResponseBytes;
-        case Domain::Generic: return kDefaultMaxResponseBytes;
+    case Domain::CapabilityRpc:
+        return kMaxCapabilityResponseBytes;
+    case Domain::LoginXmlRpc:
+        return kMaxLoginResponseBytes;
+    case Domain::GridInfo:
+        return kMaxGridMetadataBytes;
+    case Domain::GridSplash:
+        return kMaxGridMetadataBytes;
+    case Domain::VoiceSignaling:
+        return kMaxVoiceSignalingBytes;
+    case Domain::MaterialWriter:
+        return kMaxCapabilityResponseBytes;
+    case Domain::Sound:
+        return kDefaultMaxBytesPerSound;
+    case Domain::Texture:
+        return kMaxTextureResponseBytes;
+    case Domain::Mesh:
+        return kMaxMeshResponseBytes;
+    case Domain::Sculpt:
+        return kMaxSculptResponseBytes;
+    case Domain::Generic:
+        return kDefaultMaxResponseBytes;
     }
     return kDefaultMaxResponseBytes;
 }
@@ -630,4 +656,4 @@ inline SelfTestResult httpResponseCapSelfTest() {
     return r;
 }
 
-}  // namespace linkpoint::http_response_cap
+} // namespace linkpoint::http_response_cap

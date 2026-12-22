@@ -1,5 +1,6 @@
 package app.linkpoint.pc
 
+import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
@@ -14,7 +15,6 @@ import app.linkpoint.core.names.PeopleHit
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import app.linkpoint.base.Uuid
 import kotlin.math.roundToInt
 
 /**
@@ -469,4 +469,3 @@ fun tryNativeTeleportRequest(
         TeleportRequestOutcome.Failed(e.message ?: e.javaClass.simpleName)
     }
 }
-

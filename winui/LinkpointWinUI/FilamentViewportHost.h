@@ -334,4 +334,4 @@ inline int runFilamentViewportHostSelfTest() {
     return failures;
 }
 
-}  // namespace linkpoint::viewport
+} // namespace linkpoint::viewport

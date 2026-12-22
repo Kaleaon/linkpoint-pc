@@ -38,12 +38,18 @@ struct PhotoLookFilterValues {
 
 inline constexpr PhotoLookFilterValues photoLookFilterValues(PhotoLookFilter filter) {
     switch (filter) {
-        case PhotoLookFilter::Neutral:     return {"Neutral",       0.0,  1.0,  1.0,   0.0};
-        case PhotoLookFilter::GoldenFilm:  return {"Golden Film",   0.12, 1.08, 1.14,  0.26};
-        case PhotoLookFilter::Noir:        return {"Noir B&W",      0.05, 1.32, 0.04, -0.05};
-        case PhotoLookFilter::CyberNeon:   return {"Cyber Neon",    0.08, 1.20, 1.38, -0.18};
-        case PhotoLookFilter::PastelDream: return {"Pastel Dream",  0.22, 0.90, 0.86,  0.10};
-        case PhotoLookFilter::ArcticFrost: return {"Arctic Frost",  0.06, 1.06, 0.88, -0.34};
+    case PhotoLookFilter::Neutral:
+        return {"Neutral", 0.0, 1.0, 1.0, 0.0};
+    case PhotoLookFilter::GoldenFilm:
+        return {"Golden Film", 0.12, 1.08, 1.14, 0.26};
+    case PhotoLookFilter::Noir:
+        return {"Noir B&W", 0.05, 1.32, 0.04, -0.05};
+    case PhotoLookFilter::CyberNeon:
+        return {"Cyber Neon", 0.08, 1.20, 1.38, -0.18};
+    case PhotoLookFilter::PastelDream:
+        return {"Pastel Dream", 0.22, 0.90, 0.86, 0.10};
+    case PhotoLookFilter::ArcticFrost:
+        return {"Arctic Frost", 0.06, 1.06, 0.88, -0.34};
     }
     return {"Neutral", 0.0, 1.0, 1.0, 0.0};
 }
@@ -75,11 +81,16 @@ struct StudioBackdropValues {
 
 inline constexpr StudioBackdropValues studioBackdropValues(StudioBackdropMode mode) {
     switch (mode) {
-        case StudioBackdropMode::World:       return {false, 0.0,  0.0,  0.0};
-        case StudioBackdropMode::StudioBlack: return {true,  0.02, 0.02, 0.03};
-        case StudioBackdropMode::StudioWhite: return {true,  0.96, 0.96, 0.98};
-        case StudioBackdropMode::ChromaGreen: return {true,  0.02, 0.78, 0.14};
-        case StudioBackdropMode::SoftSlate:   return {true,  0.14, 0.17, 0.22};
+    case StudioBackdropMode::World:
+        return {false, 0.0, 0.0, 0.0};
+    case StudioBackdropMode::StudioBlack:
+        return {true, 0.02, 0.02, 0.03};
+    case StudioBackdropMode::StudioWhite:
+        return {true, 0.96, 0.96, 0.98};
+    case StudioBackdropMode::ChromaGreen:
+        return {true, 0.02, 0.78, 0.14};
+    case StudioBackdropMode::SoftSlate:
+        return {true, 0.14, 0.17, 0.22};
     }
     return {false, 0.0, 0.0, 0.0};
 }
@@ -268,4 +279,4 @@ inline int runCinematicLookSelfTest() {
     return failures;
 }
 
-}  // namespace linkpoint::cinematic
+} // namespace linkpoint::cinematic

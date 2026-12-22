@@ -74,11 +74,11 @@ COMMENT_AND_STRING_RE = re.compile(
 )
 
 TOP_LEVEL_DECL_RE = re.compile(
-    r'(?:^|\n)\s*(?:@[A-Za-z_][A-Za-z0-9_]*\s+)*'
-    r'(?:(?:public|internal|private|protected|open|abstract|sealed|data|enum|'
-    r'annotation|value|inline|expect|actual|external|suspend|const|override|lateinit)\s+)*'
-    r'(?:class|interface|object|fun|val|var|typealias)\s+'
-    r'(?:<[^>]+>\s+)?(?:[A-Za-z_][A-Za-z0-9_?<>.*,\s]*\.)?([A-Za-z_][A-Za-z0-9_]*)',
+    r"(?:^|\n)\s*(?:@[A-Za-z_][A-Za-z0-9_]*\s+)*"
+    r"(?:(?:public|internal|private|protected|open|abstract|sealed|data|enum|"
+    r"annotation|value|inline|expect|actual|external|suspend|const|override|lateinit)\s+)*"
+    r"(?:class|interface|object|fun|val|var|typealias)\s+"
+    r"(?:<[^>]+>\s+)?(?:[A-Za-z_][A-Za-z0-9_?<>.*,\s]*\.)?([A-Za-z_][A-Za-z0-9_]*)",
 )
 
 IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
@@ -179,7 +179,7 @@ def main() -> int:
         return 1
 
     by_cat: dict[str, int] = {}
-    for _, (cat, _) in ALLOWLIST.items():
+    for cat, _ in ALLOWLIST.values():
         by_cat[cat] = by_cat.get(cat, 0) + 1
     summary = ", ".join(f"{cat}={count}" for cat, count in sorted(by_cat.items()))
     print(

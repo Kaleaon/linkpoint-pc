@@ -48,6 +48,7 @@ class ConnectionRecoveryController {
 
     @Synchronized
     fun onConnectionState(connectionState: ConnectionState): ConnectionBannerState {
+        @Suppress("REDUNDANT_ELSE_IN_WHEN")
         state = when (connectionState) {
             ConnectionState.CONNECTED -> {
                 loggingOut = false
@@ -287,6 +288,19 @@ fun plainTeleportError(error: Throwable?): String {
 fun plainRenderError(error: Throwable?): String {
     val msg = sanitizeUserMessage(error?.message)
     return when {
+        // Erin, Win10, 6.0.6 (Dec 22, 2026): lwjgl3-awt's dummy-window
+        // creation registers the AWTAPPWNDCLASS window class; when
+        // that (or the dummy window / pixel format) fails, the canvas
+        // never gets a GL context and the viewport stays black. Name
+        // the likely cause and the next step instead of a generic
+        // "repeated graphics errors" line.
+        msg.contains("RegisterClassEx", ignoreCase = true) ||
+            msg.contains("dummy window", ignoreCase = true) ||
+            msg.contains("pixel format", ignoreCase = true) ||
+            msg.contains("wgl", ignoreCase = true) ->
+            "The 3D window could not be created on this PC (graphics driver / " +
+                "window-class failure). Updating the GPU driver, then Retry, " +
+                "usually fixes this; Copy Diagnostics sends us the exact error."
         msg.contains("shader", ignoreCase = true) ->
             "3D graphics shaders failed to initialize on this device."
         msg.contains("context", ignoreCase = true) || msg.contains("opengl", ignoreCase = true) ||

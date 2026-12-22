@@ -278,4 +278,4 @@ inline int runStateMigrationStoreSelfTest() {
     return failures;
 }
 
-}  // namespace linkpoint::state_migration
+} // namespace linkpoint::state_migration

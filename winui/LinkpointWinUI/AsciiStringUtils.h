@@ -53,4 +53,4 @@ inline bool containsIgnoreCase(std::string_view hay, std::string_view needle) {
     return lowerAscii(hay).find(lowerAscii(needle)) != std::string::npos;
 }
 
-}  // namespace linkpoint::ascii
+} // namespace linkpoint::ascii

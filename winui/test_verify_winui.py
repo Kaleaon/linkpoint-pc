@@ -68,10 +68,7 @@ class VerifyWinUINegativeFixtureTests(unittest.TestCase):
             proj = root / "winui" / "LinkpointWinUI"
             proj.mkdir(parents=True)
             (proj / "MissingTestPolicy.h").write_text(
-                "#pragma once\n"
-                "namespace linkpoint::missing_test {\n"
-                "inline int helper() { return 0; }\n"
-                "}\n",
+                "#pragma once\nnamespace linkpoint::missing_test {\ninline int helper() { return 0; }\n}\n",
                 encoding="utf-8",
             )
             proc = _run_verify(root, "policy")
@@ -102,9 +99,7 @@ class VerifyWinUINegativeFixtureTests(unittest.TestCase):
             filters_path = root / "winui" / "LinkpointWinUI" / "LinkpointWinUI.vcxproj.filters"
             original = filters_path.read_text(encoding="utf-8")
             snippet = (
-                '    <ClInclude Include="LoginMfaPolicy.h">\n'
-                "      <Filter>Header Files</Filter>\n"
-                "    </ClInclude>\n"
+                '    <ClInclude Include="LoginMfaPolicy.h">\n      <Filter>Header Files</Filter>\n    </ClInclude>\n'
             )
             self.assertIn(snippet, original)
             filters_path.write_text(original.replace(snippet, ""), encoding="utf-8")

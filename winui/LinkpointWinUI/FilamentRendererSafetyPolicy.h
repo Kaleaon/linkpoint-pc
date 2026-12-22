@@ -48,9 +48,9 @@ inline constexpr NativeHandle kNoHandle = 0;
 // never propagates into the frame.
 
 struct NativeRef {
-    bool present = false;    // false == null reference
+    bool present = false; // false == null reference
     NativeHandle handle = kNoHandle;
-    bool destroyed = false;  // native object already destroyed
+    bool destroyed = false; // native object already destroyed
 };
 
 inline NativeHandle safeNativeObject(const NativeRef& ref) {
@@ -105,7 +105,7 @@ inline int reclaimUnusedBatch(
             toDestroy.push_back(*it);
             it = retired.erase(it);
         } else {
-            ++it;  // still bound to a live primitive: keep retired
+            ++it; // still bound to a live primitive: keep retired
         }
     }
     if (!toDestroy.empty() || anyStale) onBatchDestroy(toDestroy);
@@ -122,7 +122,7 @@ inline int reclaimUnusedBatch(
 // custom filamat.
 
 struct RenderablePrimitives {
-    bool hasInstance = false;  // renderable-manager instance != 0
+    bool hasInstance = false; // renderable-manager instance != 0
     std::vector<NativeRef> primitives;
 };
 
@@ -485,13 +485,9 @@ inline SelfTestResult runFilamentRendererSafetyPolicySelfTest() {
         std::vector<Fake> retired{{"bound", 5}};
         int batchCalls = 0;
         auto batch = [&batchCalls](const std::vector<Fake>&) { ++batchCalls; };
-        check(reclaimUnusedBatch<Fake>(retired, {5},
-                                       [](const Fake& f) { return f.handle; },
-                                       [](const Fake&) {}, batch) == 0);
+        check(reclaimUnusedBatch<Fake>(retired, {5}, [](const Fake& f) { return f.handle; }, [](const Fake&) {}, batch) == 0);
         std::vector<Fake> none;
-        check(reclaimUnusedBatch<Fake>(none, {},
-                                       [](const Fake& f) { return f.handle; },
-                                       [](const Fake&) {}, batch) == 0);
+        check(reclaimUnusedBatch<Fake>(none, {}, [](const Fake& f) { return f.handle; }, [](const Fake&) {}, batch) == 0);
         check(batchCalls == 0);
     }
     // Scan order: removals and destroy list follow retired order.
@@ -568,16 +564,8 @@ inline SelfTestResult runFilamentRendererSafetyPolicySelfTest() {
             [](const Slot&) {}, [](const Slot&) {});
         check(rebound == 1);
         std::vector<Slot> empty;
-        check(rebindSlots<Slot, int>(nullptr, false,
-                                     [](const Slot& s) { return s.instance; },
-                                     [](int) { return true; },
-                                     [](const Slot&) {}, [](const Slot&) {},
-                                     [](const Slot&) {}) == 0);
-        check(rebindSlots<Slot, int>(&empty, false,
-                                     [](const Slot& s) { return s.instance; },
-                                     [](int) { return true; },
-                                     [](const Slot&) {}, [](const Slot&) {},
-                                     [](const Slot&) {}) == 0);
+        check(rebindSlots<Slot, int>(nullptr, false, [](const Slot& s) { return s.instance; }, [](int) { return true; }, [](const Slot&) {}, [](const Slot&) {}, [](const Slot&) {}) == 0);
+        check(rebindSlots<Slot, int>(&empty, false, [](const Slot& s) { return s.instance; }, [](int) { return true; }, [](const Slot&) {}, [](const Slot&) {}, [](const Slot&) {}) == 0);
     }
 
     // Destroy plan variants (white=1, whiteCubemap=2).
@@ -653,7 +641,7 @@ inline SelfTestResult runFilamentRendererSafetyPolicySelfTest() {
         check(safeNativeObject(live.base) == 20);
         check(safeNativeObject(live.normal) == 11);
         check(safeNativeObject(live.mr) == 12);
-        check(safeNativeObject(live.emissive) == 0);  // resident hit, destroyed
+        check(safeNativeObject(live.emissive) == 0); // resident hit, destroyed
     }
 
     // Shadow plan: cascades clamp 1..4, splits only above 1, map
@@ -689,7 +677,7 @@ inline SelfTestResult runFilamentRendererSafetyPolicySelfTest() {
             "reclaimUnusedBatch rebindSlots");
         check(guard.failures == 0 && guard.checks == 10);
         guard = runFilamentSafetySourceGuard("", "", "");
-        check(guard.failures == 9);  // only the identity ban passes
+        check(guard.failures == 9); // only the identity ban passes
         guard = runFilamentSafetySourceGuard(
             "getPrimitiveCount safeNativeObject collectHudActiveHandles "
             "resolveResidentPbr clampCascades IdentityHashMap",
@@ -701,4 +689,4 @@ inline SelfTestResult runFilamentRendererSafetyPolicySelfTest() {
     return result;
 }
 
-}  // namespace linkpoint::filament_renderer_safety
+} // namespace linkpoint::filament_renderer_safety

@@ -433,4 +433,4 @@ inline int runSessionShellControllerSelfTest() {
     return failures;
 }
 
-}  // namespace linkpoint::shell
+} // namespace linkpoint::shell
