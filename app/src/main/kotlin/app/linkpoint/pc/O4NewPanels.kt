@@ -7,7 +7,6 @@ import app.linkpoint.core.net.WearableEntry
 import app.linkpoint.core.scene.PCode
 import app.linkpoint.core.scene.SimObject
 import java.awt.BorderLayout
-import java.awt.Color
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Font
@@ -464,7 +463,7 @@ class PcParcelPanel(
         val player = audioPlayer ?: return
         val st = player.state.value
         val banner = st.nowPlayingBanner
-        val stationBitrate = st.musicMeta.bitrateKbps?.let { " (${it} kbps)" }.orEmpty()
+        val stationBitrate = st.musicMeta.bitrateKbps?.let { " ($it kbps)" }.orEmpty()
         nowPlayingLabel.text = "Now Playing: ${banner ?: "—"}$stationBitrate"
         nowPlayingLabel.toolTipText = nowPlayingLabel.text
         val urlSummary = st.activeMusicUrl?.ifBlank { null } ?: "none"

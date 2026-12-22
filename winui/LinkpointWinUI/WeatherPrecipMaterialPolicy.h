@@ -108,38 +108,64 @@ inline constexpr std::array<MaterialParameter, 11> kParameters{{
 // Vulkan-bound material must equally avoid. Matching is by
 // whole identifier token, so dropActive is fine.
 inline constexpr std::array<std::string_view, 32> kReservedWords{{
-    "active",   "asm",      "class",    "union",
-    "enum",     "typedef",  "template", "this",
-    "resource", "goto",     "inline",   "noinline",
-    "volatile", "public",   "static",   "extern",
-    "external", "interface", "long",    "short",
-    "half",     "fixed",    "unsigned", "superp",
-    "input",    "output",   "common",   "partition",
-    "filter",   "sizeof",   "cast",     "namespace",
+    "active",
+    "asm",
+    "class",
+    "union",
+    "enum",
+    "typedef",
+    "template",
+    "this",
+    "resource",
+    "goto",
+    "inline",
+    "noinline",
+    "volatile",
+    "public",
+    "static",
+    "extern",
+    "external",
+    "interface",
+    "long",
+    "short",
+    "half",
+    "fixed",
+    "unsigned",
+    "superp",
+    "input",
+    "output",
+    "common",
+    "partition",
+    "filter",
+    "sizeof",
+    "cast",
+    "namespace",
 }};
 
 // ---- Shader-math constants (verbatim from the .mat) ----------
 
-inline constexpr float kMinVolumeAxis = 4.0f;      // max(uVolumeSize, 4)
-inline constexpr float kSpeedVarBase = 0.80f;      // 0.80 + 0.40*seed.y
+inline constexpr float kMinVolumeAxis = 4.0f; // max(uVolumeSize, 4)
+inline constexpr float kSpeedVarBase = 0.80f; // 0.80 + 0.40*seed.y
 inline constexpr float kSpeedVarSpan = 0.40f;
-inline constexpr float kSizeScaleBase = 0.75f;     // 0.75 + 0.55*seed.y
+inline constexpr float kSizeScaleBase = 0.75f; // 0.75 + 0.55*seed.y
 inline constexpr float kSizeScaleSpan = 0.55f;
-inline constexpr float kNearKeepLo = 0.65f;        // smoothstep(0.65,1.45)
+inline constexpr float kNearKeepLo = 0.65f; // smoothstep(0.65,1.45)
 inline constexpr float kNearKeepHi = 1.45f;
-inline constexpr float kNearFadeLo = 0.85f;        // smoothstep(0.85,2.1)
+inline constexpr float kNearFadeLo = 0.85f; // smoothstep(0.85,2.1)
 inline constexpr float kNearFadeHi = 2.1f;
-inline constexpr float kFarFadeLo = 10.0f;         // 1-smoothstep(10,16.5)
+inline constexpr float kFarFadeLo = 10.0f; // 1-smoothstep(10,16.5)
 inline constexpr float kFarFadeHi = 16.5f;
 inline constexpr float kAlphaCeiling = 0.85f;
 inline constexpr float kDiscardBelow = 0.004f;
-inline constexpr float kDensityAlphaBase = 0.45f;  // 0.45 + 0.55*uDensity
+inline constexpr float kDensityAlphaBase = 0.45f; // 0.45 + 0.55*uDensity
 inline constexpr float kDensityAlphaSpan = 0.55f;
 inline constexpr float kLightningGain = 0.65f;
 inline constexpr float kMinFallSpeedForAxis = 1.5f;
 inline constexpr float kWindSlantFactor = 0.16f;
 
-enum class PrecipKind { Rain, Snow, Sleet };
+enum class PrecipKind { Rain,
+                        Snow,
+                        Sleet };
 
 // uKind bands exactly as the fragment shader branches.
 inline PrecipKind precipKind(float uKind) {
@@ -192,21 +218,21 @@ inline float farFade(float dist) {
 // c is getUV0()*2, i.e. [-1, 1] across the quad.
 inline float kindAlpha(PrecipKind kind, float cx, float cy) {
     switch (kind) {
-        case PrecipKind::Rain: {
-            const float core = 1.0f - smoothstep(0.15f, 0.95f, std::fabs(cx));
-            const float tail = 1.0f - smoothstep(0.25f, 1.0f, std::fabs(cy));
-            return core * tail * 0.42f;
-        }
-        case PrecipKind::Snow: {
-            const float r = std::sqrt(cx * cx + cy * cy);
-            return (1.0f - smoothstep(0.15f, 0.95f, r)) * 0.76f;
-        }
-        case PrecipKind::Sleet: {
-            const float ex = cx * 1.25f;
-            const float ey = cy * 0.85f;
-            const float r = std::sqrt(ex * ex + ey * ey);
-            return (1.0f - smoothstep(0.15f, 0.95f, r)) * 0.52f;
-        }
+    case PrecipKind::Rain: {
+        const float core = 1.0f - smoothstep(0.15f, 0.95f, std::fabs(cx));
+        const float tail = 1.0f - smoothstep(0.25f, 1.0f, std::fabs(cy));
+        return core * tail * 0.42f;
+    }
+    case PrecipKind::Snow: {
+        const float r = std::sqrt(cx * cx + cy * cy);
+        return (1.0f - smoothstep(0.15f, 0.95f, r)) * 0.76f;
+    }
+    case PrecipKind::Sleet: {
+        const float ex = cx * 1.25f;
+        const float ey = cy * 0.85f;
+        const float r = std::sqrt(ex * ex + ey * ey);
+        return (1.0f - smoothstep(0.15f, 0.95f, r)) * 0.52f;
+    }
     }
     return 0.0f;
 }
@@ -254,7 +280,7 @@ struct MaterialValidation {
     bool depthCullingOk = false;
     bool depthWriteOk = false;
     bool doubleSidedOk = false;
-    bool flipUvOk = false;  // PR #63 fix 1
+    bool flipUvOk = false; // PR #63 fix 1
     bool requiresOk = false;
     bool parametersOk = false;
     bool vertexStagePresent = false;
@@ -270,11 +296,11 @@ struct MaterialValidation {
 
     int failures() const {
         int n = 0;
-        const bool flags[] = {nameOk,           shadingModelOk,
-                              blendingOk,       vertexDomainOk,
-                              depthCullingOk,   depthWriteOk,
-                              doubleSidedOk,    flipUvOk,
-                              requiresOk,       parametersOk,
+        const bool flags[] = {nameOk, shadingModelOk,
+                              blendingOk, vertexDomainOk,
+                              depthCullingOk, depthWriteOk,
+                              doubleSidedOk, flipUvOk,
+                              requiresOk, parametersOk,
                               vertexStagePresent, fragmentStagePresent,
                               vertexUvAccessOk, noReservedWords,
                               dropActivePresent, premultipliedOutputOk};
@@ -332,7 +358,7 @@ inline bool hasReservedWord(std::string_view src) {
     return false;
 }
 
-}  // namespace detail
+} // namespace detail
 
 inline MaterialValidation validateWeatherPrecipMat(std::string_view source) {
     MaterialValidation v;
@@ -454,12 +480,12 @@ inline SelfTestResult runWeatherPrecipMaterialPolicySelfTest() {
     check(precipKind(3.0f) == PrecipKind::Sleet);
 
     // dropActive step semantics incl. density clamping.
-    check(dropActive(0.0f, 0.0f) == 1.0f);   // step edge inclusive
+    check(dropActive(0.0f, 0.0f) == 1.0f); // step edge inclusive
     check(dropActive(0.5f, 0.5f) == 1.0f);
     check(dropActive(0.51f, 0.5f) == 0.0f);
     check(dropActive(1.0f, 1.0f) == 1.0f);
-    check(dropActive(0.9f, 2.0f) == 1.0f);   // density clamped to 1
-    check(dropActive(0.1f, -1.0f) == 0.0f);  // density clamped to 0
+    check(dropActive(0.9f, 2.0f) == 1.0f);  // density clamped to 1
+    check(dropActive(0.1f, -1.0f) == 0.0f); // density clamped to 0
     check(dropActive(0.0f, -1.0f) == 1.0f);
 
     // Variance / size / volume helpers.
@@ -468,7 +494,7 @@ inline SelfTestResult runWeatherPrecipMaterialPolicySelfTest() {
     check(near(speedVariance(0.5f), 1.00f));
     check(near(sizeScale(0.0f, 1.0f), 0.75f));
     check(near(sizeScale(1.0f, 1.0f), 1.30f));
-    check(sizeScale(1.0f, 0.0f) == 0.0f);  // inactive drop collapses
+    check(sizeScale(1.0f, 0.0f) == 0.0f); // inactive drop collapses
     check(volumeAxis(2.0f) == 4.0f);
     check(volumeAxis(4.0f) == 4.0f);
     check(volumeAxis(30.0f) == 30.0f);
@@ -500,8 +526,8 @@ inline SelfTestResult runWeatherPrecipMaterialPolicySelfTest() {
     check(near(finalAlpha(0.42f, 1.0f, 5.0f, 1.0f), 0.42f));
     check(near(finalAlpha(0.42f, 1.0f, 5.0f, 0.0f), 0.42f * 0.45f));
     check(finalAlpha(0.42f, 0.0f, 5.0f, 1.0f) == 0.0f);
-    check(finalAlpha(0.76f, 1.0f, 20.0f, 1.0f) == 0.0f);  // far fade
-    check(finalAlpha(0.76f, 1.0f, 0.5f, 1.0f) == 0.0f);   // near fade
+    check(finalAlpha(0.76f, 1.0f, 20.0f, 1.0f) == 0.0f); // far fade
+    check(finalAlpha(0.76f, 1.0f, 0.5f, 1.0f) == 0.0f);  // near fade
     check(finalAlpha(2.0f, 1.0f, 5.0f, 1.0f) == kAlphaCeiling);
     check(discards(0.0039f));
     check(!discards(0.004f));
@@ -629,4 +655,4 @@ inline SelfTestResult runWeatherPrecipMaterialPolicySelfTest() {
     return r;
 }
 
-}  // namespace linkpoint::weather_precip_material
+} // namespace linkpoint::weather_precip_material

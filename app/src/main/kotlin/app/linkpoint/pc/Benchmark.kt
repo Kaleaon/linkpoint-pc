@@ -150,7 +150,9 @@ object Benchmark {
         crossinline block: (Int) -> Long,
     ): SampleResult {
         var acc = 0L
-        for (w in 0 until warmupSamples) {
+        var w = 0
+        while (w < warmupSamples) {
+            w++
             for (i in 0 until iterationsPerSample) {
                 acc = acc xor block(i)
             }

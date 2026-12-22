@@ -11,8 +11,6 @@
 package app.linkpoint.pc
 
 import app.linkpoint.core.scene.MeshFace
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -24,6 +22,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /**
  * Options controlling how Collada (`.dae`) geometry is normalized during conversion to glTF 2.0.

@@ -137,11 +137,14 @@ inline constexpr bool kStopWithTask = true;
 // The bridge is not exported / not reachable as a system service.
 inline constexpr bool kExported = false;
 
-enum class StatusKind { Stopped, Starting, Running, Failed };
+enum class StatusKind { Stopped,
+                        Starting,
+                        Running,
+                        Failed };
 
 struct Status {
     StatusKind kind = StatusKind::Stopped;
-    std::string failureMessage;  // only for Failed
+    std::string failureMessage; // only for Failed
 };
 
 // One ordered teardown plan. Every shutdown path in Android
@@ -152,9 +155,9 @@ struct ShutdownPlan {
     bool cancelIdleWatchdog = false;
     bool stopRelay = false;
     bool stopServer = false;
-    bool clearRelayState = false;   // relay active/connected -> false
+    bool clearRelayState = false; // relay active/connected -> false
     bool clearEnabledPref = false;
-    bool publishStopped = false;    // false preserves a Failed status
+    bool publishStopped = false; // false preserves a Failed status
     bool removeNotification = false;
     bool requestStopSelf = false;
     bool stopSelfScopedToStartId = false;
@@ -235,15 +238,15 @@ inline ShutdownPlan destroyPlan(StatusKind current) {
 }
 
 enum class StartDecision {
-    ShutdownOsRelaunch,   // no explicit request: never resurrect
-    KillSwitch,           // halt agent actions, keep bridge running
-    ShutdownDisabled,     // enabled=false
-    FailNotInitialized,   // policy controller / bridge missing
-    StartOrRestart,       // (re)start server+relay, arm watchdog
+    ShutdownOsRelaunch, // no explicit request: never resurrect
+    KillSwitch,         // halt agent actions, keep bridge running
+    ShutdownDisabled,   // enabled=false
+    FailNotInitialized, // policy controller / bridge missing
+    StartOrRestart,     // (re)start server+relay, arm watchdog
 };
 
 struct StartRequest {
-    bool hasExplicitRequest = true;  // false = OS relaunch/null intent
+    bool hasExplicitRequest = true; // false = OS relaunch/null intent
     bool killSwitchAction = false;
     bool enabled = true;
     bool hasPolicyController = true;
@@ -253,7 +256,7 @@ struct StartRequest {
 
 struct StartOutcome {
     StartDecision decision = StartDecision::ShutdownOsRelaunch;
-    bool restartSticky = kRestartSticky;  // always false
+    bool restartSticky = kRestartSticky; // always false
     // For StartOrRestart: an existing server+relay+watchdog must
     // be torn down first (idempotent restart, never two
     // listeners), prefs persisted, Starting published before
@@ -360,7 +363,7 @@ struct IdleEvaluation {
     bool stopForIdle = false;
     std::int64_t idleMs = 0;
     std::int64_t thresholdMs = kIdleDisconnectedTimeoutMs;
-    ShutdownPlan shutdown;  // valid when stopForIdle
+    ShutdownPlan shutdown; // valid when stopForIdle
 };
 
 // connectedProbeThrew models Android's
@@ -622,4 +625,4 @@ inline SelfTestResult runMcpBridgeLifecyclePolicySelfTest() {
     return r;
 }
 
-}  // namespace linkpoint::mcp_bridge_lifecycle
+} // namespace linkpoint::mcp_bridge_lifecycle

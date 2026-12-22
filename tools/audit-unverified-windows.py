@@ -89,24 +89,18 @@ def main() -> int:
 
     if args.update_baseline:
         write_baseline(current)
-        print(
-            f"Updated {BASELINE_PATH.relative_to(ROOT)}: "
-            f"{current_total} markers across {len(current)} files."
-        )
+        print(f"Updated {BASELINE_PATH.relative_to(ROOT)}: {current_total} markers across {len(current)} files.")
         return 0
 
     if not BASELINE_PATH.is_file():
         print(
-            f"FAIL: missing baseline file {BASELINE_PATH.relative_to(ROOT)} "
-            f"(run with --update-baseline to initialize)"
+            f"FAIL: missing baseline file {BASELINE_PATH.relative_to(ROOT)} (run with --update-baseline to initialize)"
         )
         return 1
 
     baseline_data = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
     baseline_total = int(baseline_data.get("total", 0))
-    baseline_files: dict[str, int] = {
-        str(k): int(v) for k, v in baseline_data.get("files", {}).items()
-    }
+    baseline_files: dict[str, int] = {str(k): int(v) for k, v in baseline_data.get("files", {}).items()}
 
     regressions: list[str] = []
     for rel, count in current.items():
@@ -118,14 +112,10 @@ def main() -> int:
                     f"(add Windows CI verification instead of introducing new {MARKER} markers)"
                 )
             else:
-                regressions.append(
-                    f"INCREASED {MARKER} count in {rel}: {allowed} -> {count}"
-                )
+                regressions.append(f"INCREASED {MARKER} count in {rel}: {allowed} -> {count}")
 
     if current_total > baseline_total:
-        regressions.append(
-            f"TOTAL {MARKER} count increased: {baseline_total} -> {current_total}"
-        )
+        regressions.append(f"TOTAL {MARKER} count increased: {baseline_total} -> {current_total}")
 
     if regressions:
         print(f"FAIL: {MARKER} audit detected unverified Windows regressions:")

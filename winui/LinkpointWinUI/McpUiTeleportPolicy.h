@@ -109,7 +109,7 @@ inline bool matchesQuery(const TeleportHistoryEntry& e,
 }
 
 inline constexpr std::int32_t kDefaultMaxRecent = 32;
-inline constexpr float kSameSpotDistanceSq = 4.0f;  // 2 m radius
+inline constexpr float kSameSpotDistanceSq = 4.0f; // 2 m radius
 
 inline bool isSameSpot(const TeleportHistoryEntry& a,
                        const TeleportHistoryEntry& b) {
@@ -148,7 +148,10 @@ inline std::vector<TeleportHistoryEntry> mergeRecent(
     for (const auto& candidate : ordered) {
         bool dup = false;
         for (const auto& kept : result)
-            if (isSameSpot(kept, candidate)) { dup = true; break; }
+            if (isSameSpot(kept, candidate)) {
+                dup = true;
+                break;
+            }
         if (dup) continue;
         result.push_back(candidate);
         if (static_cast<std::int64_t>(result.size()) >= maxEntries)
@@ -184,7 +187,10 @@ inline std::vector<TeleportHistoryEntry> filterRecent(
     for (const auto& e : entries) {
         bool all = true;
         for (const auto& t : tokens)
-            if (!matchesQuery(e, t)) { all = false; break; }
+            if (!matchesQuery(e, t)) {
+                all = false;
+                break;
+            }
         if (all) out.push_back(e);
     }
     return out;
@@ -268,11 +274,18 @@ inline bool parseLongStrict(const std::string& s, std::int64_t& out) {
     return res.ec == std::errc() && res.ptr == end;
 }
 inline bool parseFloatStrict(const std::string& s, float& out) {
-    if (s == "NaN") { out = std::nan(""); return true; }
-    if (s == "Infinity" || s == "+Infinity") {
-        out = HUGE_VALF; return true;
+    if (s == "NaN") {
+        out = std::nanf("");
+        return true;
     }
-    if (s == "-Infinity") { out = -HUGE_VALF; return true; }
+    if (s == "Infinity" || s == "+Infinity") {
+        out = HUGE_VALF;
+        return true;
+    }
+    if (s == "-Infinity") {
+        out = -HUGE_VALF;
+        return true;
+    }
     if (s.empty()) return false;
     char* end = nullptr;
     out = std::strtof(s.c_str(), &end);
@@ -398,15 +411,15 @@ inline std::string encodeRecentTeleportsForSave(
 using wearable_resolution::Inventory;
 using wearable_resolution::InventoryItem;
 inline InventoryItem stateResolveItem(const Inventory& inv,
-                                 const InventoryItem& item) {
+                                      const InventoryItem& item) {
     return wearable_resolution::resolveItem(inv, item);
 }
 inline std::string stateLinkTargetId(const Inventory& inv,
-                                const InventoryItem& item) {
+                                     const InventoryItem& item) {
     return wearable_resolution::linkTargetId(inv, item);
 }
 inline std::int32_t stateEffectiveAssetType(const Inventory& inv,
-                                       const InventoryItem& item) {
+                                            const InventoryItem& item) {
     return wearable_resolution::effectiveAssetType(inv, item);
 }
 
@@ -426,23 +439,40 @@ inline constexpr std::int32_t kAssetMaterial = 57;
 
 inline std::string assetTypeLabel(std::int32_t type) {
     switch (type) {
-        case kAssetTexture: return "Texture";
-        case 1: return "Sound";
-        case 2: return "Calling card";
-        case kAssetLandmark: return "Landmark";
-        case kAssetClothing: return "Clothing";
-        case kAssetObject: return "Object";
-        case kAssetNotecard: return "Notecard";
-        case 10: return "Script";
-        case kAssetBodyPart: return "Body part";
-        case kAssetAnimation: return "Animation";
-        case kAssetGesture: return "Gesture";
-        case kAssetLink: return "Link";
-        case kAssetLinkFolder: return "Folder link";
-        case kAssetMesh: return "Mesh";
-        case kAssetSettings: return "Settings";
-        case kAssetMaterial: return "Material";
-        default: return "Item (" + std::to_string(type) + ")";
+    case kAssetTexture:
+        return "Texture";
+    case 1:
+        return "Sound";
+    case 2:
+        return "Calling card";
+    case kAssetLandmark:
+        return "Landmark";
+    case kAssetClothing:
+        return "Clothing";
+    case kAssetObject:
+        return "Object";
+    case kAssetNotecard:
+        return "Notecard";
+    case 10:
+        return "Script";
+    case kAssetBodyPart:
+        return "Body part";
+    case kAssetAnimation:
+        return "Animation";
+    case kAssetGesture:
+        return "Gesture";
+    case kAssetLink:
+        return "Link";
+    case kAssetLinkFolder:
+        return "Folder link";
+    case kAssetMesh:
+        return "Mesh";
+    case kAssetSettings:
+        return "Settings";
+    case kAssetMaterial:
+        return "Material";
+    default:
+        return "Item (" + std::to_string(type) + ")";
     }
 }
 // Link items read "<effective> link" ("Link" when unresolved);
@@ -471,13 +501,14 @@ enum class PrimaryTapDecision {
 inline PrimaryTapDecision primaryTapDecisionForType(
     std::int32_t assetType) {
     switch (assetType) {
-        case kAssetLandmark:
-            return PrimaryTapDecision::OpenLandmarkTeleportConfirm;
-        case kAssetNotecard:
-            return PrimaryTapDecision::OpenNotecardReader;
-        case kAssetTexture:
-            return PrimaryTapDecision::OpenTexturePreview;
-        default: return PrimaryTapDecision::OpenActionSheet;
+    case kAssetLandmark:
+        return PrimaryTapDecision::OpenLandmarkTeleportConfirm;
+    case kAssetNotecard:
+        return PrimaryTapDecision::OpenNotecardReader;
+    case kAssetTexture:
+        return PrimaryTapDecision::OpenTexturePreview;
+    default:
+        return PrimaryTapDecision::OpenActionSheet;
     }
 }
 inline PrimaryTapDecision primaryTapDecision(
@@ -516,12 +547,14 @@ inline constexpr const char* kNetworkAccessScopeLabel =
     "Network Access Scope";
 inline constexpr const char* kInternetSecurityBanner =
     "Internet security active: TLS (https:// or wss://), Keystore "
-    "Bearer " "token authentication, Host allowlist, and per-IP brute-force "
+    "Bearer "
+    "token authentication, Host allowlist, and per-IP brute-force "
     "rate limiting (HTTP 429) are enforced.";
 // Windows wording for the same banner (Credential Manager).
 inline constexpr const char* kInternetSecurityBannerWindows =
     "Internet security active: TLS (https:// or wss://), Credential "
-    "Manager Bearer " "token authentication, Host allowlist, and per-IP "
+    "Manager Bearer "
+    "token authentication, Host allowlist, and per-IP "
     "brute-force rate limiting (HTTP 429) are enforced.";
 inline constexpr const char* kAuditTrailEmptyText =
     "No agent tool calls recorded yet. Once an external MCP client "
@@ -537,10 +570,14 @@ inline std::vector<AccessScope> accessScopePickerOrder() {
 }
 inline const char* accessScopeIconName(AccessScope s) {
     switch (s) {
-        case AccessScope::Loopback: return "Shield";
-        case AccessScope::Lan: return "Wifi";
-        case AccessScope::RemotePublic: return "Public";
-        case AccessScope::InternetRelay: return "Cloud";
+    case AccessScope::Loopback:
+        return "Shield";
+    case AccessScope::Lan:
+        return "Wifi";
+    case AccessScope::RemotePublic:
+        return "Public";
+    case AccessScope::InternetRelay:
+        return "Cloud";
     }
     return "";
 }
@@ -559,33 +596,37 @@ inline bool showsRelayUrlField(AccessScope s) {
     return s == AccessScope::InternetRelay;
 }
 
-enum class McpRuntimeKind { Running, Starting, Failed, Stopped };
+enum class McpRuntimeKind { Running,
+                            Starting,
+                            Failed,
+                            Stopped };
 struct McpRuntimeView {
     McpRuntimeKind kind = McpRuntimeKind::Stopped;
-    AccessScope scope = AccessScope::Loopback;  // when Running
-    std::string endpointUrl;                    // when Running
-    std::string publicEndpointUrl;              // when Running
-    std::string localLoopbackUrl;               // when Running
-    std::string failureMessage;                 // when Failed
+    AccessScope scope = AccessScope::Loopback; // when Running
+    std::string endpointUrl;                   // when Running
+    std::string publicEndpointUrl;             // when Running
+    std::string localLoopbackUrl;              // when Running
+    std::string failureMessage;                // when Failed
 };
 
 // Header status line; relay scope appends the relay state text.
 inline std::string mcpStatusSummary(const McpRuntimeView& st,
                                     const std::string& relayStatusText) {
     switch (st.kind) {
-        case McpRuntimeKind::Running:
-            if (st.scope == AccessScope::InternetRelay)
-                return "Running · " +
-                       std::string(mcp_relay::accessScopeLabel(st.scope)) +
-                       " (" + relayStatusText + ")";
+    case McpRuntimeKind::Running:
+        if (st.scope == AccessScope::InternetRelay)
             return "Running · " +
-                   std::string(mcp_relay::accessScopeLabel(st.scope));
-        case McpRuntimeKind::Starting: return "Starting MCP server...";
-        case McpRuntimeKind::Failed:
-            return "Failed: " + st.failureMessage;
-        case McpRuntimeKind::Stopped:
-            return "Stopped · Toggle on to control & test Linkpoint "
-                   "via MCP";
+                   std::string(mcp_relay::accessScopeLabel(st.scope)) +
+                   " (" + relayStatusText + ")";
+        return "Running · " +
+               std::string(mcp_relay::accessScopeLabel(st.scope));
+    case McpRuntimeKind::Starting:
+        return "Starting MCP server...";
+    case McpRuntimeKind::Failed:
+        return "Failed: " + st.failureMessage;
+    case McpRuntimeKind::Stopped:
+        return "Stopped · Toggle on to control & test Linkpoint "
+               "via MCP";
     }
     return "";
 }
@@ -601,28 +642,28 @@ inline std::string primaryDisplayUrl(AccessScope selected,
                                      std::int32_t port) {
     const bool running = st.kind == McpRuntimeKind::Running;
     switch (selected) {
-        case AccessScope::InternetRelay:
-            return ascii::isBlank(relayUrlStored,
-                                  ascii::kExtendedAsciiWhitespace)
-                       ? "wss://your-relay.example.com/mcp-relay"
-                       : relayUrlStored;
-        case AccessScope::RemotePublic:
-            if (running &&
-                !ascii::isBlank(st.publicEndpointUrl,
-                                ascii::kExtendedAsciiWhitespace))
-                return st.publicEndpointUrl;
-            return ascii::isBlank(publicUrlStored,
-                                  ascii::kExtendedAsciiWhitespace)
-                       ? "https://your-tunnel.example.com/mcp"
-                       : publicUrlStored;
-        case AccessScope::Lan:
-            return running ? st.endpointUrl
-                           : "http://0.0.0.0:" + std::to_string(port) +
-                                 "/mcp";
-        case AccessScope::Loopback:
-            return running ? st.endpointUrl
-                           : "http://127.0.0.1:" +
-                                 std::to_string(port) + "/mcp";
+    case AccessScope::InternetRelay:
+        return ascii::isBlank(relayUrlStored,
+                              ascii::kExtendedAsciiWhitespace)
+                   ? "wss://your-relay.example.com/mcp-relay"
+                   : relayUrlStored;
+    case AccessScope::RemotePublic:
+        if (running &&
+            !ascii::isBlank(st.publicEndpointUrl,
+                            ascii::kExtendedAsciiWhitespace))
+            return st.publicEndpointUrl;
+        return ascii::isBlank(publicUrlStored,
+                              ascii::kExtendedAsciiWhitespace)
+                   ? "https://your-tunnel.example.com/mcp"
+                   : publicUrlStored;
+    case AccessScope::Lan:
+        return running ? st.endpointUrl
+                       : "http://0.0.0.0:" + std::to_string(port) +
+                             "/mcp";
+    case AccessScope::Loopback:
+        return running ? st.endpointUrl
+                       : "http://127.0.0.1:" +
+                             std::to_string(port) + "/mcp";
     }
     return "";
 }
@@ -653,24 +694,28 @@ inline std::string mcpClientConfigSnippet(AccessScope selected,
                "  \"mcpServers\": {\n"
                "    \"linkpoint\": {\n"
                "      \"type\": \"websocket-relay\",\n"
-               "      \"relayUrl\": \"" + primaryUrl + "\",\n"
-               "      \"headers\": {\n"
-               "        \"Authorization\": \"Bearer " + token + "\"\n"
-               "      }\n"
-               "    }\n"
-               "  }\n"
-               "}";
+               "      \"relayUrl\": \"" +
+               primaryUrl + "\",\n"
+                            "      \"headers\": {\n"
+                            "        \"Authorization\": \"Bearer " +
+               token + "\"\n"
+                       "      }\n"
+                       "    }\n"
+                       "  }\n"
+                       "}";
     }
     return "{\n"
            "  \"mcpServers\": {\n"
            "    \"linkpoint\": {\n"
-           "      \"url\": \"" + primaryUrl + "\",\n"
-           "      \"headers\": {\n"
-           "        \"Authorization\": \"Bearer " + token + "\"\n"
-           "      }\n"
-           "    }\n"
-           "  }\n"
-           "}";
+           "      \"url\": \"" +
+           primaryUrl + "\",\n"
+                        "      \"headers\": {\n"
+                        "        \"Authorization\": \"Bearer " +
+           token + "\"\n"
+                   "      }\n"
+                   "    }\n"
+                   "  }\n"
+                   "}";
 }
 
 // URL field state, validated live via cycle-445 McpRelayProtocol.
@@ -852,11 +897,15 @@ inline bool showsDropdownClearAll(bool hasClearHandler,
                                   std::size_t entryCount) {
     return hasClearHandler && entryCount > 0;
 }
-inline bool showsDropdownClose(bool showTrigger) { return !showTrigger; }
+inline bool showsDropdownClose(bool showTrigger) {
+    return !showTrigger;
+}
 inline bool showsDropdownSearchClear(const std::string& query) {
     return !query.empty();
 }
-enum class DropdownBodyKind { Empty, NoMatch, List };
+enum class DropdownBodyKind { Empty,
+                              NoMatch,
+                              List };
 inline DropdownBodyKind dropdownBodyKind(std::size_t entryCount,
                                          std::size_t filteredCount) {
     if (entryCount == 0) return DropdownBodyKind::Empty;
@@ -932,8 +981,12 @@ inline constexpr const char* kBannerHistorySearchTag =
 inline constexpr const char* kBannerHistoryItemTagPrefix =
     "teleport_banner_history_item";
 
-enum class TeleportPresentationMode { BannerRemote, SilentLocal, Other };
-enum class TeleportPhaseKind { InProgress, Failed, Other };
+enum class TeleportPresentationMode { BannerRemote,
+                                      SilentLocal,
+                                      Other };
+enum class TeleportPhaseKind { InProgress,
+                               Failed,
+                               Other };
 // Banner shows for any non-silent-local state, and for silent
 // local only when it failed; null state hides.
 inline bool shouldShowBanner(bool hasState,
@@ -970,15 +1023,23 @@ inline float bannerProgressFraction(std::int32_t percent) {
 // flips with expansion; history state is keyed by attemptId (a
 // new attempt starts collapsed); selecting a recent collapses
 // the history before reporting.
-inline bool bannerLogoAnimated(bool isFailed) { return !isFailed; }
+inline bool bannerLogoAnimated(bool isFailed) {
+    return !isFailed;
+}
 inline const char* bannerHistoryToggleDescription(bool expanded) {
     return expanded ? "Hide recent teleport locations"
                     : "Search recent teleport locations";
 }
-inline bool bannerHistoryStartsExpanded() { return false; }
-inline bool bannerSelectCollapsesHistory() { return true; }
+inline bool bannerHistoryStartsExpanded() {
+    return false;
+}
+inline bool bannerSelectCollapsesHistory() {
+    return true;
+}
 // Exit keeps rendering the last shown teleport (lastTeleport).
-inline bool bannerRetainsLastStateOnExit() { return true; }
+inline bool bannerRetainsLastStateOnExit() {
+    return true;
+}
 
 // ---- Root.kt (+107/-52) ----
 
@@ -1064,7 +1125,9 @@ inline constexpr std::int32_t kSplitCockpitExpandPaddingDp = 8;
 // Banners (offers / autopilot / script) hide in zen; autopilot
 // also hides on RADAR. Teleport sheet anchors TopCenter and is
 // wired to recent locations + select/clear handlers.
-inline bool showsRootBanners(bool isZen) { return !isZen; }
+inline bool showsRootBanners(bool isZen) {
+    return !isZen;
+}
 inline bool showsAutoPilotBanner(bool isZen,
                                  const std::string& currentTab) {
     return !isZen && currentTab != "RADAR";
@@ -1099,7 +1162,9 @@ inline std::vector<std::string> startupOverlayNames() {
     return {"NONE", "SETTINGS", "CONTROLS", "DEVELOPER_SETTINGS",
             "DIAGNOSTICS", "MCP_AGENT"};
 }
-inline const char* mcpAgentOverlayTitle() { return "MCP Agent Server"; }
+inline const char* mcpAgentOverlayTitle() {
+    return "MCP Agent Server";
+}
 // Back from SETTINGS or MCP_AGENT returns to NONE.
 inline std::string startupOverlayBackTarget(const std::string& overlay) {
     if (overlay == "SETTINGS" || overlay == "MCP_AGENT") return "NONE";
@@ -1152,7 +1217,9 @@ inline constexpr float kWorldToolsDividerAlpha = 0.5f;
 // Selecting a recent closes the active tool (NONE) then teleports;
 // MCP world-tool navigation matches case-insensitively and is
 // always consumed; the active tool name is reported on change.
-inline const char* worldToolAfterRecentSelect() { return "NONE"; }
+inline const char* worldToolAfterRecentSelect() {
+    return "NONE";
+}
 struct WorldToolNavigationResult {
     bool matched;
     std::string tool;
@@ -1228,8 +1295,8 @@ inline std::vector<OutfitWearableEntry> outfitWearableEntries(
         entry.name =
             (found != nullptr &&
              !ascii::isBlank(found->name, ascii::kExtendedAsciiWhitespace))
-                         ? found->name
-                         : entry.slotLabel;
+                ? found->name
+                : entry.slotLabel;
         entries.push_back(entry);
     }
     return entries;
@@ -1265,8 +1332,12 @@ inline SelfTestResult runMcpUiTeleportPolicySelfTest() {
                           float x, float y, float z,
                           std::int64_t ts) {
         TeleportHistoryEntry e;
-        e.regionName = name; e.regionHandle = handle;
-        e.x = x; e.y = y; e.z = z; e.timestampMs = ts;
+        e.regionName = name;
+        e.regionHandle = handle;
+        e.x = x;
+        e.y = y;
+        e.z = z;
+        e.timestampMs = ts;
         return e;
     };
 
@@ -1385,20 +1456,32 @@ inline SelfTestResult runMcpUiTeleportPolicySelfTest() {
           assetTypeLabel(2) == "Calling card");
     Inventory inv;
     InventoryItem shirt;
-    shirt.id = "shirt1"; shirt.name = "Shirt";
-    shirt.assetType = 5; shirt.invType = 18; shirt.flags = 4;
+    shirt.id = "shirt1";
+    shirt.name = "Shirt";
+    shirt.assetType = 5;
+    shirt.invType = 18;
+    shirt.flags = 4;
     InventoryItem shirtLink;
-    shirtLink.id = "link1"; shirtLink.name = "Shirt link";
-    shirtLink.assetType = 24; shirtLink.invType = 18;
-    shirtLink.assetId = "shirt1"; shirtLink.flags = 4;
+    shirtLink.id = "link1";
+    shirtLink.name = "Shirt link";
+    shirtLink.assetType = 24;
+    shirtLink.invType = 18;
+    shirtLink.assetId = "shirt1";
+    shirtLink.flags = 4;
     InventoryItem deadLink;
-    deadLink.id = "link2"; deadLink.name = "Dead";
-    deadLink.assetType = 24; deadLink.invType = 22;
+    deadLink.id = "link2";
+    deadLink.name = "Dead";
+    deadLink.assetType = 24;
+    deadLink.invType = 22;
     deadLink.assetId = "missing";
     InventoryItem cycleA;
-    cycleA.id = "ca"; cycleA.assetType = 24; cycleA.assetId = "cb";
+    cycleA.id = "ca";
+    cycleA.assetType = 24;
+    cycleA.assetId = "cb";
     InventoryItem cycleB;
-    cycleB.id = "cb"; cycleB.assetType = 24; cycleB.assetId = "ca";
+    cycleB.id = "cb";
+    cycleB.assetType = 24;
+    cycleB.assetId = "ca";
     inv.items = {shirt, shirtLink, deadLink, cycleA, cycleB};
     check(stateResolveItem(inv, shirtLink).id == "shirt1");
     check(stateLinkTargetId(inv, shirtLink) == "shirt1");
@@ -1410,16 +1493,21 @@ inline SelfTestResult runMcpUiTeleportPolicySelfTest() {
     check(assetTypeLabel(inv, deadLink) == "Mesh link");
     check(assetTypeLabel(inv, shirt) == "Clothing");
     InventoryItem orphan;
-    orphan.id = "o1"; orphan.assetType = 24; orphan.invType = 99;
+    orphan.id = "o1";
+    orphan.assetType = 24;
+    orphan.invType = 99;
     check(assetTypeLabel(inv, orphan) == "Link");
     check(isWearableOrAttachable(inv, shirtLink));
     check(!isWearableOrAttachable(inv, deadLink));
     check(primaryTapDecision(shirtLink) ==
           PrimaryTapDecision::OpenActionSheet);
     InventoryItem lm;
-    lm.id = "lm1"; lm.assetType = 3;
+    lm.id = "lm1";
+    lm.assetType = 3;
     InventoryItem lmLink;
-    lmLink.id = "lml"; lmLink.assetType = 24; lmLink.assetId = "lm1";
+    lmLink.id = "lml";
+    lmLink.assetType = 24;
+    lmLink.assetId = "lm1";
     inv.items.push_back(lm);
     inv.items.push_back(lmLink);
     check(primaryTapDecision(inv, lmLink) ==
@@ -1665,15 +1753,24 @@ inline SelfTestResult runMcpUiTeleportPolicySelfTest() {
     // Outfit entries.
     Inventory oinv;
     InventoryItem tattoo;
-    tattoo.id = "tat1"; tattoo.name = "Ink";
-    tattoo.assetType = 5; tattoo.invType = 18; tattoo.flags = 14;
+    tattoo.id = "tat1";
+    tattoo.name = "Ink";
+    tattoo.assetType = 5;
+    tattoo.invType = 18;
+    tattoo.flags = 14;
     InventoryItem tattooLink;
-    tattooLink.id = "tatlink"; tattooLink.name = "";
-    tattooLink.assetType = 24; tattooLink.invType = 18;
-    tattooLink.assetId = "tat1"; tattooLink.flags = 14;
+    tattooLink.id = "tatlink";
+    tattooLink.name = "";
+    tattooLink.assetType = 24;
+    tattooLink.invType = 18;
+    tattooLink.assetId = "tat1";
+    tattooLink.flags = 14;
     InventoryItem body;
-    body.id = "body1"; body.name = "Shape X";
-    body.assetType = 13; body.invType = 18; body.flags = 0;
+    body.id = "body1";
+    body.name = "Shape X";
+    body.assetType = 13;
+    body.invType = 18;
+    body.flags = 0;
     oinv.items = {tattoo, tattooLink, body};
     const std::vector<InventoryItem> worn = {tattooLink, body, shirt};
     const std::vector<WornItemVerdict> verdicts = {
@@ -1697,4 +1794,4 @@ inline SelfTestResult runMcpUiTeleportPolicySelfTest() {
     return r;
 }
 
-}  // namespace linkpoint::mcp_ui_teleport
+} // namespace linkpoint::mcp_ui_teleport

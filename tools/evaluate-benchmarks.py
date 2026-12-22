@@ -105,11 +105,8 @@ def evaluate_reports(
 
         # Ensure every required boolean check in the suite budget is present.
         for req_key, req_rule in suite_budget.items():
-            if isinstance(req_rule, dict) and req_rule.get("type") == "bool":
-                if req_key not in metrics:
-                    failures.append(
-                        f"{suite}.{req_key}: required boolean check missing from report"
-                    )
+            if isinstance(req_rule, dict) and req_rule.get("type") == "bool" and req_key not in metrics:
+                failures.append(f"{suite}.{req_key}: required boolean check missing from report")
 
         for metric_name, measured in metrics.items():
             rule = suite_budget.get(metric_name)
@@ -143,9 +140,7 @@ def evaluate_reports(
                     }
                 )
                 if not ok:
-                    failures.append(
-                        f"{suite}.{metric_name}: measured {measured!r}, expected {expected!r}"
-                    )
+                    failures.append(f"{suite}.{metric_name}: measured {measured!r}, expected {expected!r}")
                 continue
 
             try:
@@ -283,9 +278,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         if args.size_report_out is not None:
             args.size_report_out.parent.mkdir(parents=True, exist_ok=True)
-            args.size_report_out.write_text(
-                json.dumps(size_report, indent=2) + "\n", encoding="utf-8"
-            )
+            args.size_report_out.write_text(json.dumps(size_report, indent=2) + "\n", encoding="utf-8")
         reports.append(size_report)
 
     rows, failures = evaluate_reports(budgets_doc, reports)

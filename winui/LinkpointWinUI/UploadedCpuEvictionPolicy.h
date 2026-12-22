@@ -59,8 +59,8 @@ inline constexpr std::int64_t kFallbackStagingMaxRetainedSlabBytes =
 inline constexpr std::int64_t kFallbackStagingMaxTotalRetainedBytes =
     12LL * 1024 * 1024;
 // GLES geometry packing strides (bytes per vertex).
-inline constexpr int kStaticStride = 32;   // 3f pos + 3f normal + 2f uv
-inline constexpr int kRiggedStride = 64;   // + 4f joints + 4f weights
+inline constexpr int kStaticStride = 32; // 3f pos + 3f normal + 2f uv
+inline constexpr int kRiggedStride = 64; // + 4f joints + 4f weights
 inline constexpr int kUintIndexVertexThreshold = 65535;
 
 inline std::int64_t coercePoolCap(std::int64_t cap) {
@@ -86,7 +86,9 @@ struct TextureEntry {
 
 // Decoded data is pooled only while pinned (for swap re-upload);
 // unpinned uploads go straight to GPU without a CPU copy in the pool.
-inline bool shouldPoolDecodedTexture(bool pinned) { return pinned; }
+inline bool shouldPoolDecodedTexture(bool pinned) {
+    return pinned;
+}
 
 // Full-resolution entries are never downgraded by a preview mip.
 inline bool keepExistingOverPreview(bool existingIsPreview,
@@ -94,7 +96,9 @@ inline bool keepExistingOverPreview(bool existingIsPreview,
     return !existingIsPreview && incomingIsPreview;
 }
 
-enum class ConsumeResult { kKeptPinned, kRemoved, kAbsent };
+enum class ConsumeResult { kKeptPinned,
+                           kRemoved,
+                           kAbsent };
 
 // consumeAfterGpuUpload / evictUnpinnedTexture: pinned keeps the
 // entry and reports false; otherwise the entry is removed and the
@@ -135,9 +139,9 @@ enum class GeometryConsume {
 
 struct GeometryConsumePlan {
     GeometryConsume action = GeometryConsume::kAbsent;
-    bool reported = false;               // Android return value
-    std::int64_t bytesReleased = 0;      // pool total reduction
-    std::int64_t evictOthersToCap = -1;  // >=0: LRU-evict others to cap
+    bool reported = false;              // Android return value
+    std::int64_t bytesReleased = 0;     // pool total reduction
+    std::int64_t evictOthersToCap = -1; // >=0: LRU-evict others to cap
 };
 
 inline GeometryConsumePlan planGeometryConsume(
@@ -171,7 +175,7 @@ inline GeometryConsumePlan planGeometryConsume(
     } else {
         plan.action = GeometryConsume::kPackedDroppedKept;
         plan.bytesReleased = packed;
-        plan.evictOthersToCap = riggedCap;  // protect this key
+        plan.evictOthersToCap = riggedCap; // protect this key
     }
     return plan;
 }
@@ -179,14 +183,16 @@ inline GeometryConsumePlan planGeometryConsume(
 // Packed geometry is attached/pooled only while pinned; unpinned
 // paths upload from scratch and consume the entry afterwards.
 // A packed hit still consumes after upload (no second reuse).
-inline bool shouldAttachPacked(bool pinned) { return pinned; }
+inline bool shouldAttachPacked(bool pinned) {
+    return pinned;
+}
 
 // --- Ready-for-GPU byte bound (SharedTextureStreamer) ---------------------
 struct ReadyRequest {
     std::string id;
     int priorityTier = 0;
     float distanceSq = 0.0f;
-    std::int64_t generation = 0;  // enqueue order; older = smaller
+    std::int64_t generation = 0; // enqueue order; older = smaller
     std::int64_t entryBytes = 0;
 };
 
@@ -199,7 +205,7 @@ inline bool isLowerPriority(const ReadyRequest& a, const ReadyRequest& b) {
 }
 
 struct ReadyQueue {
-    std::vector<ReadyRequest> entries;  // latest per id
+    std::vector<ReadyRequest> entries; // latest per id
     std::int64_t readyBytes = 0;
     std::int64_t maxReadyBytes = kDefaultMaxReadyForGpuBytes;
 
@@ -235,7 +241,7 @@ struct ReadyQueue {
                     isLowerPriority(entries[i], entries[victim]))
                     victim = i;
             }
-            if (victim == entries.size()) break;  // only protected remains
+            if (victim == entries.size()) break; // only protected remains
             readyBytes =
                 poolBytesAfterRemoval(readyBytes, entries[victim].entryBytes);
             evicted.push_back(entries[victim].id);
@@ -263,7 +269,7 @@ struct ReadyQueue {
         return out;
     }
 
-    bool remove(const std::string& id) {  // onTextureConsumed queue part
+    bool remove(const std::string& id) { // onTextureConsumed queue part
         for (std::size_t i = 0; i < entries.size(); ++i) {
             if (entries[i].id == id) {
                 readyBytes =
@@ -293,8 +299,12 @@ inline bool dispatchBlocked(std::int64_t readyBytes,
 
 // onTextureConsumed: drop queue entry + tracked bytes; drop the
 // stream track only when the id is not still actively streaming.
-inline bool dropTrackOnConsumed(bool stillActive) { return !stillActive; }
-inline bool dropTrackOnReadyEvict(bool stillActive) { return !stillActive; }
+inline bool dropTrackOnConsumed(bool stillActive) {
+    return !stillActive;
+}
+inline bool dropTrackOnReadyEvict(bool stillActive) {
+    return !stillActive;
+}
 
 // --- Top-down staging flip -------------------------------------------------
 // Borrow slab of base.size from the staging pool; flip rows only for
@@ -325,9 +335,9 @@ inline std::vector<std::uint8_t> stageTopDown(
 }
 
 enum class StagingRelease {
-    kInCompletionCallback,  // normal path, never synchronous
-    kOnSetImageFailure,     // release + rethrow
-    kNeverSynchronously     // forbidden after a successful setImage
+    kInCompletionCallback, // normal path, never synchronous
+    kOnSetImageFailure,    // release + rethrow
+    kNeverSynchronously    // forbidden after a successful setImage
 };
 inline StagingRelease stagingReleaseRule(bool setImageThrew) {
     return setImageThrew ? StagingRelease::kOnSetImageFailure
@@ -348,8 +358,8 @@ struct ScratchUploadPlan {
     bool useUintIndices = false;
     std::int64_t vertexBytes = 0;
     std::int64_t indexBytes = 0;
-    bool vertexDynamicUsage = false;  // index buffer always static
-    bool createVao = false;           // ES3 only (Vulkan: pipeline state)
+    bool vertexDynamicUsage = false; // index buffer always static
+    bool createVao = false;          // ES3 only (Vulkan: pipeline state)
 };
 
 inline ScratchUploadPlan planScratchUpload(int vertexCount,
@@ -371,7 +381,8 @@ inline ScratchUploadPlan planScratchUpload(int vertexCount,
 // Failure cleanup: vertex buffer creation fails -> nothing to delete;
 // index creation fails -> delete the vertex buffer. Scratch slabs
 // are released either way, index first.
-enum class ScratchFailureCleanup { kNone, kDeleteVertexBuffer };
+enum class ScratchFailureCleanup { kNone,
+                                   kDeleteVertexBuffer };
 inline ScratchFailureCleanup scratchFailureCleanup(bool vertexCreated,
                                                    bool indexCreated) {
     return (vertexCreated && !indexCreated)
@@ -444,7 +455,7 @@ inline SelfTestResult runUploadedCpuEvictionPolicySelfTest() {
     pin.end();
     check(pin.pinned());
     pin.end();
-    pin.end();  // floors at 0
+    pin.end(); // floors at 0
     check(!pin.pinned() && pin.depth == 0);
     // Texture entry / consume.
     check(TextureEntry{500}.totalBytes() == 500);
@@ -456,8 +467,8 @@ inline SelfTestResult runUploadedCpuEvictionPolicySelfTest() {
     check(consumeTexture(false, true) == ConsumeResult::kRemoved);
     check(consumeTexture(false, false) == ConsumeResult::kAbsent);
     check(evictAfterTextureUpload(false, false));
-    check(!evictAfterTextureUpload(true, false));   // preview stays
-    check(!evictAfterTextureUpload(false, true));   // pinned stays
+    check(!evictAfterTextureUpload(true, false)); // preview stays
+    check(!evictAfterTextureUpload(false, true)); // pinned stays
     check(poolBytesAfterRemoval(100, 30) == 70);
     check(poolBytesAfterRemoval(100, 300) == 0);
     // Geometry consume.
@@ -488,7 +499,7 @@ inline SelfTestResult runUploadedCpuEvictionPolicySelfTest() {
     check(q.enqueueBounded({"lowA", 5, 100.0f, 1, 2432}).empty());
     check(q.readyBytes == 2432);
     auto ev1 = q.enqueueBounded({"lowB", 5, 50.0f, 2, 2432});
-    check(ev1.size() == 1 && ev1[0] == "lowA");  // farthest evicted
+    check(ev1.size() == 1 && ev1[0] == "lowA"); // farthest evicted
     check(q.readyBytes == 2432 && q.readyBytes <= 4096);
     auto ev2 = q.enqueueBounded({"self", 0, 0.0f, 3, 2432});
     check(ev2.size() == 1 && ev2[0] == "lowB");
@@ -527,8 +538,8 @@ inline SelfTestResult runUploadedCpuEvictionPolicySelfTest() {
     check(flipped.size() == 16 && flipped[0] == 0x22 && flipped[7] == 0x22 &&
           flipped[8] == 0x11 && flipped[15] == 0x11);
     check(shouldFlipRows(2, 2, 16));
-    check(!shouldFlipRows(2, 1, 8));    // single row: no flip
-    check(!shouldFlipRows(2, 2, 15));   // inexact size: copy through
+    check(!shouldFlipRows(2, 1, 8));  // single row: no flip
+    check(!shouldFlipRows(2, 2, 15)); // inexact size: copy through
     check(stageTopDown(img, 2, 1) == img);
     check(stagingReleaseRule(false) ==
           StagingRelease::kInCompletionCallback);
@@ -543,7 +554,7 @@ inline SelfTestResult runUploadedCpuEvictionPolicySelfTest() {
     check(s2.useUintIndices && s2.vertexBytes == 70000LL * 64 &&
           s2.indexBytes == 40 && !s2.vertexDynamicUsage);
     check(!planScratchUpload(70000, 10, false, false, false)
-               .useUintIndices);  // ES2: no uint indices
+               .useUintIndices); // ES2: no uint indices
     check(!planScratchUpload(0, 10, false, false, true).upload);
     check(!planScratchUpload(10, 0, false, false, true).upload);
     check(scratchFailureCleanup(false, false) ==
@@ -571,4 +582,4 @@ inline SelfTestResult runUploadedCpuEvictionPolicySelfTest() {
     return r;
 }
 
-}  // namespace linkpoint::uploaded_cpu_eviction
+} // namespace linkpoint::uploaded_cpu_eviction

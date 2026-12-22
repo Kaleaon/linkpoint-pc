@@ -2,13 +2,12 @@ package app.linkpoint.pc
 
 import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.Vec3
+import kotlin.math.asin
+import kotlin.math.atan2
 import kotlin.math.cos
-import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
-import kotlin.math.asin
-import kotlin.math.atan2
 
 /**
  * Pure 3D maths for the Milestone-3 view: column-major 4x4 matrices in the
@@ -122,9 +121,9 @@ class Mat4(val m: FloatArray = FloatArray(16)) {
             val x = q.x; val y = q.y; val z = q.z; val w = q.w
             val r = identity()
             // Row-major R stored column-major: m[col*4+row] = R[row][col].
-            r.m[0] = 1f - 2f * (y * y + z * z); r.m[4] = 2f * (x * y - z * w);     r.m[8] = 2f * (x * z + y * w)
-            r.m[1] = 2f * (x * y + z * w);     r.m[5] = 1f - 2f * (x * x + z * z); r.m[9] = 2f * (y * z - x * w)
-            r.m[2] = 2f * (x * z - y * w);     r.m[6] = 2f * (y * z + x * w);     r.m[10] = 1f - 2f * (x * x + y * y)
+            r.m[0] = 1f - 2f * (y * y + z * z); r.m[4] = 2f * (x * y - z * w); r.m[8] = 2f * (x * z + y * w)
+            r.m[1] = 2f * (x * y + z * w); r.m[5] = 1f - 2f * (x * x + z * z); r.m[9] = 2f * (y * z - x * w)
+            r.m[2] = 2f * (x * z - y * w); r.m[6] = 2f * (y * z + x * w); r.m[10] = 1f - 2f * (x * x + y * y)
             return r
         }
 
@@ -183,8 +182,8 @@ class Mat4(val m: FloatArray = FloatArray(16)) {
             for (col in 0 until 4) {
                 val c4 = col * 4
                 val b0 = b[c4]; val b1 = b[c4 + 1]; val b2 = b[c4 + 2]; val b3 = b[c4 + 3]
-                out[c4]     = a[0] * b0 + a[4] * b1 + a[8]  * b2 + a[12] * b3
-                out[c4 + 1] = a[1] * b0 + a[5] * b1 + a[9]  * b2 + a[13] * b3
+                out[c4] = a[0] * b0 + a[4] * b1 + a[8] * b2 + a[12] * b3
+                out[c4 + 1] = a[1] * b0 + a[5] * b1 + a[9] * b2 + a[13] * b3
                 out[c4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3
                 out[c4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3
             }
@@ -208,9 +207,9 @@ class Mat4(val m: FloatArray = FloatArray(16)) {
             val rgt = f.cross(up).normalized()
             val u = rgt.cross(f)
             val r = identity()
-            r.m[0] = rgt.x; r.m[4] = rgt.y; r.m[8] = rgt.z;  r.m[12] = -rgt.dot(eye)
-            r.m[1] = u.x;   r.m[5] = u.y;   r.m[9] = u.z;   r.m[13] = -u.dot(eye)
-            r.m[2] = -f.x;  r.m[6] = -f.y;  r.m[10] = -f.z; r.m[14] = f.dot(eye)
+            r.m[0] = rgt.x; r.m[4] = rgt.y; r.m[8] = rgt.z; r.m[12] = -rgt.dot(eye)
+            r.m[1] = u.x; r.m[5] = u.y; r.m[9] = u.z; r.m[13] = -u.dot(eye)
+            r.m[2] = -f.x; r.m[6] = -f.y; r.m[10] = -f.z; r.m[14] = f.dot(eye)
             return r
         }
 
@@ -277,8 +276,8 @@ class ViewFrustum {
 
     fun extractFromViewProj(m: FloatArray) {
         // Row r of column-major matrix m is (m[r], m[4 + r], m[8 + r], m[12 + r]).
-        val r0x = m[0]; val r0y = m[4]; val r0z = m[8];  val r0w = m[12]
-        val r1x = m[1]; val r1y = m[5]; val r1z = m[9];  val r1w = m[13]
+        val r0x = m[0]; val r0y = m[4]; val r0z = m[8]; val r0w = m[12]
+        val r1x = m[1]; val r1y = m[5]; val r1z = m[9]; val r1w = m[13]
         val r2x = m[2]; val r2y = m[6]; val r2z = m[10]; val r2w = m[14]
         val r3x = m[3]; val r3y = m[7]; val r3z = m[11]; val r3w = m[15]
 
