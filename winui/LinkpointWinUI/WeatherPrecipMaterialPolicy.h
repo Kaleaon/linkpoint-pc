@@ -58,11 +58,14 @@
 // only; no MSVC/WinUI compile and no desktop matc run.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <string>
 #include <string_view>
+
+#include "PolicyCommon.h"
 
 namespace linkpoint::weather_precip_material {
 
@@ -145,15 +148,9 @@ inline PrecipKind precipKind(float uKind) {
     return PrecipKind::Sleet;
 }
 
-inline float clampFloat(float v, float lo, float hi) {
-    if (v < lo) return lo;
-    if (v > hi) return hi;
-    return v;
-}
-
 // GLSL smoothstep(edge0, edge1, x).
 inline float smoothstep(float edge0, float edge1, float x) {
-    const float t = clampFloat((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+    const float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
     return t * t * (3.0f - 2.0f * t);
 }
 
@@ -162,7 +159,7 @@ inline float smoothstep(float edge0, float edge1, float x) {
 // argument order in the shader: a drop is on while its phase
 // seed is at or below the clamped density.
 inline float dropActive(float seedX, float uDensity) {
-    return (clampFloat(uDensity, 0.0f, 1.0f) < seedX) ? 0.0f : 1.0f;
+    return (std::clamp(uDensity, 0.0f, 1.0f) < seedX) ? 0.0f : 1.0f;
 }
 
 inline float speedVariance(float seedY) {
@@ -223,7 +220,7 @@ inline float finalAlpha(float alpha, float dropActiveFactor, float dist,
     const float v = alpha * dropActiveFactor * nearFade(dist) *
                     farFade(dist) *
                     (kDensityAlphaBase + kDensityAlphaSpan * uDensity);
-    return clampFloat(v, 0.0f, kAlphaCeiling);
+    return std::clamp(v, 0.0f, kAlphaCeiling);
 }
 
 inline bool discards(float finalAlphaValue) {
@@ -418,10 +415,7 @@ inline MaterialValidation validateWeatherPrecipMat(std::string_view source) {
 
 // ---- Self-test ------------------------------------------------
 
-struct SelfTestResult {
-    int checks = 0;
-    int failures = 0;
-};
+using linkpoint::policy::SelfTestResult;
 
 inline SelfTestResult runWeatherPrecipMaterialPolicySelfTest() {
     SelfTestResult r;

@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "AsciiStringUtils.h"
+#include "PolicyCommon.h"
 
 namespace linkpoint::mcp_relay {
 
@@ -855,7 +856,7 @@ inline std::string imageMimeTypeOrDefault(const ExecutionResult& r) {
 }
 
 // ---- Self-test ----
-struct SelfTestResult { int checks = 0; int failures = 0; };
+using linkpoint::policy::SelfTestResult;
 inline SelfTestResult runMcpRelayPolicySelfTest() {
     SelfTestResult r;
     const auto check = [&r](bool ok) {

@@ -47,7 +47,6 @@ import app.linkpoint.pc.layout.LpLayoutModel
 import app.linkpoint.pc.layout.LpLayoutState
 import app.linkpoint.pc.layout.LpPackGeometry
 import app.linkpoint.pc.layout.LpPanelCategory
-import app.linkpoint.pc.layout.LpPanelDef
 import app.linkpoint.pc.layout.LpRect
 import app.linkpoint.pc.layout.LpViewport
 import app.linkpoint.pc.viewerModeHiddenPanelIds
