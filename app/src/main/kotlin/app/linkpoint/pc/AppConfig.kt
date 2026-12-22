@@ -237,6 +237,13 @@ data class AppConfig(
     // file follows the animesh pattern and does not decide it.
     val mediaAutoPlayEnable: Boolean = true,
     val mediaTentativeAutoPlay: Boolean = true,
+    // Parcel audio & Shared Media (MOAP) preferences (libvlc + WebView2 sheet).
+    val parcelMusicEnabled: Boolean = true,
+    val parcelMusicVolume: Int = 80,
+    val parcelMediaEnabled: Boolean = true,
+    val parcelMediaVolume: Int = 80,
+    val customMusicUrl: String = "",
+    val sharedMediaEnabled: Boolean = true,
     // Appearance (design §7, Android parity): the Ktheme colour pack +
     // layout pack keys, persisted under the same property names
     // Android's Prefs uses ("palette" / "layout"). Defaults match
@@ -408,6 +415,8 @@ data class AppConfig(
     // entry decodes fail-open to the default profile (the codec
     // never throws). Pref scope follows the animesh pattern.
     val aoProfiles: Map<String, String> = emptyMap(),
+    // RLVa (opt-in, default OFF for new and existing installs).
+    val rlvaEnabled: Boolean = false,
     // Per-user Windows HKCU protocol registration: tracks whether first-run
     // automatic unclaimed-scheme registration has already run so an explicit
     // user Unregister is respected on subsequent launches.
@@ -434,6 +443,9 @@ data class AppConfig(
      * ViewerHost.setCrtEffectsEnabled (prefs write + StateFlow update). */
     fun withCrtEffectsEnabled(enabled: Boolean): AppConfig =
         copy(crtEffectsEnabled = enabled)
+
+    fun withRlvaEnabled(enabled: Boolean): AppConfig =
+        copy(rlvaEnabled = enabled)
 
     /** Glass toggle (mirror cycle 370): the Appearance-panel switch
      * row writes through here (copy + save), mirroring Android
@@ -660,6 +672,12 @@ data class AppConfig(
         p.setProperty("bugGitHubSentIds", bugGitHubSentIds.toList().takeLast(50).joinToString(","))
         p.setProperty("mediaAutoPlayEnable", mediaAutoPlayEnable.toString())
         p.setProperty("mediaTentativeAutoPlay", mediaTentativeAutoPlay.toString())
+        p.setProperty("parcelMusicEnabled", parcelMusicEnabled.toString())
+        p.setProperty("parcelMusicVolume", parcelMusicVolume.coerceIn(0, 100).toString())
+        p.setProperty("parcelMediaEnabled", parcelMediaEnabled.toString())
+        p.setProperty("parcelMediaVolume", parcelMediaVolume.coerceIn(0, 100).toString())
+        p.setProperty("customMusicUrl", customMusicUrl.trim())
+        p.setProperty("sharedMediaEnabled", sharedMediaEnabled.toString())
         p.setProperty("palette", paletteKey)
         p.setProperty("layout", layoutKey)
         p.setProperty("custom_theme_json", customThemeJson)
@@ -696,6 +714,7 @@ data class AppConfig(
         p.setProperty("haptic_feedback_enabled", hapticFeedbackEnabled.toString())
         p.setProperty("movement_control_style", PcMovementControlStyle.fromKey(movementControlStyleKey).name)
         p.setProperty("joystick_horizontal_mode", PcJoystickHorizontalMode.fromKey(joystickHorizontalModeKey).name)
+        p.setProperty("rlva_enabled", rlvaEnabled.toString())
         // Client-side AO (mirror cycle 339): one `ao_profile_<slug>`
         // property per account, holding the PcAoCodec line-record
         // text (Android's `ao_profile_<safeKey>` key stem).
@@ -843,6 +862,12 @@ data class AppConfig(
                 .split(",").map { it.trim() }.filter { it.isNotEmpty() }.takeLast(50).toSet(),
             mediaAutoPlayEnable = p.getProperty("mediaAutoPlayEnable", "true") != "false",
             mediaTentativeAutoPlay = p.getProperty("mediaTentativeAutoPlay", "true") != "false",
+            parcelMusicEnabled = p.getProperty("parcelMusicEnabled", "true") != "false",
+            parcelMusicVolume = (p.getProperty("parcelMusicVolume", "80")?.toIntOrNull() ?: 80).coerceIn(0, 100),
+            parcelMediaEnabled = p.getProperty("parcelMediaEnabled", "true") != "false",
+            parcelMediaVolume = (p.getProperty("parcelMediaVolume", "80")?.toIntOrNull() ?: 80).coerceIn(0, 100),
+            customMusicUrl = p.getProperty("customMusicUrl", "")?.trim() ?: "",
+            sharedMediaEnabled = p.getProperty("sharedMediaEnabled", "true") != "false",
             paletteKey = PcPalettes.byKey(p.getProperty("palette", "ink")).key,
             layoutKey = PcLayoutPacks.byKey(p.getProperty("layout", "polished")).key,
             customThemeJson = safeCustomThemeJson,
@@ -919,6 +944,7 @@ data class AppConfig(
             joystickHorizontalModeKey = PcJoystickHorizontalMode.fromKey(
                 p.getProperty("joystick_horizontal_mode", "TURN"),
             ).name,
+            rlvaEnabled = p.getProperty("rlva_enabled", "false") == "true",
             // Client-side AO (mirror cycle 339): every `ao_profile_*`
             // property is one account's PcAoCodec text; the slug in
             // the key is already properties-safe (see

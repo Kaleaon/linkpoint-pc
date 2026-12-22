@@ -32,6 +32,7 @@ data class PcObjectRow(
     val isDerendered: Boolean,
     val isBlacklisted: Boolean,
     val hasBlacklistCandidate: Boolean,
+    val hasSharedMedia: Boolean = false,
 ) {
     val isRoot: Boolean get() = obj.parentId == 0L
 
@@ -86,6 +87,7 @@ fun formatPcObjectRowLine(row: PcObjectRow): String = buildString {
     )
     if (row.isDerendered) append(" [Derendered]")
     if (row.isBlacklisted) append(" [Blacklisted]")
+    if (row.hasSharedMedia) append(" [MOAP]")
 }
 
 /**
@@ -105,6 +107,8 @@ class PcObjectsPanel(
     private val onEditMaterials: (Uuid) -> Unit,
     private val onVisibilityChanged: () -> Unit,
     private val onStatus: (String) -> Unit,
+    private val mediaTracker: ObjectMediaTracker? = null,
+    private val onOpenSharedMedia: ((Uuid, Int) -> Unit)? = null,
 ) : JPanel(BorderLayout(6, 6)) {
 
     private val filterField = JTextField(20)
@@ -126,6 +130,7 @@ class PcObjectsPanel(
     private val blockButton = JButton(PcStrings.desktop("Block Object"))
     private val inspectButton = JButton(PcStrings.desktop("Inspect"))
     private val editMaterialsButton = JButton(PcStrings.desktop("Edit Materials"))
+    private val openSharedMediaButton = JButton(PcStrings.desktop("Open Shared Media")).apply { isEnabled = false }
 
     private var allRows: List<PcObjectRow> = emptyList()
     private var filteredRows: List<PcObjectRow> = emptyList()
@@ -154,6 +159,9 @@ class PcObjectsPanel(
         actionsBar.add(blockButton)
         actionsBar.add(inspectButton)
         actionsBar.add(editMaterialsButton)
+        if (mediaTracker != null && onOpenSharedMedia != null) {
+            actionsBar.add(openSharedMediaButton)
+        }
 
         val north = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
@@ -271,6 +279,13 @@ class PcObjectsPanel(
             val fullId = row.obj.fullId ?: return@addActionListener
             onEditMaterials(fullId)
         }
+        openSharedMediaButton.addActionListener {
+            val row = selectedRow() ?: return@addActionListener
+            val fullId = row.obj.fullId ?: return@addActionListener
+            val tracker = mediaTracker ?: return@addActionListener
+            val face = PcSharedMediaLogic.listMediaFaces(tracker, fullId).firstOrNull()?.first ?: 0
+            onOpenSharedMedia?.invoke(fullId, face)
+        }
 
         unsubscribeSelection = selectionModel.addListener { sel ->
             SwingUtilities.invokeLater { syncFromSelectionModel(sel) }
@@ -288,6 +303,9 @@ class PcObjectsPanel(
             val derendered = obj.fullId?.let { session.isDerendered(it) } ?: false
             val blacklisted = session.isHidden(obj) && !derendered
             val hasCandidate = firstBlacklistCandidate(obj) != null
+            val hasMedia = mediaTracker != null && obj.fullId?.let {
+                PcSharedMediaLogic.listMediaFaces(mediaTracker, it).isNotEmpty()
+            } == true
             PcObjectRow(
                 obj = obj,
                 worldPosition = worldPos,
@@ -295,6 +313,7 @@ class PcObjectsPanel(
                 isDerendered = derendered,
                 isBlacklisted = blacklisted,
                 hasBlacklistCandidate = hasCandidate,
+                hasSharedMedia = hasMedia,
             )
         }
         val apply = {
@@ -400,5 +419,6 @@ class PcObjectsPanel(
         inspectButton.toolTipText = if (avail.canInspect) null else missingIdTip
         editMaterialsButton.isEnabled = avail.canEditMaterials
         editMaterialsButton.toolTipText = if (avail.canEditMaterials) null else missingIdTip
+        openSharedMediaButton.isEnabled = row != null && row.hasSharedMedia && onOpenSharedMedia != null
     }
 }
