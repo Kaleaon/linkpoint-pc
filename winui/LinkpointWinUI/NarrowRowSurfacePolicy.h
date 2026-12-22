@@ -82,6 +82,7 @@
 #pragma once
 
 #include "AsciiStringUtils.h"
+#include "PolicyCommon.h"
 #include "SafeListRowPolicy.h"
 
 #include <cmath>
@@ -92,10 +93,7 @@
 
 namespace linkpoint::narrow_row_surface {
 
-struct SelfTestResult {
-    int checks = 0;
-    int failures = 0;
-};
+using linkpoint::policy::SelfTestResult;
 
 enum class Surface {
     ChatIm,

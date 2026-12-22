@@ -1115,14 +1115,7 @@ internal object PcColladaGeometryParser {
         val len = raw.length
         if (len == 0) return FloatArray(0)
         val out = FloatList(max(16, len / 6))
-        var i = 0
-        while (i < len) {
-            while (i < len && isWs(raw[i])) i++
-            if (i >= len) break
-            val start = i
-            while (i < len && !isWs(raw[i])) i++
-            tryParseFloatAndAdd(raw, start, i, out)
-        }
+        forEachToken(raw) { start, end -> tryParseFloatAndAdd(raw, start, end, out) }
         return out.toFloatArray()
     }
 
@@ -1131,67 +1124,38 @@ internal object PcColladaGeometryParser {
         val len = raw.length
         if (len == 0) return IntArray(0)
         val out = IntList(max(16, len / 4))
+        forEachToken(raw) { start, end -> tryParseIntAndAdd(raw, start, end, out) }
+        return out.toIntArray()
+    }
+
+    private inline fun forEachToken(raw: String, onToken: (start: Int, end: Int) -> Unit) {
+        val len = raw.length
         var i = 0
         while (i < len) {
             while (i < len && isWs(raw[i])) i++
             if (i >= len) break
             val start = i
             while (i < len && !isWs(raw[i])) i++
-            tryParseIntAndAdd(raw, start, i, out)
+            onToken(start, i)
         }
-        return out.toIntArray()
     }
 
     private fun readFloatArray(reader: XMLStreamReader, countHint: Int): FloatArray {
         val out = FloatList(countHint.coerceIn(16, 4_000_000))
-        var carry = CharArray(64)
-        var carryLen = 0
-        var depth = 1
-        while (depth > 0 && reader.hasNext()) {
-            when (reader.next()) {
-                XMLStreamConstants.START_ELEMENT -> depth++
-                XMLStreamConstants.END_ELEMENT -> depth--
-                XMLStreamConstants.CHARACTERS, XMLStreamConstants.CDATA -> {
-                    if (depth != 1) continue
-                    val chars = reader.textCharacters
-                    val start = reader.textStart
-                    val end = start + reader.textLength
-                    var i = start
-                    if (carryLen > 0) {
-                        while (i < end && !isWs(chars[i])) {
-                            if (carryLen == carry.size) carry = carry.copyOf(carry.size shl 1)
-                            carry[carryLen++] = chars[i++]
-                        }
-                        if (i < end) {
-                            tryParseFloatAndAdd(carry, 0, carryLen, out)
-                            carryLen = 0
-                        }
-                    }
-                    while (i < end) {
-                        while (i < end && isWs(chars[i])) i++
-                        if (i >= end) break
-                        val tokStart = i
-                        while (i < end && !isWs(chars[i])) i++
-                        if (i == end) {
-                            val rem = end - tokStart
-                            if (rem > carry.size) carry = CharArray(max(rem, carry.size shl 1))
-                            System.arraycopy(chars, tokStart, carry, 0, rem)
-                            carryLen = rem
-                        } else {
-                            tryParseFloatAndAdd(chars, tokStart, i, out)
-                        }
-                    }
-                }
-            }
-        }
-        if (carryLen > 0) {
-            tryParseFloatAndAdd(carry, 0, carryLen, out)
-        }
+        readStreamTokens(reader) { chars, start, end -> tryParseFloatAndAdd(chars, start, end, out) }
         return out.toFloatArray()
     }
 
     private fun readIntArray(reader: XMLStreamReader, countHint: Int): IntArray {
         val out = IntList(countHint.coerceIn(16, 4_000_000))
+        readStreamTokens(reader) { chars, start, end -> tryParseIntAndAdd(chars, start, end, out) }
+        return out.toIntArray()
+    }
+
+    private inline fun readStreamTokens(
+        reader: XMLStreamReader,
+        onToken: (chars: CharArray, start: Int, end: Int) -> Unit,
+    ) {
         var carry = CharArray(64)
         var carryLen = 0
         var depth = 1
@@ -1211,7 +1175,7 @@ internal object PcColladaGeometryParser {
                             carry[carryLen++] = chars[i++]
                         }
                         if (i < end) {
-                            tryParseIntAndAdd(carry, 0, carryLen, out)
+                            onToken(carry, 0, carryLen)
                             carryLen = 0
                         }
                     }
@@ -1226,16 +1190,15 @@ internal object PcColladaGeometryParser {
                             System.arraycopy(chars, tokStart, carry, 0, rem)
                             carryLen = rem
                         } else {
-                            tryParseIntAndAdd(chars, tokStart, i, out)
+                            onToken(chars, tokStart, i)
                         }
                     }
                 }
             }
         }
         if (carryLen > 0) {
-            tryParseIntAndAdd(carry, 0, carryLen, out)
+            onToken(carry, 0, carryLen)
         }
-        return out.toIntArray()
     }
 
     private fun readElementText(reader: XMLStreamReader): String {
@@ -1267,11 +1230,11 @@ internal object PcColladaGeometryParser {
 
     private fun isWs(c: Char): Boolean = c <= ' ' || c.isWhitespace()
 
-    private fun tryParseIntAndAdd(chars: CharArray, start: Int, end: Int, dst: IntList) {
+    private inline fun parseIntToken(start: Int, end: Int, dst: IntList, charAt: (Int) -> Char) {
         if (start >= end) return
         var i = start
         var neg = false
-        val first = chars[i]
+        val first = charAt(i)
         if (first == '-') {
             neg = true
             i++
@@ -1281,7 +1244,7 @@ internal object PcColladaGeometryParser {
         if (i >= end) return
         var acc = 0L
         while (i < end) {
-            val d = chars[i] - '0'
+            val d = charAt(i) - '0'
             if (d !in 0..9) return
             acc = acc * 10L + d
             if (acc > 2147483648L) return
@@ -1292,36 +1255,23 @@ internal object PcColladaGeometryParser {
         dst.add(signed.toInt())
     }
 
-    private fun tryParseIntAndAdd(raw: String, start: Int, end: Int, dst: IntList) {
-        if (start >= end) return
-        var i = start
-        var neg = false
-        val first = raw[i]
-        if (first == '-') {
-            neg = true
-            i++
-        } else if (first == '+') {
-            i++
-        }
-        if (i >= end) return
-        var acc = 0L
-        while (i < end) {
-            val d = raw[i] - '0'
-            if (d !in 0..9) return
-            acc = acc * 10L + d
-            if (acc > 2147483648L) return
-            i++
-        }
-        val signed = if (neg) -acc else acc
-        if (signed < Int.MIN_VALUE || signed > Int.MAX_VALUE) return
-        dst.add(signed.toInt())
-    }
+    private fun tryParseIntAndAdd(chars: CharArray, start: Int, end: Int, dst: IntList) =
+        parseIntToken(start, end, dst) { chars[it] }
 
-    private fun tryParseFloatAndAdd(chars: CharArray, start: Int, end: Int, dst: FloatList) {
+    private fun tryParseIntAndAdd(raw: String, start: Int, end: Int, dst: IntList) =
+        parseIntToken(start, end, dst) { raw[it] }
+
+    private inline fun parseFloatToken(
+        start: Int,
+        end: Int,
+        dst: FloatList,
+        charAt: (Int) -> Char,
+        fallbackSlice: () -> String,
+    ) {
         if (start >= end) return
         var i = start
         var neg = false
-        val first = chars[i]
+        val first = charAt(i)
         if (first == '-') {
             neg = true
             i++
@@ -1334,7 +1284,7 @@ internal object PcColladaGeometryParser {
         var seenDot = false
         var fallback = false
         while (i < end) {
-            val c = chars[i]
+            val c = charAt(i)
             if (c in '0'..'9') {
                 digits++
                 if (digits > 15) {
@@ -1360,54 +1310,14 @@ internal object PcColladaGeometryParser {
             dst.add(v.toFloat())
             return
         }
-        String(chars, start, end - start).toFloatOrNull()?.let { dst.add(it) }
+        fallbackSlice().toFloatOrNull()?.let { dst.add(it) }
     }
 
-    private fun tryParseFloatAndAdd(raw: String, start: Int, end: Int, dst: FloatList) {
-        if (start >= end) return
-        var i = start
-        var neg = false
-        val first = raw[i]
-        if (first == '-') {
-            neg = true
-            i++
-        } else if (first == '+') {
-            i++
-        }
-        var mantissa = 0L
-        var digits = 0
-        var fracDigits = 0
-        var seenDot = false
-        var fallback = false
-        while (i < end) {
-            val c = raw[i]
-            if (c in '0'..'9') {
-                digits++
-                if (digits > 15) {
-                    fallback = true
-                    break
-                }
-                mantissa = mantissa * 10L + (c - '0')
-                if (seenDot) fracDigits++
-            } else if (c == '.' && !seenDot) {
-                seenDot = true
-            } else {
-                fallback = true
-                break
-            }
-            i++
-        }
-        if (!fallback && digits > 0) {
-            var v = mantissa.toDouble()
-            if (fracDigits > 0) {
-                v /= POW10[fracDigits]
-            }
-            if (neg) v = -v
-            dst.add(v.toFloat())
-            return
-        }
-        raw.substring(start, end).toFloatOrNull()?.let { dst.add(it) }
-    }
+    private fun tryParseFloatAndAdd(chars: CharArray, start: Int, end: Int, dst: FloatList) =
+        parseFloatToken(start, end, dst, { chars[it] }, { String(chars, start, end - start) })
+
+    private fun tryParseFloatAndAdd(raw: String, start: Int, end: Int, dst: FloatList) =
+        parseFloatToken(start, end, dst, { raw[it] }, { raw.substring(start, end) })
 
     private val POW10 = doubleArrayOf(
         1.0,

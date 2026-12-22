@@ -20,6 +20,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -30,6 +31,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "PolicyCommon.h"
 
 namespace linkpoint::rigged_pick_mesh {
 
@@ -53,9 +56,6 @@ inline Quat multiply(Quat a, Quat b) {
             a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
             a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
             a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
-}
-inline float clampFloat(float v, float lo, float hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
 }
 inline float absFloat(float v) { return v < 0.0f ? -v : v; }
 
@@ -186,8 +186,8 @@ inline std::optional<HudPick> hudPick(const std::vector<HudPrim>& prims,
                         hit->bu * uv[static_cast<std::size_t>(uv1) + 1] +
                         hit->bv * uv[static_cast<std::size_t>(uv2) + 1];
                 } else {
-                    u = clampFloat(hit->bu, 0.0f, 1.0f);
-                    v = clampFloat(hit->bv, 0.0f, 1.0f);
+                    u = std::clamp(hit->bu, 0.0f, 1.0f);
+                    v = std::clamp(hit->bv, 0.0f, 1.0f);
                 }
                 const Vec3 local = add(o, scaleVec(d, hit->t));
                 const Vec3 hudPos = add(
@@ -361,7 +361,7 @@ inline Vec3 pickHalfExtents(bool isAvatar, bool isRigged, Vec3 scale,
                             float shearX, float shearY,
                             float radiusOffset) {
     if (isAvatar) {
-        const float h = clampFloat(scale.z, 0.6f, 4.0f);
+        const float h = std::clamp(scale.z, 0.6f, 4.0f);
         return {0.32f, 0.38f, h * 0.5f};
     }
     if (isRigged) return {1.5f, 1.5f, 1.8f};
@@ -467,7 +467,7 @@ inline SkinPickDecision skinPickDecision(bool hasSkin, bool anyFaceRigged,
     d.skinFaces = true;
     d.poseHeight = ownerAvatarPresent
                        ? ownerScaleZ
-                       : clampFloat(objectScaleZ, 0.5f, 3.0f);
+                       : std::clamp(objectScaleZ, 0.5f, 3.0f);
     return d;
 }
 // mediaTextureIds indexed by face.faceIndex (not loop index i),
@@ -543,7 +543,7 @@ inline std::vector<int> hudAppearanceFaceIndices(
 // ---- GlesShaderLibrary skinning (ES3 + ES2, same rule) -------------
 // Joint index: int(clamp(aJoints + 0.5, 0, MAX_GPU_BONES-1)).
 inline int skinJointIndex(float joint, int maxBones) {
-    const float c = clampFloat(joint + 0.5f, 0.0f,
+    const float c = std::clamp(joint + 0.5f, 0.0f,
                                static_cast<float>(maxBones - 1));
     return static_cast<int>(c);
 }
@@ -572,7 +572,7 @@ inline Mat4 skinMatrix(const std::array<Mat4, 4>& bones,
     return out;
 }
 
-struct SelfTestResult { int checks = 0; int failures = 0; };
+using linkpoint::policy::SelfTestResult;
 inline SelfTestResult runRiggedPickMeshPolicySelfTest() {
     SelfTestResult r;
     const auto check = [&r](bool ok) {
