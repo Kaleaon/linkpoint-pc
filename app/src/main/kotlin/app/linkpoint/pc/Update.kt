@@ -146,13 +146,32 @@ fun isNewerVersion(remote: String, local: String): Boolean {
     return false
 }
 
+private val THREAD_LOCAL_SHA256: ThreadLocal<MessageDigest> =
+    ThreadLocal.withInitial { MessageDigest.getInstance("SHA-256") }
+
+private val HEX_DIGITS: CharArray = "0123456789abcdef".toCharArray()
+
+private fun bytesToLowerHex(bytes: ByteArray): String {
+    val chars = CharArray(bytes.size * 2)
+    for (i in bytes.indices) {
+        val v = bytes[i].toInt() and 0xFF
+        chars[i * 2] = HEX_DIGITS[v ushr 4]
+        chars[i * 2 + 1] = HEX_DIGITS[v and 0x0F]
+    }
+    return String(chars)
+}
+
 /** Lowercase hex SHA-256 of [bytes]. */
-fun sha256Hex(bytes: ByteArray): String =
-    MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+fun sha256Hex(bytes: ByteArray): String {
+    val digest = THREAD_LOCAL_SHA256.get()
+    digest.reset()
+    return bytesToLowerHex(digest.digest(bytes))
+}
 
 /** Lowercase hex SHA-256 of a file, streamed. */
 fun sha256Hex(file: File): String {
-    val digest = MessageDigest.getInstance("SHA-256")
+    val digest = THREAD_LOCAL_SHA256.get()
+    digest.reset()
     file.inputStream().buffered().use { input ->
         val buf = ByteArray(64 * 1024)
         while (true) {
@@ -161,7 +180,7 @@ fun sha256Hex(file: File): String {
             digest.update(buf, 0, n)
         }
     }
-    return digest.digest().joinToString("") { "%02x".format(it) }
+    return bytesToLowerHex(digest.digest())
 }
 
 object Updater {

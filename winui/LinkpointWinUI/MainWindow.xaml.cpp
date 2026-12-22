@@ -86,8 +86,9 @@ MainWindow::MainWindow() {
     // Catalogue proof (blueprint §4): the U-63 key
     // "screen.login" from the existing base catalogue.
     auto catalogueValue = LoadLocalizedString(loader, L"screen.login");
+    m_priLoaded = !catalogueValue.empty();
 
-    if (!catalogueValue.empty()) {
+    if (m_priLoaded) {
         auto label = LoadLocalizedString(loader, L"windows_shell_catalogue_label");
         CatalogueText().Text(FormatLocalizedString(label, catalogueValue));
         StatusText().Text(LoadLocalizedString(loader, L"windows_shell_source_pri"));

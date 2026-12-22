@@ -141,6 +141,7 @@
 #include <vector>
 
 #include "AsciiStringUtils.h"
+#include "PolicyCommon.h"
 
 namespace linkpoint::rlva {
 
@@ -185,9 +186,6 @@ inline std::optional<int> parseInt(std::string_view s) {
     if (end == t.c_str() || *end != '\0') return std::nullopt;
     return static_cast<int>(v);
 }
-inline float clampFloat(float v, float lo, float hi) {
-    return std::min(std::max(v, lo), hi);
-}
 
 struct VisionSphereState {
     bool active = false;
@@ -205,11 +203,11 @@ struct VisionSphereState {
         const float dMin = std::max(distMinMeters, 0.0f);
         const float dMax = std::max(distMaxMeters, dMin + 0.01f);
         const float t =
-            clampFloat((cameraDistanceMeters - dMin) / (dMax - dMin),
+            std::clamp((cameraDistanceMeters - dMin) / (dMax - dMin),
                        0.0f, 1.0f);
-        const float vMin = clampFloat(valueMin, 0.0f, 1.0f);
-        const float vMax = clampFloat(valueMax, 0.0f, 1.0f);
-        return clampFloat(vMin + (vMax - vMin) * t, 0.0f, 0.94f);
+        const float vMin = std::clamp(valueMin, 0.0f, 1.0f);
+        const float vMax = std::clamp(valueMax, 0.0f, 1.0f);
+        return std::clamp(vMin + (vMax - vMin) * t, 0.0f, 0.94f);
     }
 };
 inline VisionSphereState inactiveSphere() {
@@ -230,12 +228,12 @@ inline SphereOverlay sphereOverlay(const VisionSphereState& s,
                                    float widthPx, float heightPx) {
     const float alpha = s.computeOverlayAlpha(cameraDistanceMeters);
     SphereOverlay o;
-    o.centerAlpha = clampFloat(alpha * 0.45f, 0.0f, 0.85f);
-    o.edgeAlpha = clampFloat(std::max(alpha, 0.25f), 0.0f, 0.94f);
+    o.centerAlpha = std::clamp(alpha * 0.45f, 0.0f, 0.85f);
+    o.edgeAlpha = std::clamp(std::max(alpha, 0.25f), 0.0f, 0.94f);
     o.radiusPx = std::max(std::max(widthPx, heightPx) * 0.75f, 1.0f);
-    o.tintRed = clampFloat(s.tintRed, 0.0f, 1.0f);
-    o.tintGreen = clampFloat(s.tintGreen, 0.0f, 1.0f);
-    o.tintBlue = clampFloat(s.tintBlue, 0.0f, 1.0f);
+    o.tintRed = std::clamp(s.tintRed, 0.0f, 1.0f);
+    o.tintGreen = std::clamp(s.tintGreen, 0.0f, 1.0f);
+    o.tintBlue = std::clamp(s.tintBlue, 0.0f, 1.0f);
     return o;
 }
 
@@ -964,11 +962,11 @@ class Engine {
             }
         } else if (behaviour == "setsphere_valuemin") {
             if (const auto v = parseFloat(option)) {
-                cur.valueMin = clampFloat(*v, 0.0f, 1.0f);
+                cur.valueMin = std::clamp(*v, 0.0f, 1.0f);
             }
         } else if (behaviour == "setsphere_valuemax") {
             if (const auto v = parseFloat(option)) {
-                cur.valueMax = clampFloat(*v, 0.0f, 1.0f);
+                cur.valueMax = std::clamp(*v, 0.0f, 1.0f);
             }
         } else if (behaviour == "setsphere_mode") {
             if (const auto v = parseInt(option)) {
@@ -980,9 +978,9 @@ class Engine {
                 if (const auto v = parseFloat(piece)) rgb.push_back(*v);
             }
             if (rgb.size() >= 3) {
-                cur.tintRed = clampFloat(rgb[0], 0.0f, 1.0f);
-                cur.tintGreen = clampFloat(rgb[1], 0.0f, 1.0f);
-                cur.tintBlue = clampFloat(rgb[2], 0.0f, 1.0f);
+                cur.tintRed = std::clamp(rgb[0], 0.0f, 1.0f);
+                cur.tintGreen = std::clamp(rgb[1], 0.0f, 1.0f);
+                cur.tintBlue = std::clamp(rgb[2], 0.0f, 1.0f);
             }
         }
         sphereParams_[objectId] = cur;
@@ -1092,19 +1090,19 @@ struct CameraDistanceClamp {
 
     float effectiveMaxDistance() const {
         return maxDistanceLimit.has_value()
-                   ? clampFloat(*maxDistanceLimit, 0.0f, kCameraMaxDistance)
+                   ? std::clamp(*maxDistanceLimit, 0.0f, kCameraMaxDistance)
                    : kCameraMaxDistance;
     }
     float effectiveMinDistance() const {
         const float hi = effectiveMaxDistance();
         const float lo = minDistanceLimit.has_value()
-                             ? clampFloat(*minDistanceLimit, 0.0f,
+                             ? std::clamp(*minDistanceLimit, 0.0f,
                                           kCameraMaxDistance)
                              : kCameraMinDistance;
         return std::min(lo, hi);
     }
     void clampDistance() {
-        distance = clampFloat(distance, effectiveMinDistance(),
+        distance = std::clamp(distance, effectiveMinDistance(),
                               effectiveMaxDistance());
     }
     void applyDistanceLimits(std::optional<float> minMeters,
@@ -1120,12 +1118,12 @@ struct CameraDistanceClamp {
         if (mode == CameraMode::Mouselook) {
             if (deltaMeters > 0.2f && hi > 0.05f) {
                 mode = CameraMode::Orbit;
-                distance = clampFloat(2.5f, lo, hi);
+                distance = std::clamp(2.5f, lo, hi);
                 return true;
             }
             return false;
         }
-        distance = clampFloat(distance + deltaMeters, lo, hi);
+        distance = std::clamp(distance + deltaMeters, lo, hi);
         const bool allowMouselook =
             !minDistanceLimit.has_value() ||
             *minDistanceLimit <= kCameraMinDistance;
@@ -1224,10 +1222,7 @@ inline std::vector<std::string> auditFlags(const Engine& e) {
     return flags;
 }
 
-struct SelfTestResult {
-    int checks = 0;
-    int failures = 0;
-};
+using linkpoint::policy::SelfTestResult;
 
 inline SelfTestResult rlvaSelfTest() {
     SelfTestResult r;

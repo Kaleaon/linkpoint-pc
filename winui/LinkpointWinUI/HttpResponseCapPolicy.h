@@ -86,6 +86,8 @@
 #include <string_view>
 #include <vector>
 
+#include "PolicyCommon.h"
+
 namespace linkpoint::http_response_cap {
 
 inline constexpr std::int64_t kDefaultMaxResponseBytes =
@@ -499,10 +501,7 @@ inline std::int64_t domainCap(Domain d) {
     return kDefaultMaxResponseBytes;
 }
 
-struct SelfTestResult {
-    int checks = 0;
-    int failures = 0;
-};
+using linkpoint::policy::SelfTestResult;
 
 inline SelfTestResult httpResponseCapSelfTest() {
     SelfTestResult r;

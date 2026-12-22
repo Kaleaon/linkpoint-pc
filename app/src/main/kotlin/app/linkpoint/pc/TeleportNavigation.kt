@@ -341,6 +341,12 @@ sealed class TeleportResolution {
     data class Unavailable(val reason: String) : TeleportResolution()
 }
 
+/** Format a [TeleportResolution] into the user-facing status line shown by teleport panels. */
+internal fun TeleportResolution.toStatusMessage(): String = when (this) {
+    is TeleportResolution.Target -> "Teleporting to ${location.toDisplayLabel()}…"
+    is TeleportResolution.Unavailable -> reason
+}
+
 /**
  * Seam for resolving directory hits, resident picks, and minimap waypoints into
  * concrete [TeleportLocation] targets. When the core protocol has not exposed a

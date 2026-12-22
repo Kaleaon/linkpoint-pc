@@ -129,6 +129,8 @@
 #include <string>
 #include <vector>
 
+#include "PolicyCommon.h"
+
 namespace linkpoint::seed_handover {
 
 // ---- HTTP status classification (Http.kt) ----
@@ -145,9 +147,7 @@ inline bool isPermanentClientError(int status) {
     return status >= 400 && status <= 499 && status != 408 && status != 429;
 }
 
-inline bool isCapabilityGoneStatus(int status) {
-    return status == 404 || status == 410;
-}
+using linkpoint::policy::isCapabilityGoneStatus;
 
 // One link of an exception cause chain, as classified by the caller.
 struct CauseLink {
@@ -543,10 +543,7 @@ inline bool autoReconnectMayAttempt(bool userWantsConnected,
 
 // ---- Self-test ----
 
-struct SelfTestResult {
-    int checks = 0;
-    int failures = 0;
-};
+using linkpoint::policy::SelfTestResult;
 
 inline SelfTestResult seedCapsHandoverSelfTest() {
     SelfTestResult r;

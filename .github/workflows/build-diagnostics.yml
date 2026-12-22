@@ -1,0 +1,98 @@
+name: build-diagnostics
+
+# Builds Linkpoint Diagnostics, the standalone opt-in support tool
+# (diagnostics/). Manual dispatch only — it is handed to a person
+# for a support session, not shipped with the app. Produces a
+# self-contained Windows installer .exe (bundled runtime) plus the
+# app-image zip, uploaded as workflow artifacts.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Fetch LWJGL dependencies (pinned in app/deps.sha256)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force diagnostics/deps | Out-Null
+          $wanted = @("lwjgl-3.3.6.jar","lwjgl-3.3.6-natives-windows.jar",
+            "lwjgl-opengl-3.3.6.jar","lwjgl-opengl-3.3.6-natives-windows.jar",
+            "lwjgl-jawt-3.3.6.jar","lwjgl3-awt-0.2.1.jar")
+          foreach ($line in Get-Content app/deps.sha256) {
+            $parts = $line.Trim() -split '\s+'
+            if ($parts.Count -ge 3 -and $wanted -contains $parts[1]) {
+              $url = "https://repo1.maven.org/maven2/" + $parts[2]
+              $out = "diagnostics/deps/" + $parts[1]
+              Invoke-WebRequest $url -OutFile $out
+              $actual = (Get-FileHash $out -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($actual -ne $parts[0].ToLowerInvariant()) { throw "SHA mismatch for $($parts[1])" }
+              Write-Host "fetched $($parts[1])"
+            }
+          }
+          $got = (Get-ChildItem diagnostics/deps).Count
+          if ($got -ne $wanted.Count) { throw "expected $($wanted.Count) deps, got $got" }
+
+      - name: Compile and selftest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force diagnostics/out, diagnostics/input | Out-Null
+          $cp = (Get-ChildItem diagnostics/deps/*.jar | ForEach-Object FullName) -join ";"
+          javac -cp $cp -d diagnostics/out diagnostics/src/main/java/app/linkpoint/diag/LinkpointDiagnostics.java
+          if ($LASTEXITCODE -ne 0) { throw "javac failed" }
+          java -cp "diagnostics/out;$cp" app.linkpoint.diag.LinkpointDiagnostics --selftest
+          if ($LASTEXITCODE -ne 0) { throw "selftest failed" }
+          jar --create --file diagnostics/input/linkpoint-diagnostics.jar `
+            --main-class app.linkpoint.diag.LinkpointDiagnostics -C diagnostics/out .
+          Copy-Item diagnostics/deps/*.jar diagnostics/input/
+
+      - name: Package self-contained exe (jpackage, bundled runtime)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force diagnostics/dist | Out-Null
+          jpackage --type exe `
+            --name LinkpointDiagnostics `
+            --app-version 1.0.0 `
+            --input diagnostics/input `
+            --main-jar linkpoint-diagnostics.jar `
+            --main-class app.linkpoint.diag.LinkpointDiagnostics `
+            --dest diagnostics/dist `
+            --win-per-user-install `
+            --win-shortcut-prompt `
+            --description "Linkpoint opt-in support diagnostics. Nothing connects until you enable support access."
+          if ($LASTEXITCODE -ne 0) { throw "jpackage exe failed" }
+          jpackage --type app-image `
+            --name LinkpointDiagnostics `
+            --app-version 1.0.0 `
+            --input diagnostics/input `
+            --main-jar linkpoint-diagnostics.jar `
+            --main-class app.linkpoint.diag.LinkpointDiagnostics `
+            --dest diagnostics/dist
+          if ($LASTEXITCODE -ne 0) { throw "jpackage app-image failed" }
+          Compress-Archive -Path diagnostics/dist/LinkpointDiagnostics `
+            -DestinationPath diagnostics/dist/LinkpointDiagnostics-1.0.0.zip
+          Get-ChildItem diagnostics/dist | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linkpoint-diagnostics
+          path: |
+            diagnostics/dist/*.exe
+            diagnostics/dist/*.zip
+          if-no-files-found: error

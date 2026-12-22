@@ -149,13 +149,15 @@ class PcPredictiveTexturePreloader(
     @Volatile var enabled: Boolean = true
         set(value) {
             field = value
+            lastDisabledTelemetryMs = Long.MIN_VALUE
             _telemetry.value = _telemetry.value.copy(enabled = value)
         }
 
-    private var lastPassMs: Long = 0L
-    private var prevEye: Vec3? = null
-    private var prevForward: Vec3? = null
-    private var prevPoseMs: Long = 0L
+    @Volatile private var lastPassMs: Long = 0L
+    @Volatile private var lastDisabledTelemetryMs: Long = Long.MIN_VALUE
+    @Volatile private var prevEye: Vec3? = null
+    @Volatile private var prevForward: Vec3? = null
+    @Volatile private var prevPoseMs: Long = 0L
     private var totalMipsQueued: Long = 0L
 
     /**
@@ -196,6 +198,11 @@ class PcPredictiveTexturePreloader(
         plan: (PlanInput) -> Pair<Int, List<PcPredictiveTextureRequest>> = { 0 to emptyList() },
     ): List<PcPredictiveTextureRequest> {
         if (!enabled) {
+            val prevDisabledMs = lastDisabledTelemetryMs
+            if (prevDisabledMs != Long.MIN_VALUE && nowMs - prevDisabledMs < minIntervalMs) {
+                return emptyList()
+            }
+            lastDisabledTelemetryMs = nowMs
             _telemetry.value = _telemetry.value.copy(
                 enabled = false,
                 queuedThisPass = 0,
@@ -253,6 +260,7 @@ class PcPredictiveTexturePreloader(
         prevForward = null
         prevPoseMs = 0L
         lastPassMs = 0L
+        lastDisabledTelemetryMs = Long.MIN_VALUE
     }
 
     private fun updateCameraMotion(pose: PcCameraPose, nowMs: Long): PcCameraMotion {

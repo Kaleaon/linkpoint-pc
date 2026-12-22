@@ -48,6 +48,8 @@
 #include "McpUiTeleportPolicy.h"
 #include "RiggedPickMeshPolicy.h"
 
+#include "PolicyCommon.h"
+
 namespace linkpoint::test_vectors_e {
 
 namespace relay = mcp_relay;
@@ -259,10 +261,7 @@ inline std::vector<PendingVector> pendingSocketVectors() {
 }
 
 // ---- Self-test --------------------------------------------------
-struct SelfTestResult {
-    int checks = 0;
-    int failures = 0;
-};
+using linkpoint::policy::SelfTestResult;
 inline SelfTestResult runTestVectorsEPolicySelfTest() {
     SelfTestResult r;
     const auto check = [&r](bool ok) {

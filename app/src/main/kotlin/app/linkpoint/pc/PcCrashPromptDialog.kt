@@ -61,6 +61,18 @@ object PcCrashPromptDialog {
             "The copy kept on-device for Tinker's collector is redacted by the base redactor only; " +
             "capability URLs in stack traces are not stripped there yet."
 
+    /**
+     * Confirmation after Send opens the browser (Erin gap, Dec 22,
+     * 2026): opening the pre-filled GitHub form is NOT sending — the
+     * report only goes when the person presses Submit on GitHub. The
+     * dialog stays open with this line until they close it, instead
+     * of auto-closing after 1.2 s and leaving them unsure.
+     */
+    const val GITHUB_FORM_OPENED_LINE =
+        "GitHub form opened in your browser — your report is NOT sent yet. " +
+            "Press \"Submit new issue\" on that page to send it. " +
+            "The full report is also copied to your clipboard."
+
     /** Status line after an Upload that sent nothing (V17 guards it). */
     const val COLLECTOR_NOT_DEPLOYED_LINE =
         "collector endpoint not deployed yet — report stays queued on-device"
@@ -179,10 +191,13 @@ object PcCrashPromptDialog {
                 return@addActionListener
             }
             if (result.launched) {
-                statusLabel.text = "Opened GitHub issue on $GITHUB_REPO_LABEL" +
-                    if (result.payload.isTruncated) " (full report copied to clipboard)." else "."
-                // A short delay lets the user read the status before the dialog closes.
-                javax.swing.Timer(1200) { closeWithDismiss() }.apply { isRepeats = false; start() }
+                // Stay open: the person must see that the report is
+                // not sent until they submit the GitHub form, and
+                // close this dialog themselves when done.
+                statusLabel.text = "<html><body style='width:420px'>$GITHUB_FORM_OPENED_LINE</body></html>"
+                sendButton.isEnabled = false
+                notNowButton.text = PcStrings.base("common.close")
+                dialog.pack()
             } else {
                 showIssueUrlDialog(dialog, result.payload.issueUrl)
                 statusLabel.text = "The browser did not open — the issue URL is shown above; copy it to file the report."
@@ -299,9 +314,10 @@ object PcCrashPromptDialog {
                 return@addActionListener
             }
             if (result.launched) {
-                statusLabel.text = "Opened GitHub issue on $GITHUB_REPO_LABEL" +
-                    if (result.payload.isTruncated) " (full report copied to clipboard)." else "."
-                javax.swing.Timer(1200) { dialog.dispose() }.apply { isRepeats = false; start() }
+                statusLabel.text = "<html><body style='width:420px'>$GITHUB_FORM_OPENED_LINE</body></html>"
+                sendButton.isEnabled = false
+                cancelButton.text = PcStrings.base("common.close")
+                dialog.pack()
             } else {
                 showIssueUrlDialog(dialog, result.payload.issueUrl)
                 statusLabel.text = "The browser did not open — the issue URL is shown above; copy it to file the report."

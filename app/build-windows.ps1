@@ -11,7 +11,9 @@
 # selftest with a Windows classpath.
 param(
     [Parameter(Mandatory = $true)][string]$BaseSeed,
-    [Parameter(Mandatory = $true)][string]$KotlincHome
+    [Parameter(Mandatory = $true)][string]$KotlincHome,
+    [switch]$RunBenchmark,
+    [string]$BenchmarkOut = ""
 )
 $ErrorActionPreference = "Stop"
 
@@ -145,3 +147,11 @@ Write-Host "Running selftest (no network)..."
 java "-Djava.library.path=$OutDir" -cp "$jarPath;$cp" app.linkpoint.pc.MainKt --selftest
 if ($LASTEXITCODE -ne 0) { throw "selftest failed ($LASTEXITCODE)" }
 Write-Host "Selftest passed."
+
+if ($RunBenchmark) {
+    $benchTarget = if ($BenchmarkOut) { $BenchmarkOut } else { Join-Path $OutDir "jvm-benchmark.json" }
+    Write-Host "Running headless JVM benchmark (output: $benchTarget)..."
+    java -cp "$jarPath;$cp" app.linkpoint.pc.MainKt --benchmark --json-out $benchTarget
+    if ($LASTEXITCODE -ne 0) { throw "benchmark failed ($LASTEXITCODE)" }
+    Write-Host "Benchmark passed."
+}

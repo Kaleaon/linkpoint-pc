@@ -40,6 +40,8 @@
 #include <utility>
 #include <vector>
 
+#include "PolicyCommon.h"
+
 namespace linkpoint::scene_dirty_motion {
 
 // --- Exact PR66 constants -------------------------------------------------
@@ -585,10 +587,7 @@ inline bool sourceReadsBareSceneVersion(const std::string& src) {
 }
 
 // --- Self-test --------------------------------------------------------------
-struct SelfTestResult {
-    int checks = 0;
-    int failures = 0;
-};
+using linkpoint::policy::SelfTestResult;
 
 inline SelfTestResult runSceneDirtyMotionPolicySelfTest() {
     SelfTestResult r;

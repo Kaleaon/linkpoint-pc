@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "AsciiStringUtils.h"
+#include "PolicyCommon.h"
 #include "McpRelayPolicy.h"
 
 namespace linkpoint::mcp_app_shell {
@@ -1396,10 +1397,7 @@ inline std::vector<const char*> savedAccountEntryKeys() {
 }
 
 // ---- Self-test ----
-struct SelfTestResult {
-    int checks = 0;
-    int failures = 0;
-};
+using linkpoint::policy::SelfTestResult;
 inline SelfTestResult runMcpAppShellPolicySelfTest() {
     SelfTestResult r;
     const auto check = [&r](bool ok) {

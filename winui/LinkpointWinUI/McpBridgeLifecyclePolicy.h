@@ -110,6 +110,8 @@
 #include <cstdint>
 #include <string>
 
+#include "PolicyCommon.h"
+
 namespace linkpoint::mcp_bridge_lifecycle {
 
 inline constexpr std::int64_t kIdleDisconnectedTimeoutMs =
@@ -393,10 +395,7 @@ inline bool stopSelfLands(bool scopedToStartId,
     return stopStartId == latestStartId;
 }
 
-struct SelfTestResult {
-    int checks = 0;
-    int failures = 0;
-};
+using linkpoint::policy::SelfTestResult;
 
 inline SelfTestResult runMcpBridgeLifecyclePolicySelfTest() {
     SelfTestResult r;

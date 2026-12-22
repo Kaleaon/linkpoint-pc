@@ -112,13 +112,11 @@
 #include <vector>
 
 #include "AsciiStringUtils.h"
+#include "PolicyCommon.h"
 
 namespace linkpoint::map_search_teleport {
 
-struct SelfTestResult {
-    int checks = 0;
-    int failures = 0;
-};
+using linkpoint::policy::SelfTestResult;
 
 // --- Wire ids (Low) -------------------------------------------------
 inline constexpr int kParcelInfoRequest = 54;
@@ -135,9 +133,6 @@ inline constexpr std::int64_t kInspectorWaitTimeoutMs = 8000;
 inline constexpr std::int64_t kMapBlockActiveWindowMs = 3000;
 
 inline int clampInt(int v, int lo, int hi) {
-    return std::max(lo, std::min(hi, v));
-}
-inline float clampFloat(float v, float lo, float hi) {
     return std::max(lo, std::min(hi, v));
 }
 
@@ -157,10 +152,10 @@ inline int gridFromGlobal(double global) {
 inline float localFromGlobal(double global) {
     double m = std::fmod(global, 256.0);
     if (m < 0) m += 256.0;
-    return clampFloat(static_cast<float>(m), 1.0f, 254.0f);
+    return std::clamp(static_cast<float>(m), 1.0f, 254.0f);
 }
 inline float localZFromGlobal(double globalZ) {
-    return clampFloat(static_cast<float>(globalZ), 0.0f, 4096.0f);
+    return std::clamp(static_cast<float>(globalZ), 0.0f, 4096.0f);
 }
 inline std::uint64_t directoryRegionHandle(double gx, double gy) {
     if (gx <= 0.0 && gy <= 0.0) return 0;
@@ -386,8 +381,8 @@ inline std::pair<float, float> gridToScreen(const Viewport& v, float wx,
 }
 inline Viewport panByPixels(Viewport v, float panX, float panY) {
     const float safe = std::max(v.tileSizePx, 1.0f);
-    v.centerGridX = clampFloat(v.centerGridX - panX / safe, 0, 65535);
-    v.centerGridY = clampFloat(v.centerGridY + panY / safe, 0, 65535);
+    v.centerGridX = std::clamp(v.centerGridX - panX / safe, 0.0f, 65535.0f);
+    v.centerGridY = std::clamp(v.centerGridY + panY / safe, 0.0f, 65535.0f);
     return v;
 }
 struct TapResult {
@@ -411,10 +406,10 @@ inline TapResult resolveTap(float worldX, float worldY,
         r.gridX == currentGridX && r.gridY == currentGridY;
     if (!isCurrent && !isBlockOnline(block)) return r;
     r.online = true;
-    r.localX = clampFloat(
-        (worldX - static_cast<float>(r.gridX)) * 256.0f, 1, 254);
-    r.localY = clampFloat(
-        (worldY - static_cast<float>(r.gridY)) * 256.0f, 1, 254);
+    r.localX = std::clamp(
+        (worldX - static_cast<float>(r.gridX)) * 256.0f, 1.0f, 254.0f);
+    r.localY = std::clamp(
+        (worldY - static_cast<float>(r.gridY)) * 256.0f, 1.0f, 254.0f);
     if (block && !ascii::isBlank(block->name))
         r.regionName = block->name;
     else if (isCurrent && curName && !ascii::isBlank(*curName))

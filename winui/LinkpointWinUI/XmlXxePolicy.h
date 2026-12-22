@@ -57,6 +57,8 @@
 #include <string>
 #include <string_view>
 
+#include "PolicyCommon.h"
+
 namespace linkpoint::xml_xxe {
 
 // The three PR #90 feature URIs and their pinned values, kept
@@ -119,10 +121,7 @@ inline std::string escapeXml(std::string_view text,
     return out;
 }
 
-struct SelfTestResult {
-    int checks = 0;
-    int failures = 0;
-};
+using linkpoint::policy::SelfTestResult;
 
 inline SelfTestResult xmlXxeSelfTest() {
     SelfTestResult r;

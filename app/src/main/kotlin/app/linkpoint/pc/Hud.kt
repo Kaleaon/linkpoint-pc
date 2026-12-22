@@ -241,19 +241,26 @@ object Hud {
         }
     }
 
-    /** Compute the §5 fit of [bounds] under [transform] and optional [point] anchor at viewport [aspect]. */
+    /**
+     * Compute the §5 fit of [bounds] under [transform], optional [point]
+     * anchor at viewport [aspect], and optional linkset [rootOffset]
+     * (SL HUD axes: +y left → -viewX, +z up → +viewY).
+     */
     fun fit(
         bounds: HudBounds,
         transform: HudLayoutTransform,
         point: AttachmentPoint? = null,
         aspect: Float = 1f,
+        rootOffset: Vec3 = Vec3.ZERO,
     ): HudFit {
         val size = bounds.size
         val s = if (size > 0.001f) transform.scale / size else 1f
         val safeAspect = if (aspect.isFinite()) aspect.coerceAtLeast(0.1f) else 1f
         val anchorPos = if (point != null) hudPointPosition(point) else Vec3.ZERO
-        val anchorViewX = -anchorPos.y * safeAspect
-        val anchorViewY = anchorPos.z
+        val offY = if (rootOffset.y.isFinite()) rootOffset.y else 0f
+        val offZ = if (rootOffset.z.isFinite()) rootOffset.z else 0f
+        val anchorViewX = -anchorPos.y * safeAspect - offY
+        val anchorViewY = anchorPos.z + offZ
         return HudFit(
             scaleYZ = s,
             translate = Vec3(
@@ -268,7 +275,7 @@ object Hud {
 
     /** Compute the §5 fit of [bounds] under [state]'s active HUD pan/zoom (centred anchor). */
     fun fit(bounds: HudBounds, state: HudDisplayState): HudFit =
-        fit(bounds, state.activeTransform(), point = null, aspect = 1f)
+        fit(bounds, state.activeTransform(), point = null, aspect = 1f, rootOffset = Vec3.ZERO)
 
     /** Orthographic projection for the overlay pass (contract §4): x ∈ [−aspect, aspect], y ∈ [−1, 1], depth ∈ [−1, 1]. */
     fun orthoProjection(aspect: Float): Mat4 {
@@ -765,7 +772,10 @@ object HudPicker {
      * Ray-pick a single HUD linkset at pixel `([touchX], [touchY])`.
      * Uses two-sided Möller-Trumbore intersection over every prim's CPU
      * faces supplied by [facesFor]; the front-most hit (smallest depth
-     * along `+x`) wins. Returns null on miss or when no geometry is ready.
+     * along `+x`) wins. When [targetLocalId] is non-null, full linkset
+     * transforms are still resolved from [members] (preserving child
+     * parent chains), but only the matching prim's triangles are tested.
+     * Returns null on miss or when no geometry is ready.
      */
     fun pick(
         members: List<SimObject>,
@@ -776,6 +786,7 @@ object HudPicker {
         touchX: Int,
         touchY: Int,
         facesFor: (SimObject) -> List<MeshFace>? = { defaultFacesFor(it) },
+        targetLocalId: Long? = null,
     ): HudPickResult? {
         if (members.isEmpty()) return null
         val (origin, dir) = pickRay(bounds, fit, viewportW, viewportH, touchX, touchY) ?: return null
@@ -784,6 +795,7 @@ object HudPicker {
         var bestDepth = Float.POSITIVE_INFINITY
 
         for (prim in members) {
+            if (targetLocalId != null && prim.localId != targetLocalId) continue
             val (primPos, primRot) = transforms[prim.localId] ?: continue
             val faces = facesFor(prim) ?: continue
             if (faces.isEmpty()) continue

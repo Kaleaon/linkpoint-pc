@@ -69,6 +69,8 @@
 
 #include "CinematicLook.h"
 
+#include "PolicyCommon.h"
+
 namespace linkpoint::filament_upload_grading {
 
 // ---- The sole-seam contract ----------------------------------
@@ -448,10 +450,7 @@ inline GuardReport runDeprecationGuard(
 
 // ---- Self-test ------------------------------------------------
 
-struct SelfTestResult {
-    int checks = 0;
-    int failures = 0;
-};
+using linkpoint::policy::SelfTestResult;
 
 inline SelfTestResult runFilamentUploadGradingPolicySelfTest() {
     SelfTestResult r;

@@ -55,6 +55,7 @@
 #include <vector>
 
 #include "AsciiStringUtils.h"
+#include "PolicyCommon.h"
 #include "McpRelayPolicy.h"
 #include "WearableResolutionPolicy.h"
 
@@ -1320,10 +1321,7 @@ inline std::string outfitWearableSummary(std::size_t entryCount,
 
 // ---- Self-test ----
 
-struct SelfTestResult {
-    int checks = 0;
-    int failures = 0;
-};
+using linkpoint::policy::SelfTestResult;
 inline SelfTestResult runMcpUiTeleportPolicySelfTest() {
     SelfTestResult r;
     const auto check = [&r](bool ok) {
