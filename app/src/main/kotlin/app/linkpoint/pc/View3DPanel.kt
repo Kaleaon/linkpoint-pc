@@ -22,6 +22,8 @@ import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.MouseWheelEvent
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.swing.BorderFactory
 import javax.swing.JButton
 import javax.swing.JCheckBoxMenuItem
@@ -37,6 +39,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.lwjgl.opengl.GL
 import org.lwjgl.opengl.awt.AWTGLCanvas
@@ -124,6 +128,199 @@ internal fun shouldFreeGlSurface(surfaceCreated: Boolean, displayable: Boolean):
     surfaceCreated && displayable
 
 /**
+ * Bounded tracking and visible-fetch gating for predictive texture preloading.
+ *
+ * - Caps pending predictive IDs (default 512) with LRU eviction so memory never
+ *   grows unbounded across teleports or long sessions.
+ * - Tracks pending visible texture requests and gates predictive fetches so
+ *   off-screen preloads never starve visible in-frustum textures in the 2-slot
+ *   [TextureFetcher] (`TEXTURE_GATE_SLOTS = 2`), allowing at most
+ *   [maxInFlightPredictive] (default 1) in-flight predictive fetch when no
+ *   visible texture fetches are pending.
+ * - Counts decoded mips incrementally via [AtomicLong] over only pending IDs
+ *   instead of copying and scanning all historical texture IDs on every tick.
+ */
+internal class PcPredictivePreloadTracker(
+    private val maxPendingEntries: Int = MAX_PENDING_PRELOAD_ENTRIES,
+    private val maxInFlightPredictive: Int = MAX_IN_FLIGHT_PREDICTIVE_FETCHES,
+) {
+    private val lock = Any()
+    private val inFlightPredictive = LinkedHashSet<Uuid>()
+    private val pendingPredictive = object : LinkedHashMap<Uuid, Unit>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Uuid, Unit>?): Boolean {
+            if (size > maxPendingEntries) {
+                eldest?.key?.let { inFlightPredictive.remove(it) }
+                return true
+            }
+            return false
+        }
+    }
+    private val pendingVisible = object : LinkedHashMap<Uuid, Unit>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Uuid, Unit>?): Boolean =
+            size > maxPendingEntries
+    }
+    private val decodedCount = AtomicLong(0L)
+
+    val pendingPredictiveSize: Int
+        get() = synchronized(lock) { pendingPredictive.size }
+
+    val inFlightPredictiveSize: Int
+        get() = synchronized(lock) { inFlightPredictive.size }
+
+    val pendingVisibleSize: Int
+        get() = synchronized(lock) { pendingVisible.size }
+
+    val totalDecodedCount: Long
+        get() = decodedCount.get()
+
+    fun markVisibleRequested(id: Uuid) {
+        synchronized(lock) {
+            pendingVisible[id] = Unit
+        }
+    }
+
+    fun markVisibleCompleted(id: Uuid) {
+        synchronized(lock) {
+            pendingVisible.remove(id)
+            inFlightPredictive.remove(id)
+            if (pendingPredictive.remove(id) != null) {
+                decodedCount.incrementAndGet()
+            }
+        }
+    }
+
+    fun isPendingPredictive(id: Uuid): Boolean =
+        synchronized(lock) { pendingPredictive.containsKey(id) }
+
+    fun recordPendingPredictive(id: Uuid) {
+        synchronized(lock) {
+            pendingPredictive[id] = Unit
+        }
+    }
+
+    fun tryRequestPredictive(
+        id: Uuid,
+        isDecoded: (Uuid) -> Boolean,
+        isFailed: (Uuid) -> Boolean = { false },
+        requestFetch: (Uuid) -> Boolean,
+    ): Boolean {
+        val visibleSnapshot: List<Uuid>
+        val inFlightSnapshot: List<Uuid>
+        synchronized(lock) {
+            visibleSnapshot = if (pendingVisible.isEmpty()) emptyList() else pendingVisible.keys.toList()
+            inFlightSnapshot = if (inFlightPredictive.isEmpty()) emptyList() else inFlightPredictive.toList()
+        }
+        if (visibleSnapshot.isNotEmpty()) {
+            val completedVisible = ArrayList<Uuid>()
+            for (vid in visibleSnapshot) {
+                if (isDecoded(vid) || isFailed(vid)) completedVisible += vid
+            }
+            if (completedVisible.isNotEmpty()) {
+                synchronized(lock) {
+                    for (vid in completedVisible) pendingVisible.remove(vid)
+                }
+            }
+        }
+        if (inFlightSnapshot.isNotEmpty()) {
+            val decodedInFlight = ArrayList<Uuid>()
+            val failedInFlight = ArrayList<Uuid>()
+            for (pid in inFlightSnapshot) {
+                if (isDecoded(pid)) decodedInFlight += pid
+                else if (isFailed(pid)) failedInFlight += pid
+            }
+            if (decodedInFlight.isNotEmpty() || failedInFlight.isNotEmpty()) {
+                synchronized(lock) {
+                    for (pid in decodedInFlight) {
+                        inFlightPredictive.remove(pid)
+                        if (pendingPredictive.remove(pid) != null) {
+                            decodedCount.incrementAndGet()
+                        }
+                    }
+                    for (pid in failedInFlight) {
+                        inFlightPredictive.remove(pid)
+                        pendingPredictive.remove(pid)
+                    }
+                }
+            }
+        }
+        val canQueue = synchronized(lock) {
+            pendingVisible.isEmpty() &&
+                inFlightPredictive.size < maxInFlightPredictive &&
+                !pendingPredictive.containsKey(id)
+        }
+        if (!canQueue) return false
+        val queued = requestFetch(id)
+        if (!queued) return false
+        synchronized(lock) {
+            pendingPredictive[id] = Unit
+            inFlightPredictive.add(id)
+        }
+        return true
+    }
+
+    fun refreshDecodedCount(
+        isDecoded: (Uuid) -> Boolean,
+        isFailed: (Uuid) -> Boolean = { false },
+    ): Long {
+        val snapshot = synchronized(lock) {
+            if (pendingPredictive.isEmpty()) emptyList() else pendingPredictive.keys.toList()
+        }
+        if (snapshot.isEmpty()) return decodedCount.get()
+        val decodedNow = ArrayList<Uuid>()
+        val failedNow = ArrayList<Uuid>()
+        for (id in snapshot) {
+            if (isDecoded(id)) decodedNow += id
+            else if (isFailed(id)) failedNow += id
+        }
+        if (decodedNow.isNotEmpty() || failedNow.isNotEmpty()) {
+            synchronized(lock) {
+                for (id in decodedNow) {
+                    inFlightPredictive.remove(id)
+                    if (pendingPredictive.remove(id) != null) {
+                        decodedCount.incrementAndGet()
+                    }
+                }
+                for (id in failedNow) {
+                    inFlightPredictive.remove(id)
+                    pendingPredictive.remove(id)
+                }
+            }
+        }
+        return decodedCount.get()
+    }
+
+    fun reset() {
+        synchronized(lock) {
+            pendingPredictive.clear()
+            inFlightPredictive.clear()
+            pendingVisible.clear()
+        }
+        decodedCount.set(0L)
+    }
+
+    companion object {
+        const val MAX_PENDING_PRELOAD_ENTRIES: Int = 512
+        const val MAX_IN_FLIGHT_PREDICTIVE_FETCHES: Int = 1
+    }
+}
+
+/**
+ * Pure helper behind [View3DPanel.applyRenderSettings]: applies renderer settings
+ * and propagates `predictiveTexturePreloading` to the preloader toggle.
+ */
+internal fun applyView3DRenderSettings(
+    renderer: SceneRenderer,
+    setPreloadEnabled: (Boolean) -> Unit,
+    settings: PcRenderOptimization.PcRenderSettings,
+) {
+    renderer.applyRenderSettings(settings)
+    setPreloadEnabled(settings.predictiveTexturePreloading)
+}
+
+private fun Uuid.toJavaUuid(): UUID = UUID(mostSignificantBits, leastSignificantBits)
+private fun UUID.toCoreUuid(): Uuid = Uuid(mostSignificantBits, leastSignificantBits)
+
+/**
  * The Milestone-3 "3D view" tab: an LWJGL OpenGL canvas embedded in the
  * session window, fed by the core's scene store, heightmap and asset
  * fetchers. Rendering runs on its own thread, never on the Swing EDT.
@@ -146,10 +343,7 @@ class View3DPanel(
     private val selectionModel: PcObjectSelectionModel? = null,
     var onEditObject: ((Long) -> Unit)? = null,
     var onBuyObject: ((Long, Uuid?) -> Unit)? = null,
-    private val rlvaEngine: PcRlvaEngine = PcRlvaEngine(),
 ) : JPanel(BorderLayout()) {
-
-    val visionSphereOverlay = PcRlvaVisionSphereOverlay()
 
     private val textureFetcher = TextureFetcher(http, scope, { session.capabilities.value["GetTexture"] })
     // Mesh LOD (design §6, mirror cycle 13): the bridge-side
@@ -202,11 +396,15 @@ class View3DPanel(
     )
     private val cameraPresetApplyButton = JButton(PcStrings.desktop("Snap"))
 
-    // Predictive texture preloader (PcPredictiveTexturePreloader.kt): runs
-    // throttled in the render loop and updates telemetry (disabled-safe).
+    // Predictive texture preloader (PcPredictiveTexturePreloader.kt): dispatched
+    // off the render thread with single-flight guard, visible-fetch gating, and
+    // bounded LRU tracking.
     private val texturePreloader = PcPredictiveTexturePreloader()
-    private val preloadedTextureIds = java.util.Collections.synchronizedSet(HashSet<Uuid>())
-    private val decodedPreloadedIds = java.util.Collections.synchronizedSet(HashSet<Uuid>())
+    private val preloadTracker = PcPredictivePreloadTracker()
+    private val preloadInFlight = AtomicBoolean(false)
+    private val preloadGeneration = AtomicLong(0L)
+    @Volatile private var preloadJob: Job? = null
+    private var lastPreloadRegionHandle: Long? = null
 
     private val followButton = JButton(PcStrings.desktop("Go to my avatar"))
     private val resetButton = JButton(PcStrings.desktop("Reset view"))
@@ -222,6 +420,10 @@ class View3DPanel(
      */
     private val aoChipButton = JButton("AO")
     var onAoChipClick: (() -> Unit)? = null
+    /** Called when the resident clicks a MOAP prim or chooses "Open Shared Media" from the context menu. */
+    var onOpenSharedMedia: ((Uuid, Int) -> Unit)? = null
+    /** Predicate checked on click/context menu to know whether [Uuid] carries Shared Media entries. */
+    var hasSharedMedia: ((Uuid) -> Boolean)? = null
 
     /**
      * Voice chip (mirror cycle 347, W5 — Android's essentials row,
@@ -307,6 +509,26 @@ class View3DPanel(
 
     /** Wired by Main: optional status bar message callback. */
     var onStatusMessage: ((String) -> Unit)? = null
+
+    /** Narrow RLVa gate provider (camera clamp, vision sphere, @fartouch). */
+    @Volatile var rlvaGates: PcRlvaGateProvider? = null
+
+    /** Strictly non-hit-test radial vision-sphere overlay rendered under toolbar/HUD controls. */
+    val visionSphereOverlay = PcRlvaVisionSphereOverlay()
+
+    /** Sync RLVa camera distance bounds and vision-sphere overlay state immediately. */
+    fun syncRlvaState() {
+        val gates = rlvaGates
+        camera.applyDistanceLimits(
+            minMeters = gates?.minCameraDistanceMeters(),
+            maxMeters = gates?.maxCameraDistanceMeters(),
+        )
+        val sphere = gates?.visionSphereState() ?: PcRlvaEngine.inactiveSphere()
+        val dist = camera.distance
+        SwingUtilities.invokeLater {
+            visionSphereOverlay.updateState(sphere, dist)
+        }
+    }
 
     /**
      * Client-side AO locomotion feed (mirror cycle 339, feed rules
@@ -530,9 +752,25 @@ class View3DPanel(
     private val pointerRouter = PcPointerRouter()
     private val errorLogOnce = OnceOnly()
     private val renderer = SceneRenderer(
-        textureRequest = { textureFetcher.request(it) },
-        texturePeek = { textureFetcher.peek(it) },
-        textureUploaded = { textureFetcher.release(it) },
+        textureRequest = { id ->
+            val queued = textureFetcher.request(id)
+            if (queued && textureFetcher.peek(id) == null && textureFetcher.failure(id) == null) {
+                preloadTracker.markVisibleRequested(id)
+            } else {
+                preloadTracker.markVisibleCompleted(id)
+            }
+        },
+        texturePeek = { id ->
+            val data = textureFetcher.peek(id)
+            if (data != null || textureFetcher.failure(id) != null) {
+                preloadTracker.markVisibleCompleted(id)
+            }
+            data
+        },
+        textureUploaded = { id ->
+            preloadTracker.markVisibleCompleted(id)
+            textureFetcher.release(id)
+        },
         meshRequest = { id, lod -> meshFetcher.request(id, lod) },
         meshPeek = { id, lod -> meshFetcher.peek(id, lod) },
         sculptRequest = { id, type -> sculptGeometryWorker.request(id, type) },
@@ -735,18 +973,18 @@ class View3DPanel(
         // Mirror cycle 347, W7: the camera cluster strip is the
         // second north row, hidden until the Cam toggle expands it.
         zoomOutButton.addActionListener {
-            camera.distance = PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = false)
-            syncRlvaCameraAndSphere()
+            camera.distance = camera.clampDistanceValue(PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = false))
+            syncRlvaState()
         }
         zoomInButton.addActionListener {
-            camera.distance = PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = true)
-            syncRlvaCameraAndSphere()
+            camera.distance = camera.clampDistanceValue(PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = true))
+            syncRlvaState()
         }
         cameraModeButton.addActionListener { cycleCameraMode() }
         cameraPresetApplyButton.addActionListener {
             val idx = cameraPresetCombo.selectedIndex.coerceIn(0, PcCameraSnapPreset.entries.lastIndex)
             applyCameraSnapPreset(PcCameraSnapPreset.entries[idx])
-            syncRlvaCameraAndSphere()
+            syncRlvaState()
         }
         hudSelectorCombo.addActionListener {
             if (updatingHudSelector) return@addActionListener
@@ -787,11 +1025,17 @@ class View3DPanel(
             add(camStrip)
         }
         add(northBox, BorderLayout.NORTH)
-        val viewportLayer = javax.swing.JLayeredPane().apply {
-            layout = javax.swing.OverlayLayout(this)
-            add(visionSphereOverlay, javax.swing.JLayeredPane.PALETTE_LAYER)
-            add(canvas, javax.swing.JLayeredPane.DEFAULT_LAYER)
+        val viewportLayer = object : javax.swing.JLayeredPane() {
+            override fun doLayout() {
+                val w = width.coerceAtLeast(0)
+                val h = height.coerceAtLeast(0)
+                canvas.setBounds(0, 0, w, h)
+                visionSphereOverlay.setBounds(0, 0, w, h)
+            }
         }
+        viewportLayer.add(canvas, javax.swing.JLayeredPane.DEFAULT_LAYER)
+        viewportLayer.add(visionSphereOverlay, javax.swing.JLayeredPane.PALETTE_LAYER)
+        visionSphereOverlay.isVisible = false
         centerHost.add(viewportLayer, CARD_CANVAS)
         centerHost.add(recoveryOverlay, CARD_RECOVERY)
         centerCards.show(centerHost, CARD_CANVAS)
@@ -805,13 +1049,9 @@ class View3DPanel(
         followButton.addActionListener { centreOnAvatar() }
         resetButton.addActionListener {
             resetCameraRig()
-            syncRlvaCameraAndSphere()
+            syncRlvaState()
         }
         worldInput.onAction = { action -> handleWorldAction(action) }
-        rlvaEngine.addChangeListener {
-            SwingUtilities.invokeLater { syncRlvaCameraAndSphere() }
-        }
-        syncRlvaCameraAndSphere()
         installInput()
     }
 
@@ -967,7 +1207,7 @@ class View3DPanel(
         camera.mouselook = (snap.mode == PcCameraMode.MOUSELOOK)
         camera.yaw = snap.yaw
         camera.pitch = pcCameraClampPitch(snap.mode, snap.pitch)
-        camera.distance = snap.distanceMeters
+        camera.distance = camera.clampDistanceValue(snap.distanceMeters)
         lockedYawOffset = snap.lockedYawOffset
         val label = "Cam: ${cameraMode.label}"
         SwingUtilities.invokeLater { cameraModeButton.text = label }
@@ -1028,8 +1268,28 @@ class View3DPanel(
         }
     }
 
-    /** Run one throttled predictive texture preload pass from the render loop. */
+    /** Clear bounded preload tracking state, reset motion history, and invalidate in-flight passes. */
+    private fun resetPredictivePreloaderState() {
+        preloadGeneration.incrementAndGet()
+        preloadJob?.cancel()
+        preloadJob = null
+        preloadTracker.reset()
+        texturePreloader.resetMotion()
+    }
+
+    /** Dispatch a single-flight throttled predictive texture preload pass off the render thread. */
     private fun tickPredictivePreloader(nowMs: Long) {
+        val currentRegionHandle = session.region.value?.handle
+        if (currentRegionHandle != null) {
+            val prevHandle = lastPreloadRegionHandle
+            if (prevHandle != null && prevHandle != currentRegionHandle) {
+                resetPredictivePreloaderState()
+            }
+            lastPreloadRegionHandle = currentRegionHandle
+        }
+        if (!running || !texturePreloader.enabled) return
+        if (!preloadInFlight.compareAndSet(false, true)) return
+
         val fovDeg = Math.toDegrees(renderer.fovRadians.toDouble()).toFloat().coerceIn(20f, 120f)
         val pose = PcCameraPose(
             eye = camera.eye(),
@@ -1037,31 +1297,64 @@ class View3DPanel(
             fovYDegrees = fovDeg,
         )
         val aspect = canvas.width.coerceAtLeast(1).toFloat() / canvas.height.coerceAtLeast(1).toFloat()
-        texturePreloader.tick(
-            pose = pose,
-            aspect = aspect,
-            viewportFovDegrees = fovDeg,
-            drawDistanceMeters = renderer.drawDistance.toFloat(),
-            nowMs = nowMs,
-            isTextureAlreadyReadyOrQueued = { id ->
-                val u = Uuid.fromString(id.toString())
-                textureFetcher.peek(u) != null || preloadedTextureIds.contains(u)
-            },
-            requestMip = { id, _ ->
-                val u = Uuid.fromString(id.toString())
-                val queued = textureFetcher.request(u)
-                if (queued) preloadedTextureIds.add(u)
-                queued
-            },
-            decodedMipsCount = {
-                val snapshotIds = synchronized(preloadedTextureIds) { preloadedTextureIds.toList() }
-                for (u in snapshotIds) {
-                    if (textureFetcher.peek(u) != null) decodedPreloadedIds.add(u)
-                }
-                decodedPreloadedIds.size.toLong()
-            },
-            plan = { input -> planPredictivePreloads(input) },
-        )
+        val drawDistanceMeters = renderer.drawDistance.toFloat()
+        val batterySaver = renderer.batterySaverEnabled
+        val generation = preloadGeneration.get()
+
+        try {
+            val job = scope.launch(Dispatchers.Default) {
+                if (!running || !texturePreloader.enabled || preloadGeneration.get() != generation) return@launch
+                texturePreloader.tick(
+                    pose = pose,
+                    aspect = aspect,
+                    viewportFovDegrees = fovDeg,
+                    drawDistanceMeters = drawDistanceMeters,
+                    nowMs = nowMs,
+                    batterySaver = batterySaver,
+                    isTextureAlreadyReadyOrQueued = { id ->
+                        val u = id.toCoreUuid()
+                        textureFetcher.peek(u) != null || preloadTracker.isPendingPredictive(u)
+                    },
+                    requestMip = { id, _ ->
+                        if (!running || !texturePreloader.enabled || preloadGeneration.get() != generation) {
+                            false
+                        } else {
+                            val u = id.toCoreUuid()
+                            preloadTracker.tryRequestPredictive(
+                                id = u,
+                                isDecoded = { textureFetcher.peek(it) != null },
+                                isFailed = { textureFetcher.failure(it) != null },
+                                requestFetch = { reqId ->
+                                    if (running && texturePreloader.enabled && preloadGeneration.get() == generation) {
+                                        textureFetcher.request(reqId)
+                                    } else {
+                                        false
+                                    }
+                                },
+                            )
+                        }
+                    },
+                    decodedMipsCount = {
+                        preloadTracker.refreshDecodedCount(
+                            isDecoded = { textureFetcher.peek(it) != null },
+                            isFailed = { textureFetcher.failure(it) != null },
+                        )
+                    },
+                    plan = { input ->
+                        if (!running || !texturePreloader.enabled || preloadGeneration.get() != generation) {
+                            0 to emptyList()
+                        } else {
+                            planPredictivePreloads(input)
+                        }
+                    },
+                )
+            }
+            preloadJob = job
+            job.invokeOnCompletion { preloadInFlight.set(false) }
+        } catch (t: Throwable) {
+            preloadInFlight.set(false)
+            throw t
+        }
     }
 
     private fun planPredictivePreloads(
@@ -1117,16 +1410,9 @@ class View3DPanel(
                 batterySaver = input.batterySaver,
             )
             val score = if (obj.isAvatar) 10f + dist * 0.6f else 100f + dist - min(radius * 2f, 12f)
-            val faceIds = buildList {
-                if (te.default.hasTexture) add(te.default.textureId)
-                for (faceIdx in te.explicitFaces) {
-                    val f = te.face(faceIdx)
-                    if (f.hasTexture) add(f.textureId)
-                }
-            }
-            for (texId in faceIds) {
-                val jUuid = runCatching { UUID.fromString(texId.toString()) }.getOrNull() ?: continue
-                if (input.isTextureAlreadyReadyOrQueued(jUuid)) continue
+            fun considerTexture(texId: Uuid) {
+                val jUuid = texId.toJavaUuid()
+                if (input.isTextureAlreadyReadyOrQueued(jUuid)) return
                 val candidate = PcPredictiveTextureRequest(
                     textureId = jUuid,
                     targetMaxDimension = targetDim,
@@ -1140,6 +1426,11 @@ class View3DPanel(
                         targetMaxDimension = maxOf(candidate.targetMaxDimension, existing?.targetMaxDimension ?: 0),
                     )
                 }
+            }
+            if (te.default.hasTexture) considerTexture(te.default.textureId)
+            for (faceIdx in te.explicitFaces) {
+                val f = te.face(faceIdx)
+                if (f.hasTexture) considerTexture(f.textureId)
             }
         }
         val ranked = bestByTexture.values.sortedBy { it.priorityScore }.take(input.maxRequests)
@@ -1327,8 +1618,7 @@ class View3DPanel(
                 if (w > 0 && h > 0) {
                     val hit = pickAtCanvasPoint(w * 0.5f, h * 0.5f)
                     if (hit != null) {
-                        runCatching { session.touchObject(hit.localId, Messages.GrabSurfaceInfo.ZERO) }
-                        onStatusMessage?.invoke("Touched object ${hit.localId}.")
+                        tryTouchWorldObject(hit, "object ${hit.localId}")
                     }
                 }
             }
@@ -1361,14 +1651,47 @@ class View3DPanel(
         )
     }
 
+    private fun tryTouchWorldObject(hit: PcPickHit, label: String) {
+        val maxTouch = rlvaGates?.maxTouchDistanceMeters()
+        if (maxTouch != null) {
+            val selfId = session.selfId
+            val attachment = session.attachments.attachmentByLocalId(hit.localId)
+                ?: hit.fullId?.let { session.attachments.attachmentByObjectId(it) }
+            val isSelfAttached = attachment != null && selfId != null && attachment.agentId == selfId
+            val attachPoint = attachment?.point?.id ?: 0
+            val selfPos = selfId?.let { id ->
+                session.scene.findByFullId(id)?.let { session.scene.worldTransform(it)?.first }
+            }
+            val distance = if (selfPos != null) {
+                val dx = hit.hitPoint.x - selfPos.x
+                val dy = hit.hitPoint.y - selfPos.y
+                val dz = hit.hitPoint.z - selfPos.z
+                sqrt(dx * dx + dy * dy + dz * dz)
+            } else {
+                null
+            }
+            val check = PcRlvaUiGates.checkTouchDistance(
+                distanceMeters = distance,
+                maxTouchDistanceMeters = maxTouch,
+                attachmentPoint = attachPoint,
+                isSelfAttached = isSelfAttached,
+            )
+            if (!check.allowed) {
+                onStatusMessage?.invoke(check.reason ?: "Touch blocked by RLVa")
+                return
+            }
+        }
+        runCatching { session.touchObject(hit.localId, Messages.GrabSurfaceInfo.ZERO) }
+        onStatusMessage?.invoke("Touched $label.")
+    }
+
     private fun showWorldObjectContextMenu(hit: PcPickHit, x: Int, y: Int) {
         val objName = hit.fullId?.let { session.propertiesStore[it]?.name }?.takeIf { it.isNotBlank() }
             ?: "Object #${hit.localId}"
         val menu = JPopupMenu(objName)
         menu.add(JMenuItem(PcStrings.desktop("Touch")).apply {
             addActionListener {
-                runCatching { session.touchObject(hit.localId, Messages.GrabSurfaceInfo.ZERO) }
-                onStatusMessage?.invoke("Touched $objName.")
+                tryTouchWorldObject(hit, objName)
             }
         })
         menu.add(JMenuItem(PcStrings.desktop("Sit")).apply {
@@ -1463,6 +1786,15 @@ class View3DPanel(
                 }
             }
         })
+        val hitFullId = hit.fullId
+        if (hitFullId != null && hasSharedMedia?.invoke(hitFullId) == true) {
+            menu.addSeparator()
+            menu.add(JMenuItem(PcStrings.desktop("Open Shared Media")).apply {
+                addActionListener {
+                    onOpenSharedMedia?.invoke(hitFullId, 0)
+                }
+            })
+        }
         menu.show(canvas, x, y)
     }
 
@@ -1664,7 +1996,7 @@ class View3DPanel(
      * [SceneRenderer.lastRenderResolutionProfile]).
      */
     fun applyRenderSettings(settings: PcRenderOptimization.PcRenderSettings) {
-        renderer.applyRenderSettings(settings)
+        applyView3DRenderSettings(renderer, ::setPredictivePreloadEnabled, settings)
     }
 
     /**
@@ -1730,23 +2062,13 @@ class View3DPanel(
      * run (it only centres once, at startup). No-op-safe when called
      * before the first frame; the FoV applies on the next frame.
      */
-    fun syncRlvaCameraAndSphere() {
-        camera.applyDistanceLimits(
-            rlvaEngine.minCameraDistanceMeters(),
-            rlvaEngine.maxCameraDistanceMeters(),
-        )
-        visionSphereOverlay.update(rlvaEngine.visionSphereState(), camera.distance)
-    }
-
     fun applyCameraState(state: CameraState) {
-        val clamped = rlvaEngine.clampCameraState(state)
-        camera.applyDistanceLimits(
-            rlvaEngine.minCameraDistanceMeters(),
-            rlvaEngine.maxCameraDistanceMeters(),
-        )
-        camera.lookFrom(clamped.position, clamped.focus)
-        renderer.fovRadians = clamped.fovRadians
-        visionSphereOverlay.update(rlvaEngine.visionSphereState(), camera.distance)
+        rlvaGates?.let { gates ->
+            camera.applyDistanceLimits(gates.minCameraDistanceMeters(), gates.maxCameraDistanceMeters())
+        }
+        camera.lookFrom(state.position, state.focus)
+        renderer.fovRadians = state.fovRadians
+        syncRlvaState()
     }
 
     private fun installInput() {
@@ -1760,8 +2082,16 @@ class View3DPanel(
             "3D world viewport. HUD and world objects are exposed as accessible buttons."
         var lastX = 0
         var lastY = 0
+        var leftPressX = 0
+        var leftPressY = 0
+        var leftPressWasWorld = false
         canvas.addMouseListener(object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) {
+                leftPressWasWorld = false
+                if (e.button == MouseEvent.BUTTON1) {
+                    leftPressX = e.x
+                    leftPressY = e.y
+                }
                 // W3 (cycle 346): a press on the world view takes
                 // keyboard focus back (Android's onViewportTouchDown
                 // → requestViewportFocus(clearComposeFocus = true)).
@@ -1799,7 +2129,12 @@ class View3DPanel(
                             setPcCameraMode(PcCameraMode.FOCUS)
                         }
                     }
-                    else -> { lastX = e.x; lastY = e.y }
+                    else -> {
+                        lastX = e.x; lastY = e.y
+                        if (e.button == MouseEvent.BUTTON1 && !e.isShiftDown && !e.isAltDown && !e.isControlDown) {
+                            leftPressWasWorld = true
+                        }
+                    }
                 }
             }
 
@@ -1829,7 +2164,17 @@ class View3DPanel(
                         }
                         showWorldObjectContextMenu(hit, e.x, e.y)
                     }
+                } else if (leftPressWasWorld && e.button == MouseEvent.BUTTON1 &&
+                    abs(e.x - leftPressX) <= 6 && abs(e.y - leftPressY) <= 6
+                ) {
+                    leftPressWasWorld = false
+                    val hit = pickAtCanvasPoint(e.x.toFloat(), e.y.toFloat())
+                    val fullId = hit?.fullId
+                    if (fullId != null && hasSharedMedia?.invoke(fullId) == true) {
+                        onOpenSharedMedia?.invoke(fullId, 0)
+                    }
                 }
+                leftPressWasWorld = false
             }
         })
         transferHandler = PcViewportDropRezHandler(::handleInventoryDrop)
@@ -1886,12 +2231,11 @@ class View3DPanel(
             }
         })
         canvas.addMouseWheelListener { e: MouseWheelEvent ->
-            camera.applyDistanceLimits(
-                rlvaEngine.minCameraDistanceMeters(),
-                rlvaEngine.maxCameraDistanceMeters(),
-            )
+            rlvaGates?.let { gates ->
+                camera.applyDistanceLimits(gates.minCameraDistanceMeters(), gates.maxCameraDistanceMeters())
+            }
             camera.zoomBy(if (e.wheelRotation > 0) 1.12f else 1f / 1.12f)
-            visionSphereOverlay.update(rlvaEngine.visionSphereState(), camera.distance)
+            syncRlvaState()
         }
         canvas.addKeyListener(object : KeyAdapter() {
             override fun keyPressed(e: KeyEvent) {
@@ -1953,15 +2297,16 @@ class View3DPanel(
                 if (canvas.isDisplayable && canvas.isShowing) {
                     val frameStartNs = System.nanoTime()
                     if (!centredOnAvatar) centreOnAvatar()
-                    camera.applyDistanceLimits(
-                        rlvaEngine.minCameraDistanceMeters(),
-                        rlvaEngine.maxCameraDistanceMeters(),
-                    )
                     applyUnifiedInput(dt)
-                    tickPredictivePreloader(now)
-                    SwingUtilities.invokeLater {
-                        visionSphereOverlay.update(rlvaEngine.visionSphereState(), camera.distance)
+                    rlvaGates?.let { gates ->
+                        camera.applyDistanceLimits(gates.minCameraDistanceMeters(), gates.maxCameraDistanceMeters())
+                        val sphere = gates.visionSphereState()
+                        val dist = camera.distance
+                        if (sphere.active || visionSphereOverlay.isVisible) {
+                            SwingUtilities.invokeLater { visionSphereOverlay.updateState(sphere, dist) }
+                        }
                     }
+                    tickPredictivePreloader(now)
                     try {
                         canvas.render()
                         glSurfaceCreated = true
@@ -2084,6 +2429,8 @@ class View3DPanel(
 
     fun stop() {
         running = false
+        resetPredictivePreloaderState()
+        lastPreloadRegionHandle = null
         worldInput.worldActive = false
         locomotionCoordinator.cancelAll()
         joystickPanel.release()

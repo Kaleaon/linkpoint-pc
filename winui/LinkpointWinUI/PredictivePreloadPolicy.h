@@ -123,6 +123,8 @@
 #include <utility>
 #include <vector>
 
+#include "PolicyCommon.h"
+
 namespace linkpoint::predictive_preload {
 
 inline constexpr std::int64_t kScheduleIntervalNs = 100000000LL;
@@ -568,10 +570,7 @@ class ResidentFullSet {
 };
 
 // ---- Self-test ------------------------------------------------
-struct SelfTestResult {
-    int checks = 0;
-    int failures = 0;
-};
+using linkpoint::policy::SelfTestResult;
 
 inline SelfTestResult predictivePreloadSelfTest() {
     SelfTestResult r;
