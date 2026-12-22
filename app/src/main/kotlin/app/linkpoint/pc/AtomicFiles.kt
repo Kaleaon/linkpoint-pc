@@ -59,7 +59,7 @@ object AtomicFiles {
         } finally {
             // After a successful move the temp file no longer exists;
             // after a failure this removes the partial write.
-            runCatching { if (temp != null && temp!!.exists()) temp!!.delete() }
+            runCatching { temp?.let { if (it.exists()) it.delete() } }
         }
     }
 

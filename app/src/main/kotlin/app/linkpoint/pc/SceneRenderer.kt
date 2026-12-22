@@ -1,5 +1,6 @@
 package app.linkpoint.pc
 
+import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.env.Env
 import app.linkpoint.core.env.EnvSample
@@ -16,10 +17,6 @@ import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.SimObject
 import app.linkpoint.core.scene.Vec3
 import app.linkpoint.core.terrain.TerrainComposition
-import java.nio.ByteBuffer
-import java.nio.FloatBuffer
-import java.nio.IntBuffer
-import app.linkpoint.base.Uuid
 import org.lwjgl.BufferUtils
 import org.lwjgl.opengl.GL
 import org.lwjgl.opengl.GL11
@@ -28,6 +25,9 @@ import org.lwjgl.opengl.GL13
 import org.lwjgl.opengl.GL15
 import org.lwjgl.opengl.GL20
 import org.lwjgl.opengl.GL30
+import java.nio.ByteBuffer
+import java.nio.FloatBuffer
+import java.nio.IntBuffer
 
 /**
  * The Milestone-3 OpenGL renderer. Everything here runs on the panel's render
@@ -4090,7 +4090,7 @@ class SceneRenderer(
                     buf = BufferUtils.createByteBuffer(bytes.size)
                     uploadBuf = buf
                 }
-                val b = buf!!
+                val b = buf
                 b.clear()
                 b.put(bytes)
                 b.flip()

@@ -407,7 +407,7 @@ object PcAssetUploadLogic {
             val warning = when {
                 audioFormat != -1 && audioFormat != 1 -> "WAV audio format $audioFormat is not uncompressed PCM (format 1)."
                 duration != null && duration > 30.05f -> "Clip is %.1fs; Second Life limits sound uploads to 30 seconds.".format(duration)
-                sampleRate != null && sampleRate != 44100 -> "Sample rate is ${sampleRate} Hz (44,100 Hz PCM is recommended)."
+                sampleRate != null && sampleRate != 44100 -> "Sample rate is $sampleRate Hz (44,100 Hz PCM is recommended)."
                 else -> null
             }
             return AssetInspection.Sound(

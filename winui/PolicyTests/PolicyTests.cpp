@@ -185,8 +185,7 @@ std::vector<BenchmarkSample> runNativeBenchmarks() {
                 1.0f, 0.0f, 0.0f, 0.0f,
                 0.0f, 1.0f, 0.0f, 0.0f,
                 0.0f, 0.0f, 1.0f, 0.0f,
-                static_cast<float>(j) * 0.1f, 0.0f, 0.0f, 1.0f
-            };
+                static_cast<float>(j) * 0.1f, 0.0f, 0.0f, 1.0f};
         }
 
         results.push_back(runMicrobenchmark(
@@ -334,7 +333,7 @@ std::string buildJsonReport(const RunnerStats& stats,
     return oss.str();
 }
 
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
     bool runBenchmarks = false;
