@@ -227,6 +227,7 @@ class PcParcelAdminPanel(
     private val onStopMusic: () -> Unit = {},
     private val onOpenMediaUrl: (java.net.URI) -> Unit = { uri -> openExternalBrowser(uri) },
     private val onCopyText: (String) -> Unit = { text -> copyToClipboard(text) },
+    private val liveAudioComponent: java.awt.Component? = null,
 ) : JPanel(BorderLayout(8, 8)) {
 
     constructor(
@@ -240,6 +241,7 @@ class PcParcelAdminPanel(
         onStopMusic: () -> Unit = {},
         onOpenMediaUrl: (java.net.URI) -> Unit = { uri -> openExternalBrowser(uri) },
         onCopyText: (String) -> Unit = { text -> copyToClipboard(text) },
+        liveAudioComponent: java.awt.Component? = null,
     ) : this(
         owner = owner,
         connectionStateProvider = { session.state.value },
@@ -257,6 +259,7 @@ class PcParcelAdminPanel(
         onStopMusic = onStopMusic,
         onOpenMediaUrl = onOpenMediaUrl,
         onCopyText = onCopyText,
+        liveAudioComponent = liveAudioComponent,
     )
 
     private var draft: PcParcelEditDraft? = null
@@ -534,6 +537,12 @@ class PcParcelAdminPanel(
         }
         gc.gridx = 0; gc.gridy = 4; gc.gridwidth = 2
         p.add(playbackRow, gc)
+
+        if (liveAudioComponent != null) {
+            gc.gridx = 0; gc.gridy = 5; gc.gridwidth = 2; gc.weightx = 1.0; gc.weighty = 1.0
+            gc.fill = GridBagConstraints.BOTH
+            p.add(liveAudioComponent, gc)
+        }
         return p
     }
 

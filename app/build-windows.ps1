@@ -11,7 +11,9 @@
 # selftest with a Windows classpath.
 param(
     [Parameter(Mandatory = $true)][string]$BaseSeed,
-    [Parameter(Mandatory = $true)][string]$KotlincHome
+    [Parameter(Mandatory = $true)][string]$KotlincHome,
+    [switch]$RunBenchmark,
+    [string]$BenchmarkOut = ""
 )
 $ErrorActionPreference = "Stop"
 
@@ -136,9 +138,8 @@ if ($LASTEXITCODE -ne 0) { throw "jar manifest update failed ($LASTEXITCODE)" }
 & $jarExe uf $jarPath -C (Join-Path $BaseSeed "src\commonMain\resources") .
 if ($LASTEXITCODE -ne 0) { throw "jar resources update failed ($LASTEXITCODE)" }
 
-Write-Host "Built $jarPath"
-
-# Compile the Windows XInput JNI bridge DLL into $OutDir (app/build).
+# Compile the native XInput JNI bridge into $OutDir (app/build) with static CRT
+# (/MT) so clean Windows hosts without the VC++ redistributable can load it.
 $xinputSrc = Join-Path $AppDir "src\main\native\xinput-bridge.c"
 $xinputDll = Join-Path $OutDir "linkpoint-xinput.dll"
 $xinputObj = Join-Path $OutDir "xinput-bridge.obj"
@@ -152,12 +153,25 @@ if (-not (Test-Path $jniInclude) -or -not (Test-Path $jniWin32Include)) {
 }
 Initialize-MsvcEnvironment
 Write-Host "Building $xinputDll ..."
-& cl.exe /nologo /LD /O2 /W4 /I $jniInclude /I $jniWin32Include $xinputSrc "/Fo:$xinputObj" "/Fe:$xinputDll" /link "/IMPLIB:$xinputLib"
-if ($LASTEXITCODE -ne 0) { throw "cl.exe failed compiling xinput-bridge.c ($LASTEXITCODE)" }
+Push-Location $OutDir
+try {
+    & cl.exe /nologo /LD /O2 /MT /W4 /I $jniInclude /I $jniWin32Include $xinputSrc "/Fo:$xinputObj" "/Fe:$xinputDll" /link "/IMPLIB:$xinputLib"
+    if ($LASTEXITCODE -ne 0) { throw "cl.exe failed compiling xinput-bridge.c ($LASTEXITCODE)" }
+} finally {
+    Pop-Location
+}
 if (-not (Test-Path $xinputDll)) { throw "linkpoint-xinput.dll was not produced at $xinputDll" }
-Write-Host "Built $xinputDll"
 
+Write-Host "Built $jarPath and $xinputDll"
 Write-Host "Running selftest (no network)..."
 java "-Djava.library.path=$OutDir" -cp "$jarPath;$cp" app.linkpoint.pc.MainKt --selftest
 if ($LASTEXITCODE -ne 0) { throw "selftest failed ($LASTEXITCODE)" }
 Write-Host "Selftest passed."
+
+if ($RunBenchmark) {
+    $benchTarget = if ($BenchmarkOut) { $BenchmarkOut } else { Join-Path $OutDir "jvm-benchmark.json" }
+    Write-Host "Running headless JVM benchmark (output: $benchTarget)..."
+    java -cp "$jarPath;$cp" app.linkpoint.pc.MainKt --benchmark --json-out $benchTarget
+    if ($LASTEXITCODE -ne 0) { throw "benchmark failed ($LASTEXITCODE)" }
+    Write-Host "Benchmark passed."
+}

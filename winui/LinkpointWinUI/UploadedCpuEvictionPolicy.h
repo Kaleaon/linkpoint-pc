@@ -38,6 +38,8 @@
 #include <utility>
 #include <vector>
 
+#include "PolicyCommon.h"
+
 namespace linkpoint::uploaded_cpu_eviction {
 
 // --- Exact PR60 constants -------------------------------------------------
@@ -415,10 +417,7 @@ inline std::array<float, 3> riggedHalfExtents(float spanX, float spanY,
 }
 
 // --- Self-test --------------------------------------------------------------
-struct SelfTestResult {
-    int checks = 0;
-    int failures = 0;
-};
+using linkpoint::policy::SelfTestResult;
 
 inline SelfTestResult runUploadedCpuEvictionPolicySelfTest() {
     SelfTestResult r;
