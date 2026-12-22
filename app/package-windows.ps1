@@ -25,6 +25,7 @@ param(
     [string]$TimestampUrl = $(if ($env:WINDOWS_SIGN_TIMESTAMP_URL) { $env:WINDOWS_SIGN_TIMESTAMP_URL } else { "http://timestamp.digicert.com" }),
     [switch]$RequireSigning,
     [switch]$AllowUntrustedRoot,
+    [switch]$SkipInstaller,
     [string]$BudgetsPath = "",
     [string]$SizeReportOut = ""
 )
@@ -290,25 +291,29 @@ Copy-Item (Join-Path $AppDir "README.md") (Join-Path $ImageDir "README.txt")
 # artifact; the installer is for first installs only. Soft-fail by
 # design: if the installer step ever breaks on a future JDK, the release
 # still ships the zip.
-$WinUpgradeUuid = "8e4c9f72-6a1d-4b5e-9c3a-7f2e1d0b8a45"
-& jpackage `
-    --type exe `
-    --name LinkpointPC `
-    --dest $DistDir `
-    --app-image $ImageDir `
-    --vendor "Linkpoint" `
-    --description "Linkpoint Viewer for Windows" `
-    --app-version $Version `
-    --win-per-user-install `
-    --win-upgrade-uuid $WinUpgradeUuid `
-    --win-shortcut
-if ($LASTEXITCODE -ne 0) {
-    Write-Warning "jpackage installer step failed ($LASTEXITCODE) - shipping the zip only"
+if ($SkipInstaller) {
+    Write-Host "SKIP per-user installer (-SkipInstaller)"
 } else {
-    $installer = Get-ChildItem $DistDir -Filter "LinkpointPC-*.exe" | Select-Object -First 1
-    if ($installer) {
-        Invoke-AuthenticodeSign -FilePath $installer.FullName
-        Write-Host "INSTALLER=$($installer.FullName)"
+    $WinUpgradeUuid = "8e4c9f72-6a1d-4b5e-9c3a-7f2e1d0b8a45"
+    & jpackage `
+        --type exe `
+        --name LinkpointPC `
+        --dest $DistDir `
+        --app-image $ImageDir `
+        --vendor "Linkpoint" `
+        --description "Linkpoint Viewer for Windows" `
+        --app-version $Version `
+        --win-per-user-install `
+        --win-upgrade-uuid $WinUpgradeUuid `
+        --win-shortcut
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "jpackage installer step failed ($LASTEXITCODE) - shipping the zip only"
+    } else {
+        $installer = Get-ChildItem $DistDir -Filter "LinkpointPC-*.exe" | Select-Object -First 1
+        if ($installer) {
+            Invoke-AuthenticodeSign -FilePath $installer.FullName
+            Write-Host "INSTALLER=$($installer.FullName)"
+        }
     }
 }
 
