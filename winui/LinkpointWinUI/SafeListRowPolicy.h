@@ -147,11 +147,11 @@ inline RowLayout measureSafeListRow(const RowSpec& spec,
     out.hasTrailing = trailing.has_value();
 
     out.childMaxHeight = std::isinf(constraints.maxHeight)
-        ? inf
-        : clampNonNegative(constraints.maxHeight - vPad * 2.0);
+                             ? inf
+                             : clampNonNegative(constraints.maxHeight - vPad * 2.0);
     const double availableWidth = std::isinf(constraints.maxWidth)
-        ? inf
-        : clampNonNegative(constraints.maxWidth - hPad * 2.0);
+                                      ? inf
+                                      : clampNonNegative(constraints.maxWidth - hPad * 2.0);
 
     out.leadingMaxWidth = availableWidth;
     if (leading) {
@@ -162,8 +162,8 @@ inline RowLayout measureSafeListRow(const RowSpec& spec,
         leading ? out.leading.width + spacing : 0.0;
 
     out.trailingMaxWidth = std::isinf(availableWidth)
-        ? inf
-        : clampNonNegative(availableWidth - leadingOccupied);
+                               ? inf
+                               : clampNonNegative(availableWidth - leadingOccupied);
     if (trailing) {
         out.trailing = {clampToBudget(trailing->width, out.trailingMaxWidth),
                         clampToBudget(trailing->height, out.childMaxHeight)};
@@ -172,9 +172,9 @@ inline RowLayout measureSafeListRow(const RowSpec& spec,
         trailing ? out.trailing.width + spacing : 0.0;
 
     out.contentMaxWidth = std::isinf(availableWidth)
-        ? inf
-        : clampNonNegative(availableWidth - leadingOccupied -
-                           trailingOccupied);
+                              ? inf
+                              : clampNonNegative(availableWidth - leadingOccupied -
+                                                 trailingOccupied);
     out.content = {clampToBudget(content.width, out.contentMaxWidth),
                    clampToBudget(content.height, out.childMaxHeight)};
 
@@ -258,8 +258,8 @@ inline bool isSafeListRowWrapperFile(const std::string& fileName) {
 
 struct RawRowViolation {
     std::string fileName;
-    std::size_t line = 0;  // 1-based
-    std::string token;     // "ListViewItem" or "ListBoxItem"
+    std::size_t line = 0; // 1-based
+    std::string token;    // "ListViewItem" or "ListBoxItem"
 };
 
 inline bool isIdentifierChar(char c) {
@@ -310,7 +310,7 @@ inline int runSafeListRowPolicySelfTest() {
         if (!ok) ++failures;
     };
     const double inf = std::numeric_limits<double>::infinity();
-    const RowSpec spec;  // 16 / 10 / 12 / 56 defaults
+    const RowSpec spec; // 16 / 10 / 12 / 56 defaults
 
     check(spec.horizontalPadding == 16.0 && spec.verticalPadding == 10.0 &&
           spec.itemSpacing == 12.0 && spec.minHeight == 56.0);
@@ -321,13 +321,13 @@ inline int runSafeListRowPolicySelfTest() {
         auto l = measureSafeListRow(spec, {0, 400, 0, inf}, SlotSize{24, 24},
                                     {200, 40}, SlotSize{48, 32});
         check(l.layoutWidth == 400);
-        check(l.leadingMaxWidth == 368);          // 400 - 2*16
-        check(l.trailingMaxWidth == 332);         // 368 - (24+12)
-        check(l.contentMaxWidth == 272);          // 332 - (48+12)
+        check(l.leadingMaxWidth == 368);  // 400 - 2*16
+        check(l.trailingMaxWidth == 332); // 368 - (24+12)
+        check(l.contentMaxWidth == 272);  // 332 - (48+12)
         check(l.content.width == 200 && l.trailing.width == 48);
         check(l.leadingX == 16 && l.contentX == 52);
-        check(l.trailingX == 336);                // 400 - 16 - 48
-        check(l.layoutHeight == 60);              // max(56, 40+20)
+        check(l.trailingX == 336);   // 400 - 16 - 48
+        check(l.layoutHeight == 60); // max(56, 40+20)
         check(l.contentY == 10 && l.leadingY == 18);
     }
     // The #46/#55 crash shape: leading + trailing + padding exceed
@@ -335,13 +335,13 @@ inline int runSafeListRowPolicySelfTest() {
     {
         auto l = measureSafeListRow(spec, {0, 100, 0, inf}, SlotSize{80, 24},
                                     {200, 40}, SlotSize{80, 32});
-        check(l.leading.width == 68);             // clamped to 100-32
+        check(l.leading.width == 68); // clamped to 100-32
         check(l.trailingMaxWidth == 0);
         check(l.trailing.width == 0);
         check(l.contentMaxWidth == 0);
         check(l.content.width == 0);
         check(l.layoutWidth == 100);
-        check(l.trailingX == 84);                 // 100 - 16 - 0
+        check(l.trailingX == 84); // 100 - 16 - 0
     }
     // Narrower than the padding alone.
     {
@@ -365,7 +365,7 @@ inline int runSafeListRowPolicySelfTest() {
         auto l = measureSafeListRow(spec, {0, 400, 0, inf}, std::nullopt,
                                     {200, 20}, std::nullopt);
         check(l.contentMaxWidth == 368 && l.contentX == 16);
-        check(l.layoutHeight == 56);              // min height floor
+        check(l.layoutHeight == 56); // min height floor
     }
     // Unbounded width: intrinsic total, infinite budgets.
     {
@@ -427,4 +427,4 @@ inline int runSafeListRowPolicySelfTest() {
     return failures;
 }
 
-}  // namespace linkpoint::safe_list_row
+} // namespace linkpoint::safe_list_row

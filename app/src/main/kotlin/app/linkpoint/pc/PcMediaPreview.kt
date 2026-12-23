@@ -3,6 +3,14 @@ package app.linkpoint.pc
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.audio.SoundFetcher
 import app.linkpoint.core.model.InventoryItem
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
@@ -16,18 +24,9 @@ import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JCheckBox
 import javax.swing.JDialog
-import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
 import javax.swing.WindowConstants
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.min
 
@@ -72,7 +71,7 @@ class PcSoundPreviewController(
         scope = scope,
         byteProvider = PcSoundByteProvider { assetId ->
             fetcher.request(assetId)
-            for (attempt in 0 until 60) {
+            repeat(60) {
                 fetcher.peek(assetId)?.let { return@PcSoundByteProvider it.bytes }
                 fetcher.failure(assetId)?.let { throw it }
                 delay(100L)

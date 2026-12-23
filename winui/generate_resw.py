@@ -40,6 +40,7 @@ back per-key to en. Only en is PRIResource-registered.
 Usage:
   python3 winui/generate_resw.py [--base-seed PATH] [--check-only]
 """
+
 import json
 import re
 import sys
@@ -58,42 +59,33 @@ JVM_BUNDLE_OUT = PC_SEED / "app" / "src" / "main" / "kotlin" / "app" / "linkpoin
 WINDOWS_SHELL_STRINGS = {
     "en": {
         "MainTitle.Text": "Linkpoint",
-        "windows_shell_greeting":
-            "Linkpoint \u2014 WinUI 3 shell (unpackaged, self-contained).",
+        "windows_shell_greeting": "Linkpoint \u2014 WinUI 3 shell (unpackaged, self-contained).",
         "windows_shell_catalogue_label": "Catalogue [screen.login]: {0}",
-        "windows_shell_source_pri":
-            "String source: Strings/en/Resources.resw via PRI (ResourceLoader)",
-        "windows_shell_source_fallback":
-            "String source: PRI lookup returned nothing",
+        "windows_shell_source_pri": "String source: Strings/en/Resources.resw via PRI (ResourceLoader)",
+        "windows_shell_source_fallback": "String source: PRI lookup returned nothing",
     },
     "fr": {
         "MainTitle.Text": "Linkpoint",
-        "windows_shell_greeting":
-            "Linkpoint \u2014 interface WinUI 3 (non empaquet\u00e9e, autonome).",
+        "windows_shell_greeting": "Linkpoint \u2014 interface WinUI 3 (non empaquet\u00e9e, autonome).",
         "windows_shell_catalogue_label": "Catalogue [screen.login] : {0}",
-        "windows_shell_source_pri":
-            "Source des cha\u00eenes : Strings/fr/Resources.resw via PRI (ResourceLoader)",
-        "windows_shell_source_fallback":
-            "Source des cha\u00eenes : la recherche PRI n'a rien retourn\u00e9",
+        "windows_shell_source_pri": "Source des cha\u00eenes : Strings/fr/Resources.resw via PRI (ResourceLoader)",
+        "windows_shell_source_fallback": "Source des cha\u00eenes : la recherche PRI n'a rien retourn\u00e9",
     },
     "ja": {
         "MainTitle.Text": "Linkpoint",
-        "windows_shell_greeting":
-            "Linkpoint \u2014 WinUI 3 \u30b7\u30a7\u30eb\uff08\u975e\u30d1\u30c3\u30b1\u30fc\u30b8\u3001\u81ea\u5df1\u5b8c\u7d50\u578b\uff09\u3002",
+        "windows_shell_greeting": "Linkpoint \u2014 WinUI 3 \u30b7\u30a7\u30eb\uff08\u975e\u30d1\u30c3\u30b1\u30fc\u30b8\u3001\u81ea\u5df1\u5b8c\u7d50\u578b\uff09\u3002",
         "windows_shell_catalogue_label": "\u30ab\u30bf\u30ed\u30b0 [screen.login]\uff1a{0}",
-        "windows_shell_source_pri":
-            "\u6587\u5b57\u5217\u30bd\u30fc\u30b9\uff1aPRI\uff08ResourceLoader\uff09\u7d4c\u7531\u306e Strings/ja/Resources.resw",
-        "windows_shell_source_fallback":
-            "\u6587\u5b57\u5217\u30bd\u30fc\u30b9\uff1aPRI \u691c\u7d22\u3067\u7d50\u679c\u304c\u8fd4\u3055\u308c\u307e\u305b\u3093\u3067\u3057\u305f",
+        "windows_shell_source_pri": "\u6587\u5b57\u5217\u30bd\u30fc\u30b9\uff1aPRI\uff08ResourceLoader\uff09\u7d4c\u7531\u306e Strings/ja/Resources.resw",
+        "windows_shell_source_fallback": "\u6587\u5b57\u5217\u30bd\u30fc\u30b9\uff1aPRI \u691c\u7d22\u3067\u7d50\u679c\u304c\u8fd4\u3055\u308c\u307e\u305b\u3093\u3067\u3057\u305f",
     },
 }
 
 # A Kotlin double-quoted literal, with escapes: "(?:\\.|[^"\\])*"
 LITERAL = r'"((?:\\.|[^"\\])*)"'
-CONST_RE = re.compile(r'^\s*const val ([A-Z][A-Z0-9_]*) = ' + LITERAL + r'\s*$')
-ALL_RE = re.compile(r'^\s*StringKey\(([A-Z][A-Z0-9_]*),\s*' + LITERAL + r'\),?\s*$')
-MAP_RE = re.compile(r'^\s*StringKeys\.([A-Z][A-Z0-9_]*) to ' + LITERAL + r',?\s*$')
-MAP_START_RE = re.compile(r'^\s*private val (FR|JA): Map<String, String> = mapOf\(')
+CONST_RE = re.compile(r"^\s*const val ([A-Z][A-Z0-9_]*) = " + LITERAL + r"\s*$")
+ALL_RE = re.compile(r"^\s*StringKey\(([A-Z][A-Z0-9_]*),\s*" + LITERAL + r"\),?\s*$")
+MAP_RE = re.compile(r"^\s*StringKeys\.([A-Z][A-Z0-9_]*) to " + LITERAL + r",?\s*$")
+MAP_START_RE = re.compile(r"^\s*private val (FR|JA): Map<String, String> = mapOf\(")
 
 
 def decode_kotlin_literal(body: str) -> str:
@@ -129,10 +121,10 @@ def decode_kotlin_literal(body: str) -> str:
             out.append("'")
             i += 2
         elif nxt == "u" and i + 5 < len(body) + 1 and len(body) >= i + 6:
-            out.append(chr(int(body[i + 2:i + 6], 16)))
+            out.append(chr(int(body[i + 2 : i + 6], 16)))
             i += 6
         else:
-            raise ValueError(f"unsupported Kotlin escape in literal: {body[i:i + 6]!r}")
+            raise ValueError(f"unsupported Kotlin escape in literal: {body[i : i + 6]!r}")
     return "".join(out)
 
 
@@ -196,13 +188,13 @@ def android_to_resw_text(text: str, formatted: bool = True) -> str:
             i += 2
             continue
         if formatted and c == "%":
-            if text[i + 1:i + 2] == "%":
+            if text[i + 1 : i + 2] == "%":
                 out.append("%")
                 i += 2
                 continue
             m = re.match(r"%(\d+)\$[sd]", text[i:])
             if m:
-                out.append("{%d}" % (int(m.group(1)) - 1))
+                out.append(f"{{{int(m.group(1)) - 1}}}")
                 i += m.end()
                 continue
             raise SystemExit(f"unnumbered format specifier in shell text: {text!r}")
@@ -225,8 +217,8 @@ def read_shell_catalog() -> dict:
     plurals = [e for e in entries if e["kind"] == "plurals"]
     if (len(strings), len(plurals)) != (738, 8):
         raise SystemExit(
-            f"shell manifest counts drifted: {len(strings)} strings, "
-            f"{len(plurals)} plurals (expected 738/8)")
+            f"shell manifest counts drifted: {len(strings)} strings, {len(plurals)} plurals (expected 738/8)"
+        )
     catalogs = {lang: {} for lang in LANGUAGES}
     for e in strings:
         key = e["key"]
@@ -262,8 +254,7 @@ def read_shell_catalog() -> dict:
             en_ph = sorted(PLACEHOLDER_RE.findall(catalogs["en"][key]))
             tr_ph = sorted(PLACEHOLDER_RE.findall(catalogs[lang][key]))
             if en_ph != tr_ph:
-                raise SystemExit(
-                    f"{lang} placeholder mismatch on {key!r}: en={en_ph}, {lang}={tr_ph}")
+                raise SystemExit(f"{lang} placeholder mismatch on {key!r}: en={en_ph}, {lang}={tr_ph}")
     return catalogs
 
 
@@ -303,7 +294,7 @@ def render_jvm_bundle(shell_catalogs: dict) -> str:
         " * dotted base keys in [app.linkpoint.core.i18n.StringsTable].",
         " */",
         "internal object PcShellStringsBundle {",
-        "    val LANGUAGES: List<String> = listOf(\"en\", \"fr\", \"ja\")",
+        '    val LANGUAGES: List<String> = listOf("en", "fr", "ja")',
         f"    const val ENTRY_COUNT: Int = {len(shell_catalogs['en'])}",
         "",
         "    val EN: Map<String, String> by lazy { buildEn() }",
@@ -311,8 +302,8 @@ def render_jvm_bundle(shell_catalogs: dict) -> str:
         "    val JA: Map<String, String> by lazy { buildJa() }",
         "",
         "    fun tableFor(language: String): Map<String, String> = when (language) {",
-        "        \"fr\" -> FR",
-        "        \"ja\" -> JA",
+        '        "fr" -> FR',
+        '        "ja" -> JA',
         "        else -> EN",
         "    }",
         "",
@@ -320,7 +311,7 @@ def render_jvm_bundle(shell_catalogs: dict) -> str:
     chunk_size = 150
     for lang, cap in (("en", "En"), ("fr", "Fr"), ("ja", "Ja")):
         items = sorted(shell_catalogs[lang].items())
-        chunks = [items[i:i + chunk_size] for i in range(0, len(items), chunk_size)]
+        chunks = [items[i : i + chunk_size] for i in range(0, len(items), chunk_size)]
         lines.append(f"    private fun build{cap}(): Map<String, String> {{")
         lines.append(f"        val m = HashMap<String, String>({len(items) * 2})")
         for idx in range(len(chunks)):
@@ -400,8 +391,7 @@ def check_resw(lang: str, const_to_key, table, extra=None) -> int:
         raise SystemExit(f"{lang}: {len(mismatched)} values differ from the source catalogs (e.g. {mismatched[:5]})")
     # The Android shell catalog legitimately carries one empty
     # string (more_empty_subtitle); U-63 core empties still fail.
-    empties = [k for k, v in seen.items()
-               if v == "" and not (extra and k in extra)]
+    empties = [k for k, v in seen.items() if v == "" and not (extra and k in extra)]
     if empties:
         raise SystemExit(f"{lang}: {len(empties)} empty values (e.g. {empties[:5]})")
     return len(seen)
@@ -430,22 +420,17 @@ def main(argv) -> int:
             print(f"{lang}: {n} entries, all values match the source catalogs")
         jvm_n = check_jvm_bundle(shell_catalogs)
         print(f"jvm bundle: {jvm_n} entries x {len(LANGUAGES)} languages verified")
-        print(f"CHECK OK: {count} U-63 keys + {shell_count} app-shell keys = "
-              f"{count + shell_count} entries x {len(LANGUAGES)} languages")
+        print(
+            f"CHECK OK: {count} U-63 keys + {shell_count} app-shell keys = "
+            f"{count + shell_count} entries x {len(LANGUAGES)} languages"
+        )
         return 0
-    source_note = (
-        f"StringKeys.kt + StringsTable.kt in linkpoint-base "
-        f"({base_seed.resolve()}); {count} keys"
-    )
+    source_note = f"StringKeys.kt + StringsTable.kt in linkpoint-base ({base_seed.resolve()}); {count} keys"
     for lang in LANGUAGES:
         out = OUT_DIR / lang / "Resources.resw"
         out.parent.mkdir(parents=True, exist_ok=True)
-        note = (
-            f"{source_note} + app-shell-catalog-manifest.json "
-            f"({shell_count} {lang} shell keys)"
-        )
-        out.write_text(render_resw(lang, const_to_key, tables[lang], note,
-                                   shell_catalogs[lang]), encoding="utf-8")
+        note = f"{source_note} + app-shell-catalog-manifest.json ({shell_count} {lang} shell keys)"
+        out.write_text(render_resw(lang, const_to_key, tables[lang], note, shell_catalogs[lang]), encoding="utf-8")
         print(f"wrote {out} ({count + shell_count} entries)")
     JVM_BUNDLE_OUT.parent.mkdir(parents=True, exist_ok=True)
     JVM_BUNDLE_OUT.write_text(render_jvm_bundle(shell_catalogs), encoding="utf-8")
@@ -454,8 +439,10 @@ def main(argv) -> int:
         n = check_resw(lang, const_to_key, tables[lang], shell_catalogs[lang])
         print(f"verified {lang}: {n} entries, all values match the source catalogs")
     check_jvm_bundle(shell_catalogs)
-    print(f"OK: {count} U-63 keys + {shell_count} app-shell keys = "
-          f"{count + shell_count} entries x {len(LANGUAGES)} languages")
+    print(
+        f"OK: {count} U-63 keys + {shell_count} app-shell keys = "
+        f"{count + shell_count} entries x {len(LANGUAGES)} languages"
+    )
     return 0
 
 

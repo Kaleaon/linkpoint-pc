@@ -120,21 +120,39 @@ $commonArg = ($common | ForEach-Object { $_.FullName }) -join ","
 # Invoke the compiler directly with java, NOT through kotlinc.bat:
 # PowerShell runs .bat files through cmd.exe, whose command line is
 # capped at 8191 characters, and -Xcommon-sources alone is ~20 KB of
-# file paths here (that cap is what killed the first CI builds —
+# file paths here (that cap is what killed the first CI builds --
 # kotlinc exited 1 in seconds). A direct java launch takes the full
 # CreateProcess limit instead.
 $plugin = Join-Path $KotlincHome "lib\kotlinx-serialization-compiler-plugin.jar"
 $jarPath = Join-Path $OutDir "linkpoint-pc.jar"
 $compilerCp = (Get-ChildItem (Join-Path $KotlincHome "lib\*.jar") | ForEach-Object { $_.FullName }) -join ";"
-java -Xmx3g -cp $compilerCp org.jetbrains.kotlin.cli.jvm.K2JVMCompiler "@$sourcesFile" -cp $cp "-Xplugin=$plugin" -Xmulti-platform "-Xcommon-sources=$commonArg" -include-runtime -d $jarPath
+$kotlincLog = Join-Path $OutDir "kotlinc.log"
+& java -Xmx3g -cp $compilerCp org.jetbrains.kotlin.cli.jvm.K2JVMCompiler "@$sourcesFile" -cp $cp "-Xplugin=$plugin" -Xmulti-platform "-Xcommon-sources=$commonArg" -include-runtime -d $jarPath 2>&1 |
+    ForEach-Object { "$_" } |
+    Tee-Object -FilePath $kotlincLog
 if ($LASTEXITCODE -ne 0) { throw "kotlinc failed ($LASTEXITCODE)" }
+
+# Scoped -Werror gate: fail the build on any Kotlin compiler warning originating
+# in app\src\main\kotlin\ while allowing upstream linkpoint-base warnings to be
+# reported separately without silencing app warnings.
+$appWarnings = @(Get-Content -Path $kotlincLog | Where-Object { $_ -match '(^|[\\/])app[\\/]src[\\/]main[\\/]kotlin[\\/].*: warning:' })
+if ($appWarnings.Count -gt 0) {
+    foreach ($w in $appWarnings) {
+        Write-Host "::error::$w"
+    }
+    throw "Kotlin compiler emitted $($appWarnings.Count) warning(s) in app\src\main\kotlin\ (treated as errors)"
+}
+$baseWarningCount = @(Get-Content -Path $kotlincLog | Where-Object { $_ -match ': warning:' }).Count
+if ($baseWarningCount -gt 0) {
+    Write-Host "Note: $baseWarningCount upstream Kotlin compiler warning(s) from linkpoint-base (0 in app\src\main\kotlin\)."
+}
 
 $jarExe = Join-Path $env:JAVA_HOME "bin\jar.exe"
 Set-Content -Path (Join-Path $OutDir "manifest.mf") -Value "Main-Class: app.linkpoint.pc.MainKt`n" -Encoding Ascii
 & $jarExe ufm $jarPath (Join-Path $OutDir "manifest.mf")
 if ($LASTEXITCODE -ne 0) { throw "jar manifest update failed ($LASTEXITCODE)" }
 # The base's commonMain resources (Windlight presets etc.) ride
-# inside the jar — see build.sh for the 6.0.3 bug this prevents.
+# inside the jar -- see build.sh for the 6.0.3 bug this prevents.
 & $jarExe uf $jarPath -C (Join-Path $BaseSeed "src\commonMain\resources") .
 if ($LASTEXITCODE -ne 0) { throw "jar resources update failed ($LASTEXITCODE)" }
 

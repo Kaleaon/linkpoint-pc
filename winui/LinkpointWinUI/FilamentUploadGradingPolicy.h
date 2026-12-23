@@ -111,8 +111,11 @@ enum class UploadKind {
 // Only the format/type pairs the 7 rerouted Android call sites
 // actually use are pinned; anything else is rejected until a
 // call site needs it (no invented combinations).
-enum class PixelFormat { R, Rgb, Rgba };
-enum class PixelType { UByte, UInt10F11F11FRev };
+enum class PixelFormat { R,
+                         Rgb,
+                         Rgba };
+enum class PixelType { UByte,
+                       UInt10F11F11FRev };
 
 // Bytes per pixel for the pinned pairs; 0 = not a pinned pair.
 inline constexpr std::size_t bytesPerPixel(PixelFormat format,
@@ -120,7 +123,7 @@ inline constexpr std::size_t bytesPerPixel(PixelFormat format,
     if (type == PixelType::UByte) {
         if (format == PixelFormat::R) return 1;
         if (format == PixelFormat::Rgba) return 4;
-        return 0;  // RGB/UBYTE: no pinned call site
+        return 0; // RGB/UBYTE: no pinned call site
     }
     // Packed HDR cubemap texel (ReflectionsManager).
     if (format == PixelFormat::Rgb) return 4;
@@ -132,9 +135,9 @@ struct UploadRequest {
     int level = 0;
     int xOffset = 0;
     int yOffset = 0;
-    int zOffset = 0;  // slice index, or cubemap face
-    int width = 0;    // FullLevel: texture level width
-    int height = 0;   // FullLevel: texture level height
+    int zOffset = 0; // slice index, or cubemap face
+    int width = 0;   // FullLevel: texture level width
+    int height = 0;  // FullLevel: texture level height
     int depth = 1;
     bool cubemap = false;
     std::size_t bufferBytes = 0;
@@ -211,12 +214,12 @@ inline constexpr UploadRejection validateUpload(
 // ---- The 7 rerouted call sites, pinned as an inventory ------
 
 struct CallSite {
-    std::string_view owner;  // Android owner; Windows analogue
-                             // keeps the same responsibility
+    std::string_view owner; // Android owner; Windows analogue
+                            // keeps the same responsibility
     UploadKind kind;
     PixelFormat format;
     PixelType type;
-    bool generateMipmapsAfter;  // only when levels > 1
+    bool generateMipmapsAfter; // only when levels > 1
 };
 
 inline constexpr std::array<CallSite, 7> kCallSites{{
@@ -246,7 +249,9 @@ inline constexpr std::array<CallSite, 7> kCallSites{{
 
 // ---- Tone mapper + ColorGrading builder contract -------------
 
-enum class FilamentToneMapper { Linear, Aces, Filmic };
+enum class FilamentToneMapper { Linear,
+                                Aces,
+                                Filmic };
 
 // Android PR #58 mapping, verbatim in substance: NEUTRAL has
 // no Filament ToneMapper class and resolves to Linear (as it
@@ -255,14 +260,14 @@ enum class FilamentToneMapper { Linear, Aces, Filmic };
 inline constexpr FilamentToneMapper resolveToneMapper(
     cinematic::ToneMapperCurve curve) {
     switch (curve) {
-        case cinematic::ToneMapperCurve::Linear:
-            return FilamentToneMapper::Linear;
-        case cinematic::ToneMapperCurve::Neutral:
-            return FilamentToneMapper::Linear;
-        case cinematic::ToneMapperCurve::Aces:
-            return FilamentToneMapper::Aces;
-        case cinematic::ToneMapperCurve::Filmic:
-            return FilamentToneMapper::Filmic;
+    case cinematic::ToneMapperCurve::Linear:
+        return FilamentToneMapper::Linear;
+    case cinematic::ToneMapperCurve::Neutral:
+        return FilamentToneMapper::Linear;
+    case cinematic::ToneMapperCurve::Aces:
+        return FilamentToneMapper::Aces;
+    case cinematic::ToneMapperCurve::Filmic:
+        return FilamentToneMapper::Filmic;
     }
     return FilamentToneMapper::Linear;
 }
@@ -276,7 +281,7 @@ struct ColorGradingSpec {
     double contrast = 1.0;
     double saturation = 1.0;
     double temperature = 0.0;
-    double tint = 0.0;  // pinned: Android passes literal 0f
+    double tint = 0.0; // pinned: Android passes literal 0f
 };
 
 inline constexpr ColorGradingSpec colorGradingSpec(
@@ -296,12 +301,12 @@ inline constexpr ColorGradingSpec colorGradingSpec(
 
 enum class GradingStep {
     BuildNewGrading,
-    AssignNewToView,     // view.colorGrading = newGrading
-    AssignNullToView,    // view.colorGrading = null
-    DestroyOldGrading,   // engine.destroyColorGrading(old)
+    AssignNewToView,   // view.colorGrading = newGrading
+    AssignNullToView,  // view.colorGrading = null
+    DestroyOldGrading, // engine.destroyColorGrading(old)
     DestroyAppliedGrading,
     EnablePostProcessing,
-    DestroyView,         // engine.destroyView(view), last
+    DestroyView, // engine.destroyView(view), last
 };
 
 // syncGlow, needsPost branch: build, assign new, THEN destroy
@@ -497,7 +502,7 @@ inline SelfTestResult runFilamentUploadGradingPolicySelfTest() {
     check(validateUpload(rect) ==
           UploadRejection::NegativeOffset);
     rect.xOffset = 10;
-    rect.format = PixelFormat::Rgb;  // RGB/UBYTE unpinned
+    rect.format = PixelFormat::Rgb; // RGB/UBYTE unpinned
     check(validateUpload(rect) ==
           UploadRejection::UnpinnedFormatType);
 
@@ -696,4 +701,4 @@ inline SelfTestResult runFilamentUploadGradingPolicySelfTest() {
     return r;
 }
 
-}  // namespace linkpoint::filament_upload_grading
+} // namespace linkpoint::filament_upload_grading

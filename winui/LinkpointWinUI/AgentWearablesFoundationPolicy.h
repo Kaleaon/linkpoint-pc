@@ -64,8 +64,6 @@ namespace linkpoint::wearables_foundation {
 
 using wearable_resolution::Inventory;
 using wearable_resolution::InventoryItem;
-using wearable_resolution::WearableType;
-using wearable_resolution::WornWearable;
 using wearable_resolution::isBodyPart;
 using wearable_resolution::isBomLayer;
 using wearable_resolution::kAssetBodyPart;
@@ -78,16 +76,20 @@ using wearable_resolution::kInvTypeWearableLink;
 using wearable_resolution::wearableCode;
 using wearable_resolution::wearableLabel;
 using wearable_resolution::wearableLayerName;
+using wearable_resolution::WearableType;
 using wearable_resolution::wearableTypeFromCode;
+using wearable_resolution::WornWearable;
 
 // NULL_UUID is "" by the WornWearable caller convention (420).
-inline bool isNullUuid(const std::string& id) { return id.empty(); }
+inline bool isNullUuid(const std::string& id) {
+    return id.empty();
+}
 
 // ---- 1. Wire model (Wire.kt / Messages.kt) ----
-inline constexpr std::int32_t kMsgAgentWearablesRequest = 381;  // Low
-inline constexpr std::int32_t kMsgAgentWearablesUpdate = 382;   // Low
-inline constexpr std::int32_t kMsgAgentIsNowWearing = 383;      // Low
-inline constexpr std::size_t kMaxWearablesOnWire = 255;  // take(255)
+inline constexpr std::int32_t kMsgAgentWearablesRequest = 381; // Low
+inline constexpr std::int32_t kMsgAgentWearablesUpdate = 382;  // Low
+inline constexpr std::int32_t kMsgAgentIsNowWearing = 383;     // Low
+inline constexpr std::size_t kMaxWearablesOnWire = 255;        // take(255)
 
 struct WireWearableEntry {
     std::string itemId;
@@ -132,7 +134,7 @@ inline std::vector<WornWearable> decodeWearables(
 struct InboundResult {
     bool applied = false;
     std::int64_t nextSerial = 1;
-    std::vector<WornWearable> worn;  // slot-keyed, insertion order
+    std::vector<WornWearable> worn; // slot-keyed, insertion order
 };
 
 // Applies only when agentId is self or NULL_UUID. Serial advances
@@ -236,7 +238,9 @@ inline bool shouldRequestWearablesOnConnect(bool connected,
 // syncAppearanceToGrid: no-op unless connected with a circuit;
 // existing non-empty visual params win, else defaults; the
 // appearance serial post-increments (AgentSetAppearance Low 84).
-enum class AppearanceParams { None, Existing, Default };
+enum class AppearanceParams { None,
+                              Existing,
+                              Default };
 inline AppearanceParams appearanceParamsChoice(bool connected,
                                                bool circuitPresent,
                                                bool hasExistingParams) {
@@ -253,13 +257,13 @@ struct CofLinkToCreate {
     std::string name;
     std::string description;
     // Optimistic COF entry fields (id comes from createLink):
-    std::string parentId;  // the COF folder
-    std::string assetId;   // == targetId
+    std::string parentId; // the COF folder
+    std::string assetId;  // == targetId
     std::int32_t flags = 0;
 };
 
 struct SyncCofAddPlan {
-    bool noop = true;  // no COF folder -> early return
+    bool noop = true; // no COF folder -> early return
     std::vector<std::string> staleReplacedLinkIds;
     std::vector<CofLinkToCreate> links;
     std::vector<std::string> oldFolderLinkIds;
@@ -285,7 +289,7 @@ inline SyncCofAddPlan planSyncCofAdd(
     const std::vector<InventoryItem>& targetsToLink,
     const std::vector<std::string>& replacedItemIds,
     const std::optional<std::pair<std::string, std::string>>&
-        baseOutfitFolder) {  // (folderId, folderName)
+        baseOutfitFolder) { // (folderId, folderName)
     SyncCofAddPlan p;
     if (isNullUuid(cofId)) return p;
     p.noop = false;
@@ -446,7 +450,9 @@ inline bool wearOutfitFolderAllowed(const RlvaRestrictions& r,
 // canAddOutfit, else refuse; allowed objects rez as attachments.
 // wearItem itself routes object/mesh (6/49) back to attach at
 // point 0 and refuses every other non-wearable type.
-enum class AttachRoute59 { WearItem, RezAttachment, RefuseRlva };
+enum class AttachRoute59 { WearItem,
+                           RezAttachment,
+                           RefuseRlva };
 inline AttachRoute59 attachInventoryRoute(const RlvaRestrictions& r,
                                           std::int32_t assetType) {
     if (assetType == kAssetClothing || assetType == kAssetBodyPart)
@@ -454,7 +460,9 @@ inline AttachRoute59 attachInventoryRoute(const RlvaRestrictions& r,
     if (!canAddOutfit(r)) return AttachRoute59::RefuseRlva;
     return AttachRoute59::RezAttachment;
 }
-enum class WearItemRoute { Wear, AttachObject, Refuse };
+enum class WearItemRoute { Wear,
+                           AttachObject,
+                           Refuse };
 inline WearItemRoute wearItemRoute(bool slotResolved,
                                    std::int32_t assetType) {
     if (slotResolved) return WearItemRoute::Wear;
@@ -470,7 +478,7 @@ inline WearItemRoute wearItemRoute(bool slotResolved,
 // AgentWearablesUpdate are untouched. No COF match / no slot:
 // plain false, no notice.
 enum class TakeOffItemRoute {
-    DelegateToSlot,       // found in worn map
+    DelegateToSlot, // found in worn map
     RemoveCofLinkOnly,
     RefuseMandatoryBodyPart,
     RefuseRlva,
@@ -600,18 +608,18 @@ inline int runAgentWearablesFoundationPolicySelfTest() {
     auto in = applyInboundWearables(
         current, inv, "", "me", 10, 3,
         {worn(WearableType::Shirt, "i1", "a1"),
-         worn(WearableType::Pants, "", "ax"),  // NULL item skipped
-         worn(WearableType::Shirt, "i2", "a2"),  // dup slot, last wins
+         worn(WearableType::Pants, "", "ax"),   // NULL item skipped
+         worn(WearableType::Shirt, "i2", "a2"), // dup slot, last wins
          worn(WearableType::Shoes, "i3", "a3", "  ")});
     check(in.applied && in.nextSerial == 11);
-    check(in.worn.size() == 2);  // pants slot gone: map replaced
+    check(in.worn.size() == 2); // pants slot gone: map replaced
     check(in.worn[0].wearableType == WearableType::Shirt &&
           in.worn[0].itemId == "i2" && in.worn[0].name.empty());
-    check(in.worn[1].name == "Shoes");  // label fallback
+    check(in.worn[1].name == "Shoes"); // label fallback
     auto kept = applyInboundWearables(
         current, inv, "me", "me", 1, 7,
         {worn(WearableType::Shirt, "i9", "a9")});
-    check(kept.nextSerial == 7);  // serial never goes backwards
+    check(kept.nextSerial == 7); // serial never goes backwards
     check(kept.worn.size() == 1 && kept.worn[0].name == "Kept Name");
     auto named = applyInboundWearables(
         current, inv, "me", "me", 2, 7,
@@ -673,7 +681,7 @@ inline int runAgentWearablesFoundationPolicySelfTest() {
           plan.links[0].assetId == "new-1" &&
           plan.links[0].flags == 4);
     check(plan.links[1].targetId == "obj-1" &&
-          plan.links[1].invType == 6);  // non-wearable keeps invType
+          plan.links[1].invType == 6); // non-wearable keeps invType
     check(plan.oldFolderLinkIds.size() == 1 &&
           plan.oldFolderLinkIds[0] == "folder-link");
     check(plan.baseFolderLink &&
@@ -695,7 +703,7 @@ inline int runAgentWearablesFoundationPolicySelfTest() {
     check(canAddOutfit(addShirt));
     check(!canAddOutfit(addShirt, "shirt"));
     check(canAddOutfit(addShirt, "pants"));
-    check(canModifyOutfit(addShirt));  // qualified only
+    check(canModifyOutfit(addShirt)); // qualified only
     RlvaRestrictions remAll = {{"remoutfit", ""}};
     check(!canRemoveOutfit(remAll) &&
           !canRemoveOutfit(remAll, "shirt"));
@@ -724,7 +732,7 @@ inline int runAgentWearablesFoundationPolicySelfTest() {
     check(!wearOutfitFolderAllowed(remAll, true));
     RlvaRestrictions addAll = {{"addoutfit", ""}};
     check(attachInventoryRoute(addAll, kAssetClothing) ==
-          AttachRoute59::WearItem);  // wear gate applies inside
+          AttachRoute59::WearItem); // wear gate applies inside
     check(attachInventoryRoute(addAll, kAssetObject) ==
           AttachRoute59::RefuseRlva);
     check(attachInventoryRoute(none, kAssetObject) ==
@@ -767,4 +775,4 @@ inline int runAgentWearablesFoundationPolicySelfTest() {
     return failures;
 }
 
-}  // namespace linkpoint::wearables_foundation
+} // namespace linkpoint::wearables_foundation

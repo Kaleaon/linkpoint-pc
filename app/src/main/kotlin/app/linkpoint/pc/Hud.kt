@@ -590,7 +590,7 @@ class HudDisplayState {
         stateRevision++
     }
 
-    fun setScale(s: Float, hudId: Long? = null) = synchronized(lock) {
+    fun setScale(s: Float, hudId: Long? = null): Unit = synchronized(lock) {
         val target = resolveTargetLocked(hudId) ?: return
         val cur = layouts[target] ?: HudLayoutTransform()
         val next = clampScale(if (s.isFinite()) s else 1f)
@@ -611,7 +611,7 @@ class HudDisplayState {
         next
     }
 
-    fun setOffset(offsetX: Float, offsetY: Float, hudId: Long? = null) = synchronized(lock) {
+    fun setOffset(offsetX: Float, offsetY: Float, hudId: Long? = null): Unit = synchronized(lock) {
         val target = resolveTargetLocked(hudId) ?: return
         val cur = layouts[target] ?: HudLayoutTransform()
         val nextX = if (offsetX.isFinite()) offsetX.coerceIn(-MAX_OFFSET, MAX_OFFSET) else 0f
@@ -622,7 +622,7 @@ class HudDisplayState {
         }
     }
 
-    fun pan(dx: Float, dy: Float, hudId: Long? = null) = synchronized(lock) {
+    fun pan(dx: Float, dy: Float, hudId: Long? = null): Unit = synchronized(lock) {
         val target = resolveTargetLocked(hudId) ?: return
         val cur = layouts[target] ?: HudLayoutTransform()
         val nextX = (cur.offsetX + dx).coerceIn(-MAX_OFFSET, MAX_OFFSET)
@@ -633,7 +633,7 @@ class HudDisplayState {
         }
     }
 
-    fun resetTransform(hudId: Long? = null) = synchronized(lock) {
+    fun resetTransform(hudId: Long? = null): Unit = synchronized(lock) {
         val target = resolveTargetLocked(hudId) ?: return
         val defaultTransform = HudLayoutTransform()
         val prev = layouts[target] ?: defaultTransform

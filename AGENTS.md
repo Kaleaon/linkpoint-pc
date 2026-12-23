@@ -1,6 +1,6 @@
 # Local Verification Guide (`AGENTS.md`)
 
-This guide documents the local pre-commit hooks, fast verification scripts, full bridge build/selftest commands, and Windows WinUI 3 shell verification steps so contributors and coding agents can achieve full parity with `.github/workflows/ci.yml` and `.github/workflows/winui-ci.yml` before pushing.
+This guide documents the local pre-commit hooks, multi-language lint checks, fast verification scripts, full bridge build/selftest commands, and Windows WinUI 3 shell verification steps so contributors and coding agents can achieve full parity with `.github/workflows/lint.yml`, `.github/workflows/ci.yml`, and `.github/workflows/winui-ci.yml` before pushing.
 
 ---
 
@@ -26,7 +26,87 @@ git config core.hooksPath .githooks
 
 ---
 
-## 2. Fast Local Verification Checks (Linux CI Parity)
+## 2. Multi-Language Lint & Format Checks (`.github/workflows/lint.yml`)
+
+### Repository Formatting & Linter Configs
+
+- `.editorconfig` — baseline whitespace, indentation, line-ending, and `ktlint` rules
+- `detekt.yml` — Kotlin static analysis rules (`--build-upon-default-config`)
+- `.clang-format` — C/C++ formatting rules (4-space LLVM/Attach, C++20)
+- `ruff.toml` — Python lint & format rules (`py312`)
+- `PSScriptAnalyzerSettings.psd1` — PowerShell analyzer rules (`Error` + `Warning`)
+- `.yamllint.yml` — GitHub Actions workflow YAML lint rules
+
+### Kotlin (`ktlint 1.5.0` + `detekt 1.23.8`)
+
+```bash
+ktlint "app/src/main/kotlin/**/*.kt"
+# Auto-fix formatting issues:
+ktlint --format "app/src/main/kotlin/**/*.kt"
+
+detekt-cli --build-upon-default-config --config detekt.yml --input app/src/main/kotlin
+```
+
+### C and C++ (`clang-format` + strict `clang++` warning sweep)
+
+```bash
+# Check formatting across all .h, .cpp, and .c files:
+find app/src/main/native winui -type f \( -name '*.h' -o -name '*.cpp' -o -name '*.c' \) -print0 \
+  | xargs -0 clang-format --dry-run --Werror
+
+# Auto-format all C/C++ files:
+find app/src/main/native winui -type f \( -name '*.h' -o -name '*.cpp' -o -name '*.c' \) -print0 \
+  | xargs -0 clang-format -i
+
+# Strict C++20 syntax & warning sweep over standalone WinUI policy headers:
+for header in winui/LinkpointWinUI/*Policy.h winui/LinkpointWinUI/AsciiStringUtils.h winui/LinkpointWinUI/CinematicLook.h; do
+  printf '#include "%s"\n' "$(basename "$header")" \
+    | clang++ -std=c++20 -Wall -Wextra -Wconversion -Wsign-conversion -Wshadow -Wold-style-cast -Werror \
+        -fsyntax-only -I winui/LinkpointWinUI -x c++ -
+done
+```
+
+### Python (`ruff`)
+
+```bash
+ruff check --config ruff.toml tools/ winui/
+ruff format --check --config ruff.toml tools/ winui/
+
+# Auto-format Python files:
+ruff format --config ruff.toml tools/ winui/
+```
+
+### Shell (`shellcheck`)
+
+```bash
+shellcheck app/build.sh
+```
+
+### PowerShell (`pwsh` + `PSScriptAnalyzer 1.23.0`)
+
+```powershell
+Import-Module PSScriptAnalyzer
+$results = @(
+  'app/build-windows.ps1',
+  'app/package-windows.ps1',
+  'tools/verify-windows-bridge.ps1'
+) | ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Settings PSScriptAnalyzerSettings.psd1 }
+if ($results.Count -gt 0) {
+  $results | Format-Table -AutoSize ScriptName, Line, Severity, RuleName, Message
+  exit 1
+}
+```
+
+### GitHub Actions YAML (`actionlint 1.7.7` + `yamllint 1.37.0`)
+
+```bash
+actionlint -shellcheck=shellcheck .github/workflows/*.yml
+yamllint -c .yamllint.yml .github/workflows/*.yml
+```
+
+---
+
+## 3. Fast Local Verification Checks (Linux CI Parity)
 
 These standalone Python checks match the verification steps in `.github/workflows/ci.yml` (`build-and-selftest` job) and can be run directly from the repository root without building the Kotlin JAR:
 
@@ -48,27 +128,41 @@ python3 tools/check-winui-policy-headers.py --base-ref origin/main
 # 5. Unverified-on-Windows marker count audit
 python3 tools/audit-unverified-windows.py
 
-# 6. WinUI C++ policy tests, manifest audit, and localization scan
+# 6. WinUI C++ policy tests, manifest audit, and localization scan (+ unit tests)
 python3 winui/verify_winui.py
+python3 -m unittest winui/test_verify_winui.py
 
 # 7. Generated .resw catalogue check against linkpoint-base core inventory
 python3 winui/generate_resw.py --check-only --base-seed ../base-seed
 
 # 8. Generated canonical design tokens check against canonical-tokens.json
 python3 tools/generate-design-tokens.py --check-only
+
+# 9. Benchmark budget evaluator unit tests
+python3 -m unittest tools/test_evaluate_benchmarks.py
 ```
 
 ---
 
-## 3. Full Bridge Build & Selftest (Linux / macOS)
+## 4. Full Bridge Build & Selftest (Linux / macOS)
 
-`.github/workflows/ci.yml` compiles `app/` against `Kaleaon/linkpoint-base` (pinned at `env.LINKPOINT_BASE_SHA` in `.github/workflows/ci.yml`, currently `f9daa79233e24170bab1e42f5ded162a552152f5`) using JDK 21 and standalone Kotlin compiler `2.4.21` (SHA-256 and URL in `app/deps.sha256`), then runs the non-network selftest:
+`.github/workflows/ci.yml` compiles `app/` against `Kaleaon/linkpoint-base` (pinned at `env.LINKPOINT_BASE_SHA` in `.github/workflows/ci.yml`, currently `f9daa79233e24170bab1e42f5ded162a552152f5`) using JDK 21 and standalone Kotlin compiler `2.4.21` (SHA-256 and URL in `app/deps.sha256`), treats any Kotlin compiler warning originating in `app/src/main/kotlin/` as a build error, and runs the non-network selftest:
 
 ```bash
 BASE_SEED=/path/to/linkpoint-base \
 KOTLINC=/path/to/kotlinc/bin/kotlinc \
 JAVA_HOME=/path/to/jdk-21 \
 bash app/build.sh
+
+# Build, run selftest, collect median-of-N JVM benchmarks, and enforce budgets:
+BASE_SEED=/path/to/linkpoint-base \
+KOTLINC=/path/to/kotlinc/bin/kotlinc \
+JAVA_HOME=/path/to/jdk-21 \
+bash app/build.sh --benchmark --benchmark-out /tmp/jvm-benchmark.json
+python3 tools/evaluate-benchmarks.py \
+  --budgets benchmarks/budgets.json \
+  --report /tmp/jvm-benchmark.json \
+  --measure-size app_jar_mb=app/build/linkpoint-pc.jar
 ```
 
 ### Environment Variables (`app/build.sh`)
@@ -80,27 +174,34 @@ bash app/build.sh
 | `JAVA_HOME` | `$HOME/workspace/tools/jdk21/jdk-21.0.13.1+2` | JDK 21 home directory; `$JAVA_HOME/bin` is prepended to `PATH`. |
 | `JAVA_OPTS` | `-Xmx3g` | JVM heap flags passed to `kotlinc` (prevents `OutOfMemoryError` / exit code 137 during multi-platform body resolution). |
 | `DEPS_DIR` | `app/.deps` | Cache directory for dependency JARs verified against `app/deps.sha256` (missing JARs are downloaded from Maven Central). |
-| `SKIP_SELFTEST` | `0` | Set to `1` to build `app/build/linkpoint-pc.jar` without running `java -cp "$OUT_DIR/linkpoint-pc.jar:$CP" app.linkpoint.pc.MainKt --selftest`. |
+| `SKIP_SELFTEST` | `0` | Set to `1` to build `app/build/linkpoint-pc.jar` and run the scoped Kotlin warning gate without executing `java -cp "$OUT_DIR/linkpoint-pc.jar:$CP" app.linkpoint.pc.MainKt --selftest`. |
 
 ---
 
-## 4. Full Bridge Build & Selftest (Windows PowerShell)
+## 5. Full Bridge Build & Selftest (Windows PowerShell)
 
-Matches the `build-and-selftest-windows` job in `.github/workflows/ci.yml`:
+Matches the `build-and-selftest-windows` job in `.github/workflows/ci.yml` (including the scoped Kotlin warning-as-error gate for `app/src/main/kotlin/`):
 
 ```powershell
-# Build and run the full selftest on Windows (JDK 21 + kotlinc 2.4.21)
-& app\build-windows.ps1 -BaseSeed "<path>\linkpoint-base" -KotlincHome "<path>\kotlinc"
+# Build, run the full selftest, and collect JVM benchmarks on Windows (JDK 21 + kotlinc 2.4.21)
+& app\build-windows.ps1 -BaseSeed "<path>\linkpoint-base" -KotlincHome "<path>\kotlinc" `
+  -RunBenchmark -BenchmarkOut "benchmark-reports-windows\jvm-benchmark-windows.json"
 
 # Verify NTFS AtomicFiles and apply-update.bat staging/rollback on Windows
 & tools\verify-windows-bridge.ps1
+
+# Enforce Windows JVM benchmark and JAR size budgets
+python tools\evaluate-benchmarks.py `
+  --budgets benchmarks\budgets.json `
+  --report "benchmark-reports-windows\jvm-benchmark-windows.json" `
+  --measure-size "app_jar_mb=app\build\linkpoint-pc.jar"
 ```
 
 ---
 
-## 5. WinUI 3 Native Shell Verification (Windows)
+## 6. WinUI 3 Native Shell Verification (Windows)
 
-Matches `.github/workflows/winui-ci.yml` (`windows-latest`, requires Visual Studio / MSBuild with C++20 and Windows App SDK support):
+Matches `.github/workflows/winui-ci.yml` (`windows-latest`, requires Visual Studio / MSBuild with C++20 and Windows App SDK support). Both `winui/LinkpointWinUI/LinkpointWinUI.vcxproj` and `winui/PolicyTests/PolicyTests.vcxproj` enforce `/W4` (`<WarningLevel>Level4</WarningLevel>`) with `<TreatWarningAsError>true</TreatWarningAsError>`:
 
 ```powershell
 # 1. Verify all 36 WinUI policy headers are registered and included
@@ -113,7 +214,7 @@ msbuild winui\PolicyTests\PolicyTests.vcxproj -m -p:Configuration=Release -p:Pla
 # 3. Restore NuGet packages (Windows App SDK + C++/WinRT)
 msbuild winui\LinkpointWinUI.sln -t:Restore -p:Configuration=Release -p:Platform=x64
 
-# 4. Build LinkpointWinUI and policy header check (Release, x64, /W4, NOMINMAX)
+# 4. Build LinkpointWinUI and policy header check (Release, x64, /W4 /WX, NOMINMAX)
 msbuild winui\LinkpointWinUI.sln -m -p:Configuration=Release -p:Platform=x64
 
 # 5. Confirm PolicyHeaderCheck.obj and self-contained outputs were produced

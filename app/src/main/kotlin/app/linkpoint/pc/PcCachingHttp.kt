@@ -2,10 +2,10 @@ package app.linkpoint.pc
 
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpResponse
-import java.net.URI
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.net.URI
 
 /**
  * Bridge-local port of the Android trunk's `core/cache/CachingHttp`
