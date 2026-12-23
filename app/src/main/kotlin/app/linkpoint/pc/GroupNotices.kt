@@ -5,15 +5,15 @@ import app.linkpoint.core.model.GroupNotice
 import app.linkpoint.core.model.GroupNoticeSummary
 import app.linkpoint.core.tools.Ics
 import app.linkpoint.core.tools.IcsEvent
-import java.time.Instant
-import kotlin.time.Instant as KInstant
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
+import java.time.Instant
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Instant as KInstant
 
 /**
  * Group notices (design §14 U-14, JOE DIRECTIVE item 2 gap closure C2).

@@ -232,4 +232,3 @@ fun formatGroupMemberLine(member: GroupMember, resolvedName: String?): String {
     val online = member.onlineStatus.trim().ifEmpty { "status unknown" }
     return "$name — $title$ownerTag ($online)"
 }
-

@@ -115,7 +115,9 @@ inline bool shouldForwardPoseState(const T& field, const T& value) {
 }
 
 // --- Indexed Animesh filter --------------------------------
-enum class SculptKind { None, Mesh, Other };
+enum class SculptKind { None,
+                        Mesh,
+                        Other };
 
 // updatePoses(scene): seen + process only for MESH sculpt.
 inline bool trackAnimeshObject(SculptKind kind) {
@@ -123,11 +125,13 @@ inline bool trackAnimeshObject(SculptKind kind) {
 }
 
 // --- resolveRiggedPose -------------------------------------
-enum class PoseSource { TrackedAnimesh, TrackedAvatar, Fallback };
+enum class PoseSource { TrackedAnimesh,
+                        TrackedAvatar,
+                        Fallback };
 
 struct ResolvedPose {
     PoseSource source;
-    float fallbackScaleZ;  // meaningful only for Fallback
+    float fallbackScaleZ; // meaningful only for Fallback
 };
 
 inline ResolvedPose resolveRiggedPose(bool isAnimesh,
@@ -148,12 +152,12 @@ inline ResolvedPose resolveRiggedPose(bool isAnimesh,
 enum class ReskinAction {
     SkipNoSkin,
     SkipNoState,
-    SkipJellyDoll,        // avatar attachments only
+    SkipJellyDoll, // avatar attachments only
     SkipRevisionCurrent,
-    UploadBonePalette,    // GPU path (Filament)
+    UploadBonePalette, // GPU path (Filament)
     CpuReskin,
     SkipFaceCountMismatch,
-    UpdateAndInvalidate,  // GLES path
+    UpdateAndInvalidate, // GLES path
 };
 
 struct ReskinInputs {
@@ -208,7 +212,7 @@ struct RiggedSetupInputs {
     bool ownerIsSelf = false;
     bool progressiveStreaming = false;
     float dist = 0.0f;
-    float avatarSkinDistance = 0.0f;  // AVATAR_SKIN_DISTANCE, core-injected
+    float avatarSkinDistance = 0.0f; // AVATAR_SKIN_DISTANCE, core-injected
     bool decodedPresent = true;
     bool hasSkin = false;
     bool anyFaceRigged = false;
@@ -220,18 +224,20 @@ struct RiggedSetupInputs {
     std::optional<std::int64_t> avatarPoseRevision;
 };
 
-enum class RiggedSetupKind { MissingAsset, Rigged, StaticMesh };
+enum class RiggedSetupKind { MissingAsset,
+                             Rigged,
+                             StaticMesh };
 
 struct RiggedSetup {
     RiggedSetupKind kind;
     bool isAnimesh;
     bool prioritizeRequest;
     bool nonBlockingPeek;
-    std::size_t boneCount;          // GPU rigged only, else 0
-    bool isRiggedAttachment;        // !isAnimesh (rigged only)
-    bool isBodyAttachment;          // !isAnimesh (rigged only)
-    bool isSelfAttachment;          // forced false for Animesh
-    bool hasAttachmentPoint;        // forced false for Animesh
+    std::size_t boneCount;   // GPU rigged only, else 0
+    bool isRiggedAttachment; // !isAnimesh (rigged only)
+    bool isBodyAttachment;   // !isAnimesh (rigged only)
+    bool isSelfAttachment;   // forced false for Animesh
+    bool hasAttachmentPoint; // forced false for Animesh
     std::int64_t appliedPoseRevision;
 };
 
@@ -350,7 +356,7 @@ inline SelfTestResult poseRiggedUnifySelfTest() {
     in.hasState = true;
     in.jellyDolled = true;
     check(reskinRiggedDecision(in) == ReskinAction::SkipJellyDoll);
-    in.isAnimesh = true;  // Animesh never jelly-skipped
+    in.isAnimesh = true; // Animesh never jelly-skipped
     check(reskinRiggedDecision(in) == ReskinAction::CpuReskin);
     in.isAnimesh = false;
     in.jellyDolled = false;
@@ -359,7 +365,7 @@ inline SelfTestResult poseRiggedUnifySelfTest() {
           ReskinAction::SkipRevisionCurrent);
     in.appliedPoseRevision = -1;
     in.isGpuSkinned = true;
-    in.drawnFaceCount = 3;  // GPU path precedes face-count check
+    in.drawnFaceCount = 3; // GPU path precedes face-count check
     check(reskinRiggedDecision(in) ==
           ReskinAction::UploadBonePalette);
     in.isGpuSkinned = false;
@@ -454,4 +460,4 @@ inline SelfTestResult poseRiggedUnifySelfTest() {
     return r;
 }
 
-}  // namespace linkpoint::pose_rigged_unify
+} // namespace linkpoint::pose_rigged_unify

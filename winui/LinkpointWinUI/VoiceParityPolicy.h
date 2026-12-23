@@ -83,7 +83,8 @@ inline std::vector<IceServerConfig> defaultStunServers(
         out.push_back(IceServerConfig{
             {"stun:stun" + std::to_string(i) + "." + grid +
              ".secondlife.io:3478"},
-            std::nullopt, std::nullopt});
+            std::nullopt,
+            std::nullopt});
     }
     return out;
 }
@@ -160,7 +161,7 @@ inline bool shouldRetryIceOnce(bool isIceRetry,
 
 // --- (2) 10 Hz spatial poses ----------------------------------------------
 
-inline constexpr std::int64_t kPositionUpdateIntervalMs = 100;  // 10 Hz
+inline constexpr std::int64_t kPositionUpdateIntervalMs = 100; // 10 Hz
 inline constexpr std::int64_t kSoundTickMs = 100;
 
 // Global position, centimetres, as sent on the wire.
@@ -305,8 +306,12 @@ inline SpatialUpdate resolveSpatialUpdate(
 
 // --- (3) Spatial auto-rejoin ----------------------------------------------
 
-enum class VoiceAvailability { Unknown, WebRtc, Unavailable };
-enum class ChannelKind { None, Local, Multiagent };
+enum class VoiceAvailability { Unknown,
+                               WebRtc,
+                               Unavailable };
+enum class ChannelKind { None,
+                         Local,
+                         Multiagent };
 
 // Join intent: joining Local sets spatialJoinDesired; joining
 // Multiagent clears it. Explicit leave and disconnect clear it;
@@ -317,7 +322,8 @@ inline bool spatialJoinDesiredAfterJoin(ChannelKind spec) {
 
 // Region entry: a Multiagent call is preserved across the crossing;
 // a spatial session disconnects cleanly, intent kept for rejoin.
-enum class RegionEntryAction { PreserveMultiagent, LeaveSpatialKeepIntent };
+enum class RegionEntryAction { PreserveMultiagent,
+                               LeaveSpatialKeepIntent };
 inline RegionEntryAction onRegionEnteredAction(ChannelKind activeSpec) {
     return activeSpec == ChannelKind::Multiagent
                ? RegionEntryAction::PreserveMultiagent
@@ -327,10 +333,10 @@ inline RegionEntryAction onRegionEnteredAction(ChannelKind activeSpec) {
 // Parcel voice info arriving (refreshParcelVoice / pending info
 // after SimulatorFeatures): what the controller does with it.
 enum class ParcelVoiceAction {
-    Ignore,               // multiagent active, no intent, or stale gen
-    StashPending,         // availability Unknown: wait for features
-    ApplyForSpatial,      // WebRtc: join/switch/leave per parcel info
-    LeaveSpatialKeepIntent  // Unavailable while Local is active
+    Ignore,                // multiagent active, no intent, or stale gen
+    StashPending,          // availability Unknown: wait for features
+    ApplyForSpatial,       // WebRtc: join/switch/leave per parcel info
+    LeaveSpatialKeepIntent // Unavailable while Local is active
 };
 inline ParcelVoiceAction onParcelVoiceAction(bool generationCurrent,
                                              ChannelKind activeSpec,
@@ -340,14 +346,14 @@ inline ParcelVoiceAction onParcelVoiceAction(bool generationCurrent,
     if (activeSpec == ChannelKind::Multiagent || !spatialJoinDesired)
         return ParcelVoiceAction::Ignore;
     switch (availability) {
-        case VoiceAvailability::Unknown:
-            return ParcelVoiceAction::StashPending;
-        case VoiceAvailability::WebRtc:
-            return ParcelVoiceAction::ApplyForSpatial;
-        case VoiceAvailability::Unavailable:
-            return activeSpec == ChannelKind::Local
-                       ? ParcelVoiceAction::LeaveSpatialKeepIntent
-                       : ParcelVoiceAction::Ignore;
+    case VoiceAvailability::Unknown:
+        return ParcelVoiceAction::StashPending;
+    case VoiceAvailability::WebRtc:
+        return ParcelVoiceAction::ApplyForSpatial;
+    case VoiceAvailability::Unavailable:
+        return activeSpec == ChannelKind::Local
+                   ? ParcelVoiceAction::LeaveSpatialKeepIntent
+                   : ParcelVoiceAction::Ignore;
     }
     return ParcelVoiceAction::Ignore;
 }
@@ -362,11 +368,11 @@ inline bool parcelVoiceDisabled(const std::string& channelUri,
 }
 
 enum class ApplyParcelAction {
-    Ignore,               // stale gen / no intent / multiagent active
-    LeaveKeepIntent,      // parcel voice disabled while Local active
-    NoOpDisabled,         // disabled and nothing to leave
-    AlreadyOnChannel,     // connected Local on the same channelUri
-    JoinLocal             // (re)join; parcelLocalId 0 -> nullopt
+    Ignore,           // stale gen / no intent / multiagent active
+    LeaveKeepIntent,  // parcel voice disabled while Local active
+    NoOpDisabled,     // disabled and nothing to leave
+    AlreadyOnChannel, // connected Local on the same channelUri
+    JoinLocal         // (re)join; parcelLocalId 0 -> nullopt
 };
 struct ApplyParcelDecision {
     ApplyParcelAction action;
@@ -418,8 +424,8 @@ inline bool trackEnabledOnCreate(bool microphoneEnabled) {
     return microphoneEnabled;
 }
 enum class ProcessingSwapAction {
-    SkipClosedOrListenOnly,  // closed peer, or no audio sender yet
-    SwapTrackPreserveMute    // new source/track, same enabled state
+    SkipClosedOrListenOnly, // closed peer, or no audio sender yet
+    SwapTrackPreserveMute   // new source/track, same enabled state
 };
 inline ProcessingSwapAction applyVoiceProcessingAction(bool peerClosed,
                                                        bool hasAudioSender) {
@@ -495,7 +501,7 @@ inline int runVoiceParityPolicySelfTest() {
     gate.offer(upd);
     check(gate.poll().has_value());
     gate.markSent(upd);
-    gate.offer(upd);  // unchanged: no duplicate frame
+    gate.offer(upd); // unchanged: no duplicate frame
     check(!gate.poll().has_value());
     SpatialUpdate moved = upd;
     moved.listenerPos = globalPosFromRegionHandle(handle, 130.0f, 64.25f,
@@ -567,7 +573,7 @@ inline int runVoiceParityPolicySelfTest() {
     check(!mute.muted && mute.micEnabled());
     mute.onSelfModeratorMuted(true);
     check(mute.muted && !mute.micEnabled());
-    mute.onSelfModeratorMuted(false);  // never unmutes the local mic
+    mute.onSelfModeratorMuted(false); // never unmutes the local mic
     check(mute.muted && !mute.micEnabled());
     check(trackEnabledOnCreate(false) == false);
     check(applyVoiceProcessingAction(false, true) ==
@@ -580,4 +586,4 @@ inline int runVoiceParityPolicySelfTest() {
     return failures;
 }
 
-}  // namespace linkpoint::voice_parity
+} // namespace linkpoint::voice_parity

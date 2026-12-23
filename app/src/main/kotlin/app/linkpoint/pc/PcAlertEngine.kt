@@ -383,25 +383,25 @@ object PcAlertChimeSynth {
 
     private fun notesFor(category: PcAlertCategory): List<ToneNote> = when (category) {
         PcAlertCategory.IM -> listOf(
-            ToneNote(587.33, 90, 0.32f),   // D5
-            ToneNote(880.00, 110, 0.30f),  // A5
+            ToneNote(587.33, 90, 0.32f), // D5
+            ToneNote(880.00, 110, 0.30f), // A5
         )
         PcAlertCategory.GROUP -> listOf(
-            ToneNote(440.00, 80, 0.24f),   // A4
-            ToneNote(523.25, 90, 0.22f),   // C5
+            ToneNote(440.00, 80, 0.24f), // A4
+            ToneNote(523.25, 90, 0.22f), // C5
         )
         PcAlertCategory.OFFER -> listOf(
-            ToneNote(659.25, 75, 0.30f),   // E5
-            ToneNote(783.99, 75, 0.30f),   // G5
+            ToneNote(659.25, 75, 0.30f), // E5
+            ToneNote(783.99, 75, 0.30f), // G5
             ToneNote(1046.50, 100, 0.32f), // C6
         )
         PcAlertCategory.FRIEND_ONLINE -> listOf(
-            ToneNote(523.25, 80, 0.28f),   // C5
-            ToneNote(659.25, 100, 0.28f),  // E5
+            ToneNote(523.25, 80, 0.28f), // C5
+            ToneNote(659.25, 100, 0.28f), // E5
         )
         PcAlertCategory.FRIEND_OFFLINE -> listOf(
-            ToneNote(659.25, 80, 0.24f),   // E5
-            ToneNote(493.88, 100, 0.22f),  // B4
+            ToneNote(659.25, 80, 0.24f), // E5
+            ToneNote(493.88, 100, 0.22f), // B4
         )
     }
 
