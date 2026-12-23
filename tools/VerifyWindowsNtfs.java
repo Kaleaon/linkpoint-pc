@@ -130,7 +130,7 @@ public final class VerifyWindowsNtfs {
                 require(leftovers == 0, "Temporary .tmp files leaked on NTFS: " + leftovers);
             }
 
-            // AppConfig round-trip on NTFS preserving deviceId and mfaHash.
+            // AppConfig round-trip on NTFS preserving deviceId and preferences while scrubbing legacy plaintext mfaHash.
             File settingsFile = root.resolve("linkpoint-pc.properties").toFile();
             Properties props = new Properties();
             props.setProperty("deviceId", "11111111-2222-3333-4444-555555555555");
@@ -138,16 +138,19 @@ public final class VerifyWindowsNtfs {
             props.setProperty("username", "Windows CI Resident");
             props.setProperty("soundVolume", "42");
             AppConfig cfg = AppConfig.Companion.fromProperties(props);
-            require(cfg.save(settingsFile), "AppConfig.save failed on NTFS");
+            require(cfg.save(settingsFile, false), "AppConfig.save failed on NTFS");
 
+            String savedText = Files.readString(settingsFile.toPath(), StandardCharsets.UTF_8);
+            require(
+                !savedText.contains("mfaHash") && !savedText.contains("deadbeef0123456789abcdef"),
+                "AppConfig.save should scrub legacy plaintext mfaHash on NTFS"
+            );
+
+            AppConfig.Companion.invalidateCache(settingsFile);
             AppConfig reloaded = AppConfig.Companion.load(settingsFile);
             require(
                 "11111111-2222-3333-4444-555555555555".equals(reloaded.getDeviceId()),
                 "AppConfig deviceId not preserved across NTFS atomic save/load"
-            );
-            require(
-                "deadbeef0123456789abcdef".equals(reloaded.getMfaHash()),
-                "AppConfig mfaHash not preserved across NTFS atomic save/load"
             );
             require(
                 "Windows CI Resident".equals(reloaded.getUsername()) && reloaded.getSoundVolume() == 42,
