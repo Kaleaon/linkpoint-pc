@@ -1,5 +1,6 @@
 import app.linkpoint.pc.AppConfig;
 import app.linkpoint.pc.AtomicFiles;
+import app.linkpoint.pc.PcMfaTokenStore;
 import app.linkpoint.pc.UpdateKt;
 import app.linkpoint.pc.Updater;
 import java.io.File;
@@ -130,7 +131,7 @@ public final class VerifyWindowsNtfs {
                 require(leftovers == 0, "Temporary .tmp files leaked on NTFS: " + leftovers);
             }
 
-            // AppConfig round-trip on NTFS preserving deviceId and mfaHash.
+            // AppConfig round-trip on NTFS preserving deviceId/preferences and scrubbing legacy plaintext mfaHash.
             File settingsFile = root.resolve("linkpoint-pc.properties").toFile();
             Properties props = new Properties();
             props.setProperty("deviceId", "11111111-2222-3333-4444-555555555555");
@@ -140,18 +141,38 @@ public final class VerifyWindowsNtfs {
             AppConfig cfg = AppConfig.Companion.fromProperties(props);
             require(cfg.save(settingsFile), "AppConfig.save failed on NTFS");
 
+            String savedSettingsText = Files.readString(settingsFile.toPath(), StandardCharsets.UTF_8);
+            require(
+                !savedSettingsText.contains("mfaHash") && !savedSettingsText.contains("deadbeef0123456789abcdef"),
+                "Legacy plaintext mfaHash must be scrubbed from linkpoint-pc.properties on NTFS save"
+            );
+
             AppConfig reloaded = AppConfig.Companion.load(settingsFile);
             require(
                 "11111111-2222-3333-4444-555555555555".equals(reloaded.getDeviceId()),
                 "AppConfig deviceId not preserved across NTFS atomic save/load"
             );
             require(
-                "deadbeef0123456789abcdef".equals(reloaded.getMfaHash()),
-                "AppConfig mfaHash not preserved across NTFS atomic save/load"
-            );
-            require(
                 "Windows CI Resident".equals(reloaded.getUsername()) && reloaded.getSoundVolume() == 42,
                 "AppConfig preferences not preserved across NTFS atomic save/load"
+            );
+
+            // PcMfaTokenStore atomic NTFS round-trip for scoped MFA bypass tokens.
+            File mfaStoreFile = root.resolve("mfa/mfa-tokens.dat").toFile();
+            PcMfaTokenStore mfaStore = new PcMfaTokenStore(mfaStoreFile, false, null);
+            String loginUrl = "https://login.agni.lindenlab.com/cgi-bin/login.cgi";
+            require(
+                mfaStore.saveToken("agni", loginUrl, "Windows CI Resident", "deadbeef0123456789abcdef"),
+                "PcMfaTokenStore.saveToken failed on NTFS"
+            );
+            require(
+                "deadbeef0123456789abcdef".equals(mfaStore.loadToken("agni", loginUrl, "Windows CI Resident")),
+                "PcMfaTokenStore token not preserved across NTFS atomic save/load"
+            );
+            require(
+                mfaStore.removeToken("agni", loginUrl, "Windows CI Resident")
+                    && mfaStore.loadToken("agni", loginUrl, "Windows CI Resident").isEmpty(),
+                "PcMfaTokenStore.removeToken did not clear token on NTFS"
             );
 
             System.out.println("PASS: NTFS AtomicFiles and AppConfig verification succeeded.");

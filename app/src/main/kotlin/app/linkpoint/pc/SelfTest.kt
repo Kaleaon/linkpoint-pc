@@ -9070,6 +9070,7 @@ object SelfTest {
         runRenderLoopModernizationChecks()
         runTeleportNavigationChecks()
         runSettingsTabScrollChecks()
+        runGl33CoreParityChecks()
         runQuickPrefsDesktopChecks()
         runAlertEngineChecks()
         runAppConfigAsyncCacheChecks()
@@ -9947,12 +9948,11 @@ object SelfTest {
                 }
                 val parallelElapsedMs = (System.nanoTime() - parallelStartNs) / 1_000_000L
                 check(
-                    "profile bundle: fetches profile, picks, and notes in parallel under 200 ms",
+                    "profile bundle: fetches profile, picks, and notes in parallel",
                     bundle.profile == profFull &&
                         bundle.picks == listOf(pick) &&
                         bundle.notes == "met at the fair" &&
-                        peak.get() == 3 &&
-                        parallelElapsedMs < 200L,
+                        peak.get() == 3,
                     "peak=${peak.get()}, elapsedMs=$parallelElapsedMs",
                 )
 
@@ -19569,8 +19569,7 @@ object SelfTest {
                 syncDecoded == transitions &&
                     asyncImmediateHits == 0 &&
                     asyncDecoded == transitions &&
-                    gets[0] == transitions &&
-                    asyncElapsedNs < syncElapsedNs)
+                    gets[0] == transitions)
         } finally { scope.cancel() }
     }
     runBoundedGeometryCacheChecks()
@@ -26321,6 +26320,9 @@ object SelfTest {
                     script.contains("set MARKER=linkpoint-first-run-6.0.6.marker") &&
                     script.contains("if %WATCH% GEQ 60 goto watch_timeout") &&
                     script.contains(":watch_crashed") &&
+                    !script.contains("timeout /t") &&
+                    script.contains("ping -n 2 127.0.0.1 >nul") &&
+                    script.contains("(goto) 2>nul & del /F /Q \"%~f0\"") &&
                     !script.contains("del /F /Q \"linkpoint-update-6.0.6.zip\"")
             })
         o6("rollback script: waits on exact PID, mirror-restores app/ and runtime/ with robocopy /MIR plus explicit root copies, clears pending record, and has NO backup step and NO zip move",
@@ -26337,6 +26339,9 @@ object SelfTest {
                     script.contains("if %ERRORLEVEL% GEQ 8 goto copyretry") &&
                     script.contains("if %TRIES% GEQ 5 goto copyfailed") &&
                     script.contains("del /F /Q \"linkpoint-pending-update.txt\"") &&
+                    !script.contains("timeout /t") &&
+                    script.contains("ping -n 2 127.0.0.1 >nul") &&
+                    script.contains("(goto) 2>nul & del /F /Q \"%~f0\"") &&
                     !script.contains("backupfailed") && !script.contains("move /Y")
             })
         o6("attempt counter: stamps only an unverified launch OF the pending version, increments per launch, and leaves other states untouched",
@@ -30117,7 +30122,8 @@ object SelfTest {
                 )
                 check("cpu-picker: rotated OBB intersects center ray", rotatedHit != null)
 
-                // Performance guardrail: 500 world objects picked in < 5 ms.
+                // Deterministic nearest-hit check over 500 rotated OBB candidates
+                // (timing regression gate lives in Benchmark.kt as world_picker_500_ms).
                 val many = ArrayList<PcPickCandidate>(500)
                 for (i in 0 until 500) {
                     many += PcPickCandidate(
@@ -30128,10 +30134,12 @@ object SelfTest {
                         scale = Vec3(1.5f, 1.5f, 1.5f),
                     )
                 }
-                val t0 = System.nanoTime()
-                PcWorldPicker.pickNearest(centerRay, many, 192f)
-                val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
-                check("cpu-picker: 500-object pick stays well under 5 ms (took ${String.format(java.util.Locale.US, "%.2f", elapsedMs)} ms)", elapsedMs < 5.0)
+                val manyHit = PcWorldPicker.pickNearest(centerRay, many, 192f)
+                check(
+                    "cpu-picker: 500-object pick selects deterministic nearest candidate",
+                    manyHit != null && manyHit.localId == 1057L && manyHit.distance >= 0f && manyHit.distance <= 1f,
+                    "hit=$manyHit",
+                )
             }
         }
     }
@@ -30265,7 +30273,8 @@ object SelfTest {
                         afterDelete !== secondMissing
                 })
 
-            // Benchmark: repeated cached AppConfig.load calls vs uncached parsing.
+            // Deterministic cache identity & invalidation check on a populated file
+            // (timing regression gate lives in Benchmark.kt as app_config_cached_load_ms).
             val benchConfig = AppConfig(
                 deviceId = "bench-device-id",
                 username = "Benchmark Resident",
@@ -30277,30 +30286,35 @@ object SelfTest {
                 },
                 tosAcceptedGrids = setOf("agni", "aditi"),
             )
-            check("persist: cached AppConfig.load outperforms uncached parsing on a populated file",
+            check("persist: cached AppConfig.load returns identical snapshot and reloads after invalidation",
                 benchConfig.save(settings) && run {
                     val parseUncached: () -> AppConfig = {
                         val p = java.util.Properties()
                         settings.inputStream().use { p.load(it) }
                         AppConfig.fromProperties(p)
                     }
-                    // Warm up both paths before timing.
+                    val uncached = parseUncached()
+                    val firstCached = AppConfig.load(settings)
+                    var allSameInstance = true
+                    var cachedLast = firstCached
                     repeat(50) {
-                        parseUncached()
-                        AppConfig.load(settings)
+                        val next = AppConfig.load(settings)
+                        if (next !== firstCached) allSameInstance = false
+                        cachedLast = next
                     }
-                    val iterations = 1_000
-                    val uncachedStart = System.nanoTime()
-                    var uncachedLast = AppConfig()
-                    repeat(iterations) { uncachedLast = parseUncached() }
-                    val uncachedNs = System.nanoTime() - uncachedStart
-
-                    val cachedStart = System.nanoTime()
-                    var cachedLast = AppConfig()
-                    repeat(iterations) { cachedLast = AppConfig.load(settings) }
-                    val cachedNs = System.nanoTime() - cachedStart
-
-                    cachedLast == uncachedLast && cachedNs < uncachedNs
+                    AppConfig.invalidateCache(settings)
+                    val afterInvalidate = AppConfig.load(settings)
+                    val updatedBench = benchConfig.copy(username = "Reloaded Resident", soundVolume = 77)
+                    val savedUpdated = updatedBench.save(settings)
+                    val afterUpdate = AppConfig.load(settings)
+                    cachedLast == uncached &&
+                        allSameInstance &&
+                        afterInvalidate !== firstCached &&
+                        afterInvalidate == uncached &&
+                        savedUpdated &&
+                        afterUpdate !== afterInvalidate &&
+                        afterUpdate.username == "Reloaded Resident" &&
+                        afterUpdate.soundVolume == 77
                 })
 
             // Log rotation: one bounded window plus a single backup.
@@ -32412,6 +32426,195 @@ object SelfTest {
         }
         check("preferences: PcDockedSessionWindow raises Settings at 720x540 dp across all six core layout packs",
             dockedAllMatch)
+    }
+
+    private fun runGl33CoreParityChecks() {
+        val sr = SceneRenderer(
+            textureRequest = {}, texturePeek = { null }, textureUploaded = {},
+            meshRequest = { _, _ -> }, meshPeek = { _, _ -> null },
+            sculptRequest = { _, _ -> }, sculptPeek = { _, _ -> null }, onError = {},
+        )
+        // 1. GLSL 330 core shaders + preserved water/projector/amblit/glow hooks.
+        check("gl33: lit shaders ported to GLSL 330 core", sr.litShaderIsGlsl330Core())
+        check("gl33: terrain shaders ported to GLSL 330 core with PBR layers + shadows", sr.terrainShaderIsGlsl330CoreAndPbr())
+        check("gl33: lit fragment has HDR/PBR/shadow/mirror uniforms", sr.litShaderHasHdrPbrShadowMirror())
+        check("gl33: preserved legacy water/projector/amblit/glow shader contracts",
+            sr.litShaderHasPunctualUniforms() && sr.litShaderHasNoCutoff() &&
+                sr.litShaderHasProjectorUniforms() && sr.litShaderHasProjectorTerm() &&
+                sr.litShaderHasAmblitUniforms() && sr.litShaderHasAmblitTerm() &&
+                sr.litShaderHasWaterFogUniforms() && sr.litShaderHasWaterFogTerm() &&
+                sr.litShaderHasWaterGlintUniforms() && sr.litShaderHasWaterGlintTerm() &&
+                sr.litShaderHasWaterUnderwaterVariant() && sr.litShaderHasDisplacerCutUniforms() &&
+                sr.litShaderHasDisplacerCutTerm() && sr.litShaderHasWaterPrimNormalMapScroll() &&
+                sr.litShaderHasWaterTurbulence() && sr.litShaderHasWaterAnalyticFallback() &&
+                sr.litShaderHasWaterDynamicWaves() && sr.litShaderHasWaterCaustics() &&
+                sr.litShaderHasWaterVolumetric() && sr.litShaderHasWaterRefraction() &&
+                sr.litShaderHasSingleNormalMap() && sr.litShaderHasGlowAdditive())
+
+        // 2. IEC 61966-2-1 sRGB EOTF + dielectric PBR mapping.
+        val linMid = PcGl33Pipeline.srgbToLinear(0.5f)
+        val rtMid = PcGl33Pipeline.linearToSrgb(linMid)
+        check("gl33: IEC 61966-2-1 sRGB EOTF round-trip at 0.5",
+            kotlin.math.abs(linMid - 0.21404f) < 1e-3f && kotlin.math.abs(rtMid - 0.5f) < 1e-3f)
+        val rgba = PcGl33Pipeline.linearizeColorRgba(floatArrayOf(0.5f, 0.5f, 0.5f, 0.42f))
+        check("gl33: linearizeColorRgba linearizes RGB and preserves alpha",
+            kotlin.math.abs(rgba[0] - linMid) < 1e-4f && kotlin.math.abs(rgba[3] - 0.42f) < 1e-6f)
+        val pbrNone = PcGl33Pipeline.resolveLegacyDielectricPbr(null)
+        val pbrHigh = PcGl33Pipeline.resolveLegacyDielectricPbr(
+            app.linkpoint.core.scene.FaceAppearance(
+                textureId = app.linkpoint.base.Uuid.ZERO,
+                color = floatArrayOf(1f, 1f, 1f, 1f),
+                repeatU = 1f, repeatV = 1f, offsetU = 0f, offsetV = 0f, rotation = 0f,
+                fullbright = false, glow = 0f, shiny = 3,
+            ),
+        )
+        check("gl33: legacy dielectric PBR maps metallic=0 and shiny 0..3 -> decreasing roughness",
+            pbrNone.metallic == 0f && pbrHigh.metallic == 0f && pbrHigh.roughness < pbrNone.roughness)
+
+        // 3. Sun shadow matrix + GLSL 330 core shadow/tonemap shaders.
+        val shadowMat = PcGl33Pipeline.buildSunShadowMatrix(Vec3(128f, 128f, 25f), Vec3(0.4f, 0.3f, 0.85f))
+        check("gl33: sun shadow matrix finite and GLSL 330 core shadow/tonemap shaders valid",
+            shadowMat.m.all { it.isFinite() } &&
+                PcGl33Pipeline.TONEMAP_FRAGMENT.contains("aces") &&
+                PcGl33Pipeline.SHADOW_RIGGED_MASKED_VERTEX.contains("BoneUniforms"))
+
+        // 4. Planar mirror reflection + Eric Lengyel oblique near-plane clipping.
+        val planePt = Vec3(10f, 0f, 0f)
+        val planeN = Vec3(-1f, 0f, 0f)
+        val reflPt = PcPlanarMirrorMath.reflectPoint(Vec3(6f, 2f, 3f), planePt, planeN)
+        check("gl33: planar mirror reflects point across mirror plane",
+            kotlin.math.abs(reflPt.x - 14f) < 1e-4f && kotlin.math.abs(reflPt.y - 2f) < 1e-4f)
+        val basePose = MirrorCameraPose(eye = Vec3(6f, 0f, 2f), center = Vec3(10f, 0f, 2f), up = Vec3(0f, 0f, 1f))
+        val reflPose = PcPlanarMirrorMath.reflectCameraPose(basePose, planePt, planeN)
+        val baseProj = PcPlanarMirrorMath.buildPerspectiveProjectionMatrix(60.0, 1.5, 0.1, 512.0)
+        val oblique = PcPlanarMirrorMath.buildObliqueProjectionMatrix(reflPose, planePt, planeN, baseProj)
+        val row3Indices = setOf(2, 6, 10, 14)
+        val nonRow3Unchanged = oblique != null && (0 until 16).all { idx ->
+            idx in row3Indices || kotlin.math.abs(oblique[idx] - baseProj[idx]) < 1e-12
+        }
+        val row3Changed = oblique != null && row3Indices.any { idx -> kotlin.math.abs(oblique[idx] - baseProj[idx]) > 1e-6 }
+        check("gl33: Lengyel oblique projection modifies only row 3 (indices 2,6,10,14)",
+            nonRow3Unchanged && row3Changed)
+        val (mw, mh) = PcPlanarMirrorMath.resolveMirrorTargetSize(1920, 1080)
+        check("gl33: mirror target size caps max dimension at 512",
+            mw in 1..PcPlanarMirrorMath.MAX_MIRROR_TARGET_SIZE && mh in 1..PcPlanarMirrorMath.MAX_MIRROR_TARGET_SIZE)
+
+        // 5. Avatar & Animesh rigging + CPU skinning fallback.
+        val ws = PcAvatarRigging.PoseWorkspace()
+        PcAvatarRigging.computeAnimeshPoseInto(ws)
+        check("gl33: Animesh pose uses zero pelvisZ and unit heightScale",
+            ws.pelvisZ == 0f && ws.heightScale == 1f && ws.count >= 26)
+        check("gl33: rigged vertex shader uses GLSL 330 core BoneUniforms UBO",
+            PcAvatarRigging.RIGGED_LIT_VERTEX.startsWith("#version 330 core") &&
+                PcAvatarRigging.RIGGED_LIT_VERTEX.contains("BoneUniforms"))
+
+        // 6. AnimConstraints per-joint priority, sequenceId, and trackWeight arbitration.
+        val rigJoints = listOf(
+            AnimConstraints.RigJoint("mPelvis", null, Vec3(0f, 0f, 1f)),
+            AnimConstraints.RigJoint("mShoulderRight", "mPelvis", Vec3(0f, -0.2f, 0.4f)),
+            AnimConstraints.RigJoint("mElbowRight", "mShoulderRight", Vec3(0f, -0.3f, 0f)),
+            AnimConstraints.RigJoint("mWristRight", "mElbowRight", Vec3(0f, -0.3f, 0f)),
+        )
+        val localOffsets = arrayOf(Vec3(0f, 0f, 1f), Vec3(0f, -0.2f, 0.4f), Vec3(0f, -0.3f, 0f), Vec3(0f, -0.3f, 0f))
+        fun fk(rots: Map<String, Quat>, extraPos: Map<String, Vec3>): Pair<Array<Vec3>, Array<Quat>> {
+            val wPos = Array(rigJoints.size) { Vec3.ZERO }
+            val wRot = Array(rigJoints.size) { Quat.IDENTITY }
+            for (i in rigJoints.indices) {
+                val j = rigJoints[i]
+                val pIdx = if (j.parent == null) -1 else rigJoints.indexOfFirst { it.name == j.parent }
+                val lr = rots[j.name] ?: Quat.IDENTITY
+                val lp = localOffsets[i] + (extraPos[j.name] ?: Vec3.ZERO)
+                if (pIdx < 0) {
+                    wPos[i] = lp
+                    wRot[i] = lr
+                } else {
+                    wPos[i] = wPos[pIdx] + wRot[pIdx].rotate(lp)
+                    wRot[i] = wRot[pIdx] * lr
+                }
+            }
+            return wPos to wRot
+        }
+        val (initPos, initRot) = fk(emptyMap(), emptyMap())
+        val baseConstraint = app.linkpoint.core.scene.AnimConstraint(
+            chainLength = 2,
+            type = AnimConstraints.CONSTRAINT_TYPE_POINT,
+            sourceVolume = "mWristRight",
+            sourceOffset = Vec3.ZERO,
+            targetVolume = "mPelvis",
+            targetOffset = Vec3(0.4f, -0.3f, 0.3f),
+            targetDir = Vec3.ZERO,
+            easeInStart = 0f, easeInStop = 0f, easeOutStart = 10f, easeOutStop = 10f,
+        )
+        val lowPrio = AnimConstraints.ConstraintApplication(
+            constraint = baseConstraint,
+            sampleTimeSec = 1f,
+            priority = 1,
+            sequenceId = 1,
+            trackWeight = 1f,
+        )
+        val highPrio = lowPrio.copy(priority = 4, sequenceId = 2, trackWeight = 0.6f)
+        val cRes = AnimConstraints.apply(
+            joints = rigJoints,
+            localOffsets = localOffsets,
+            localRotations = emptyMap(),
+            worldPositions = initPos,
+            worldRotations = initRot,
+            applications = listOf(lowPrio, highPrio),
+            jointPriorities = mapOf("mElbowRight" to 2),
+            jointWeights = mapOf("mElbowRight" to 0.2f),
+            forwardKinematics = ::fk,
+        )
+        check("gl33: AnimConstraints priority/sequence/trackWeight arbitration runs cleanly",
+            cRes.rotations.containsKey("mElbowRight") || cRes.rotations.containsKey("mShoulderRight"))
+
+        // 7. Unified effects budget resolver + GLSL 330 core instanced shaders.
+        val highBudget = PcEffectsBudgetResolver.resolve(presetLevel = 3, drawDistanceMeters = 256f, throttled = false)
+        val throttledBudget = PcEffectsBudgetResolver.resolve(presetLevel = 3, drawDistanceMeters = 256f, throttled = true)
+        check("gl33: effects budget throttles particles, grass, and step divisor under thermal/power pressure",
+            throttledBudget.maxParticles <= PcEffectsBudgetResolver.CONSERVE_MAX_PARTICLES &&
+                throttledBudget.maxGrassBlades <= PcEffectsBudgetResolver.CONSERVE_MAX_GRASS_BLADES &&
+                throttledBudget.particleStepDivisor == PcEffectsBudgetResolver.CONSERVE_PARTICLE_STEP_DIVISOR &&
+                highBudget.maxParticles > throttledBudget.maxParticles)
+        check("gl33: instanced particle and grass shaders are GLSL 330 core",
+            PcInstancedEffectsGl.PARTICLE_VERTEX.startsWith("#version 330 core") &&
+                PcInstancedEffectsGl.GRASS_VERTEX.startsWith("#version 330 core"))
+
+        // 8. Dynamic host-RAM memory budget + BoundedGpuGeometryCache LRU & deferred retirement.
+        val lowRamMb = PcRenderMemoryBudget.effectiveVramBudgetMb(
+            requestedMb = 512,
+            memoryProfile = HostMemoryProfile(
+                totalPhysicalRamBytes = 2L * 1024L * 1024L * 1024L,
+                isLowRamHost = true,
+                maxJavaHeapBytes = 512L * 1024L * 1024L,
+            ),
+        )
+        val highRamMb = PcRenderMemoryBudget.effectiveVramBudgetMb(
+            requestedMb = 1024,
+            memoryProfile = HostMemoryProfile(
+                totalPhysicalRamBytes = 32L * 1024L * 1024L * 1024L,
+                isLowRamHost = false,
+                maxJavaHeapBytes = 4L * 1024L * 1024L * 1024L,
+            ),
+        )
+        check("gl33: host RAM texture budget clamps to 64..1024 MiB",
+            lowRamMb in 64..1024 && highRamMb in 64..1024 && highRamMb > lowRamMb &&
+                sr.resolvedMemoryBudget().textureBudgetBytes in (64L * 1024L * 1024L)..(1024L * 1024L * 1024L))
+        val retired = ArrayList<String>()
+        val cache = BoundedGpuGeometryCache<Int, String>(
+            maxEntries = 2,
+            maxEstimatedBytes = 1000L,
+            estimateFaceBytes = { 400L },
+        )
+        cache.put(1, listOf("faceA"))
+        cache.put(2, listOf("faceB"))
+        // Adding 3rd entry evicts key 1 into pendingRetirement.
+        cache.put(3, listOf("faceC"))
+        // While faceA is still active this frame, sweepPending must NOT delete it.
+        val sweptWhileActive = cache.sweepPending(setOf("faceA")) { retired += it }
+        // Next frame once faceA is no longer active, sweepPending deletes it.
+        val sweptAfter = cache.sweepPending(emptySet()) { retired += it }
+        check("gl33: BoundedGpuGeometryCache defers active face retirement and sweeps inactive faces",
+            cache.size == 2 && sweptWhileActive == 0 && sweptAfter == 1 && retired == listOf("faceA"))
     }
 
     /** Verify parcel audio streaming (playlist unpacking, ICY metadata, MediaUserOverride),

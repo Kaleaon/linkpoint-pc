@@ -65,18 +65,20 @@
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <LinkIncremental>false</LinkIncremental>
   </PropertyGroup>
-  <!-- Deterministic output layout: bin\<Platform>\<Configuration>\ beside
-       the project, so CI can assert exact paths. -->
-  <PropertyGroup>
-    <OutDir>$(ProjectDir)bin\$(Platform)\$(Configuration)\</OutDir>
-    <IntDir>$(ProjectDir)obj\$(Platform)\$(Configuration)\</IntDir>
-  </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <ImportGroup Label="ExtensionSettings">
   </ImportGroup>
   <ImportGroup Label="PropertySheets">
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
+  <!-- Deterministic output layout: bin\<Platform>\<Configuration>\ beside
+       the project, so CI can assert exact paths. Placed after
+       Microsoft.Cpp.props and PropertySheets so Windows Store props do not
+       override OutDir to $(SolutionDir)$(Platform)\$(Configuration)\$(MSBuildProjectName)\. -->
+  <PropertyGroup>
+    <OutDir>$(ProjectDir)bin\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)obj\$(Platform)\$(Configuration)\</IntDir>
+  </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
       <PrecompiledHeader>Use</PrecompiledHeader>
@@ -94,8 +96,11 @@
            (6 headers, plain two-arg calls) and break MSVC compiles
            the moment one is included after pch.h. No source uses the
            bare macros. Session 852 audit proved the trap by macro
-           simulation; keep this defined for every configuration. -->
-      <PreprocessorDefinitions>NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+           simulation; keep this defined for every configuration.
+           DISABLE_XAML_GENERATED_MAIN: App.xaml.cpp defines a custom
+           wWinMain (to parse smoke-mode CLI flags), so suppress the
+           XAML-generated wWinMain in XamlTypeInfo.g.cpp. -->
+      <PreprocessorDefinitions>NOMINMAX;DISABLE_XAML_GENERATED_MAIN;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -184,7 +189,6 @@
     <ClCompile Include="$(GeneratedFilesDir)module.g.cpp" />
   </ItemGroup>
   <ItemGroup>
-    <Midl Include="App.idl" />
     <Midl Include="MainWindow.idl" />
   </ItemGroup>
   <!-- The unified U-63 + app-shell catalogue for en, fr, and ja.

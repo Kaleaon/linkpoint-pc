@@ -516,6 +516,7 @@ object Updater {
      *    for inspection instead of cleaning up the evidence;
      *  - only cleans up and self-deletes after a verified copy.
      */
+    @JvmOverloads
     fun applyScriptText(
         pid: Long,
         stagingDirName: String,
@@ -541,7 +542,7 @@ object Updater {
         appendLine("if errorlevel 1 goto apply")
         appendLine("set /a WAITS+=1")
         appendLine("if %WAITS% GEQ 120 goto giveup")
-        appendLine("timeout /t 1 /nobreak >nul")
+        appendLine("ping -n 2 127.0.0.1 >nul")
         appendLine("goto waitloop")
         appendLine(":giveup")
         appendLine("echo [%DATE% %TIME%] apply-update: PID %PID% still running after %WAITS% seconds - update NOT applied, staging kept >> \"%LOG%\"")
@@ -578,7 +579,7 @@ object Updater {
         appendLine(":copyretry")
         appendLine("echo [%DATE% %TIME%] apply-update: mirror swap attempt %TRIES% failed >> \"%LOG%\"")
         appendLine("if %TRIES% GEQ 5 goto copyfailed")
-        appendLine("timeout /t 2 /nobreak >nul")
+        appendLine("ping -n 3 127.0.0.1 >nul")
         appendLine("goto copyloop")
         appendLine(":copyfailed")
         if (relaunch) {
@@ -639,18 +640,18 @@ object Updater {
                 appendLine(":watch_sleep")
                 appendLine("set /a WATCH+=1")
                 appendLine("if %WATCH% GEQ 60 goto watch_timeout")
-                appendLine("timeout /t 1 /nobreak >nul")
+                appendLine("ping -n 2 127.0.0.1 >nul")
                 appendLine("goto watchloop")
                 appendLine(":watch_ok")
                 appendLine("echo [%DATE% %TIME%] apply-update: watchdog saw %MARKER% after %WATCH%s - update verified >> \"%LOG%\"")
-                appendLine("del \"%~f0\" & exit /b 0")
+                appendLine("goto selfdelete")
                 appendLine(":watch_timeout")
                 appendLine("if exist \"%MARKER%\" goto watch_ok")
                 appendLine("if defined NEW_PID (")
                 appendLine("  tasklist /FI \"PID eq %NEW_PID%\" /NH 2>nul | findstr /C:\" %NEW_PID% \" >nul")
                 appendLine("  if not errorlevel 1 (")
                 appendLine("    echo [%DATE% %TIME%] apply-update: watchdog timed out after %WATCH%s while PID %NEW_PID% is still running - keeping ${PcPendingUpdate.BACKUP_DIR_NAME} for recovery >> \"%LOG%\"")
-                appendLine("    del \"%~f0\" & exit /b 0")
+                appendLine("    goto selfdelete")
                 appendLine("  )")
                 appendLine(")")
                 appendLine(":watch_crashed")
@@ -660,10 +661,10 @@ object Updater {
                 appendLine("del /F /Q \"${PcPendingUpdate.FILE_NAME}\" 2>nul")
                 appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
                 appendLine("echo [%DATE% %TIME%] apply-update: watchdog restored prior version and relaunched >> \"%LOG%\"")
-                appendLine("del \"%~f0\" & exit /b 0")
+                appendLine("goto selfdelete")
             } else {
                 appendLine("echo [%DATE% %TIME%] apply-update: update applied (no relaunch) >> \"%LOG%\"")
-                appendLine("del \"%~f0\" & exit /b 0")
+                appendLine("goto selfdelete")
             }
         } else {
             if (relaunch) {
@@ -675,10 +676,12 @@ object Updater {
             } else {
                 appendLine("echo [%DATE% %TIME%] apply-update: update applied (no relaunch) >> \"%LOG%\"")
             }
-            appendLine("del \"%~f0\" & exit /b 0")
+            appendLine("goto selfdelete")
         }
         appendLine(":end")
         appendLine("exit /b 0")
+        appendLine(":selfdelete")
+        appendLine("(goto) 2>nul & del /F /Q \"%~f0\"")
         appendLine(":restore_backup")
         appendLine("set /a RTRIES=0")
         appendLine(":restoreloop")
@@ -696,7 +699,7 @@ object Updater {
         appendLine(":restoreretry")
         appendLine("echo [%DATE% %TIME%] apply-update: restore attempt %RTRIES% failed >> \"%LOG%\"")
         appendLine("if %RTRIES% GEQ 5 exit /b 1")
-        appendLine("timeout /t 2 /nobreak >nul")
+        appendLine("ping -n 3 127.0.0.1 >nul")
         appendLine("goto restoreloop")
         }
     }
@@ -1430,7 +1433,7 @@ class PcUpdateController(
         appendLine("if errorlevel 1 goto apply")
         appendLine("set /a WAITS+=1")
         appendLine("if %WAITS% GEQ 120 goto giveup")
-        appendLine("timeout /t 1 /nobreak >nul")
+        appendLine("ping -n 2 127.0.0.1 >nul")
         appendLine("goto waitloop")
         appendLine(":giveup")
         appendLine("echo [%DATE% %TIME%] rollback: PID %PID% still running after %WAITS% seconds - rollback NOT applied, backup kept >> \"%LOG%\"")
@@ -1452,7 +1455,7 @@ class PcUpdateController(
         appendLine(":copyretry")
         appendLine("echo [%DATE% %TIME%] rollback: mirror restore attempt %TRIES% failed >> \"%LOG%\"")
         appendLine("if %TRIES% GEQ 5 goto copyfailed")
-        appendLine("timeout /t 2 /nobreak >nul")
+        appendLine("ping -n 3 127.0.0.1 >nul")
         appendLine("goto copyloop")
         appendLine(":copyfailed")
         appendLine("echo [%DATE% %TIME%] rollback: mirror restore FAILED after %TRIES% attempts - rollback NOT applied, backup kept for inspection >> \"%LOG%\"")
@@ -1463,7 +1466,7 @@ class PcUpdateController(
         appendLine("rmdir /S /Q \"$backupDirName\"")
         appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
         appendLine("echo [%DATE% %TIME%] rollback: previous version restored and relaunched >> \"%LOG%\"")
-        appendLine("del \"%~f0\" & exit /b 0")
+        appendLine("(goto) 2>nul & del /F /Q \"%~f0\"")
         appendLine(":end")
         }
     }

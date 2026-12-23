@@ -1,5 +1,6 @@
 package app.linkpoint.pc
 
+import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.Vec3
 import java.io.File
 import java.lang.management.ManagementFactory
@@ -9,9 +10,10 @@ import java.util.Locale
  * Headless JVM benchmark mode (`app.linkpoint.pc.MainKt --benchmark [--json-out <path>]`).
  *
  * Measures JVM cold-start uptime, peak heap memory usage, and deterministic
- * median-of-N microbenchmarks over core bridge rendering math ([Mat4]) and
- * codec/XML routines ([PcLlsdBinary], [PcXmlSupport]). No network, no Swing
- * windows, and no OpenGL context required.
+ * median-of-N microbenchmarks over core bridge rendering math ([Mat4]),
+ * codec/XML routines ([PcLlsdBinary], [PcXmlSupport]), CPU OBB ray picking
+ * ([PcWorldPicker]), and cached settings reads ([AppConfig]). No network,
+ * no Swing windows, and no OpenGL context required.
  */
 object Benchmark {
 
@@ -61,7 +63,7 @@ object Benchmark {
 
         val warmup = 5
         val samples = 15
-        val benchmarks = ArrayList<SampleResult>(3)
+        val benchmarks = ArrayList<SampleResult>(5)
 
         // 1. 4x4 matrix multiplication, cofactor inverse, and point transform (View3DMath.kt).
         benchmarks += runMicrobenchmark("mat4_multiply_inverse_ms", 2000, warmup, samples) { iter ->
@@ -102,6 +104,62 @@ object Benchmark {
                 "<key>desc</key><string>Avatar &lt;rig&gt; &amp; mesh attributes: a < b && c > d</string></map></llsd>"
         benchmarks += runMicrobenchmark("xml_escape_ms", 1000, warmup, samples) { iter ->
             PcXmlSupport.escapeXml(xmlSample, escapeQuotes = (iter and 1) != 0).length.toLong()
+        }
+        peakHeapBytes = maxOf(peakHeapBytes, currentHeapBytes())
+
+        // 4. CPU ray-vs-OBB nearest pick across 500 rotated candidates (PcWorldPicker.kt).
+        val pickCam = OrbitCamera().apply {
+            target = Vec3(128f, 128f, 25f)
+            yaw = 0f
+            pitch = 0.02f
+            distance = 20f
+        }
+        val pickView = pickCam.viewMatrix()
+        val pickProj = Mat4.perspective(1.05f, 16f / 9f, 0.1f, 1200f)
+        val centerRay = PcWorldPicker.screenPointToRay(640f, 360f, 1280, 720, pickView, pickProj)
+            ?: error("Benchmark failed to construct center ray")
+        val angle45 = (kotlin.math.PI / 4.0).toFloat()
+        val rotZ45 = Quat(0f, 0f, kotlin.math.sin(angle45 * 0.5f), kotlin.math.cos(angle45 * 0.5f))
+        val pickCandidates = ArrayList<PcPickCandidate>(500)
+        for (idx in 0 until 500) {
+            pickCandidates += PcPickCandidate(
+                localId = 1000L + idx,
+                fullId = null,
+                center = Vec3(100f + (idx % 25) * 4f, 100f + (idx / 25) * 4f, 25f),
+                rotation = rotZ45,
+                scale = Vec3(1.5f, 1.5f, 1.5f),
+            )
+        }
+        benchmarks += runMicrobenchmark("world_picker_500_ms", 100, warmup, samples) {
+            PcWorldPicker.pickNearest(centerRay, pickCandidates, 192f)?.localId ?: 0L
+        }
+        peakHeapBytes = maxOf(peakHeapBytes, currentHeapBytes())
+
+        // 5. Cached AppConfig.load reads on a populated settings file (AppConfig.kt).
+        val benchConfigDir = kotlin.io.path.createTempDirectory("lp-bench-config").toFile()
+        val benchSettings = File(benchConfigDir, "linkpoint-pc.properties")
+        try {
+            val benchConfig = AppConfig(
+                deviceId = "bench-device-id",
+                username = "Benchmark Resident",
+                soundVolume = 65,
+                drawDistance = 256,
+                maxAvatarComplexity = 180_000,
+                loginProfiles = List(4) { idx ->
+                    PcLoginProfile("Resident$idx", "agni", "", "last", 1_700_000_000_000L + idx)
+                },
+                tosAcceptedGrids = setOf("agni", "aditi"),
+            )
+            check(benchConfig.save(benchSettings, async = false)) {
+                "Benchmark failed to save temporary AppConfig file"
+            }
+            AppConfig.load(benchSettings)
+            benchmarks += runMicrobenchmark("app_config_cached_load_ms", 100, warmup, samples) {
+                AppConfig.load(benchSettings).soundVolume.toLong()
+            }
+        } finally {
+            AppConfig.invalidateCache(benchSettings)
+            benchConfigDir.deleteRecursively()
         }
         peakHeapBytes = maxOf(peakHeapBytes, currentHeapBytes())
 

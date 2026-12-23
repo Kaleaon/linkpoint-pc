@@ -133,6 +133,319 @@ object TextureEviction {
      */
     fun viewerTargetMb(budgetMb: Long): Long =
         max(min(budgetMb - 512, budgetMb * 4 / 5), 768L)
+
+    /**
+     * Resolve the default GPU texture budget in bytes for this desktop host
+     * via [PcRenderMemoryBudget], replacing the static 256 MiB cap on hosts
+     * with detected physical RAM while keeping [DEFAULT_BUDGET_BYTES] as the
+     * baseline fallback.
+     */
+    fun resolveHostBudgetBytes(
+        requestedMb: Int = PcRenderMemoryBudget.REFERENCE_HIGH_VRAM_BUDGET_MB,
+        profile: HostMemoryProfile = PcRenderMemoryBudget.probeHostMemory(),
+    ): Long = PcRenderMemoryBudget.effectiveVramBudgetMb(requestedMb, profile).toLong() * PcRenderMemoryBudget.BYTES_PER_MIB
+}
+
+/**
+ * Host physical RAM and JVM heap capability snapshot for desktop budget resolution
+ * (modeled on Linkpoint-Android `DeviceMemoryProfile` in `RenderMemoryBudget.kt`).
+ */
+data class HostMemoryProfile(
+    val totalPhysicalRamBytes: Long,
+    val isLowRamHost: Boolean = false,
+    val maxJavaHeapBytes: Long = Runtime.getRuntime().maxMemory(),
+) {
+    val totalPhysicalRamMb: Int
+        get() = (totalPhysicalRamBytes / PcRenderMemoryBudget.BYTES_PER_MIB).toInt().coerceAtLeast(0)
+}
+
+/**
+ * Proportional GPU geometry cache entry and byte ceilings derived from the host RAM budget
+ * (modeled on Linkpoint-Android `MemoryBudgetProfile` / `RenderMemoryBudget.kt`).
+ */
+data class GeometryCacheBudget(
+    val textureBudgetBytes: Long,
+    val primMaxEntries: Int,
+    val primMaxBytes: Long,
+    val meshMaxEntries: Int,
+    val meshMaxBytes: Long,
+    val sculptMaxEntries: Int,
+    val sculptMaxBytes: Long,
+)
+
+/**
+ * Host RAM-aware GPU texture and geometry budget resolver (modeled on
+ * Linkpoint-Android `RenderMemoryBudget.kt:36-160`).
+ */
+object PcRenderMemoryBudget {
+    const val MIN_VRAM_BUDGET_MB: Int = 64
+    const val MAX_VRAM_BUDGET_MB: Int = 1024
+    const val DEFAULT_VRAM_BUDGET_MB: Int = 256
+    const val REFERENCE_HIGH_VRAM_BUDGET_MB: Int = 512
+    const val HIGH_END_HEAP_THRESHOLD_BYTES: Long = 512L * 1024L * 1024L
+
+    const val BYTES_PER_KIB: Long = 1024L
+    const val BYTES_PER_MIB: Long = 1024L * 1024L
+
+    internal const val RAM_CLASS_2GB_MAX_MB: Long = 2304L
+    internal const val RAM_CLASS_3GB_MAX_MB: Long = 3328L
+    internal const val RAM_CLASS_4GB_MAX_MB: Long = 4608L
+    internal const val RAM_CLASS_6GB_MAX_MB: Long = 6656L
+
+    /** Probe physical host RAM via `OperatingSystemMXBean` when available on JVM, falling back to `0L`. */
+    fun probeHostMemory(): HostMemoryProfile {
+        val maxHeap = Runtime.getRuntime().maxMemory().coerceAtLeast(0L)
+        val totalRam = runCatching {
+            val bean = java.lang.management.ManagementFactory.getOperatingSystemMXBean()
+            val m = bean.javaClass.methods.firstOrNull {
+                (it.name == "getTotalMemorySize" || it.name == "getTotalPhysicalMemorySize") && it.parameterCount == 0
+            }
+            (m?.invoke(bean) as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+        }.getOrDefault(0L)
+        val lowRam = totalRam in 1L..(RAM_CLASS_2GB_MAX_MB * BYTES_PER_MIB)
+        return HostMemoryProfile(
+            totalPhysicalRamBytes = totalRam,
+            isLowRamHost = lowRam,
+            maxJavaHeapBytes = maxHeap,
+        )
+    }
+
+    /** Safe Java-heap-derived VRAM ceiling (40% of [maxJavaHeapBytes], floored at [MIN_VRAM_BUDGET_MB]). */
+    internal fun heapVramCeilingMb(maxJavaHeapBytes: Long): Int =
+        (maxJavaHeapBytes / BYTES_PER_MIB * 2L / 5L).toInt().coerceAtLeast(MIN_VRAM_BUDGET_MB)
+
+    /** Safe effective VRAM budget ceiling (in MiB) derived from physical host RAM. */
+    fun physicalRamCeilingMb(
+        totalPhysicalRamBytes: Long,
+        isLowRamHost: Boolean = false,
+    ): Int {
+        val ramMb = (totalPhysicalRamBytes / BYTES_PER_MIB).coerceAtLeast(0L)
+        if (ramMb <= 0L) return if (isLowRamHost) 128 else MAX_VRAM_BUDGET_MB
+        val tierCap = when {
+            ramMb <= RAM_CLASS_2GB_MAX_MB -> if (isLowRamHost) 96 else 128
+            ramMb <= RAM_CLASS_3GB_MAX_MB -> 192
+            ramMb <= RAM_CLASS_4GB_MAX_MB -> 256
+            ramMb <= RAM_CLASS_6GB_MAX_MB -> 768
+            else -> MAX_VRAM_BUDGET_MB
+        }
+        return if (isLowRamHost) min(tierCap, 128) else tierCap
+    }
+
+    /** Resolve the effective GPU texture VRAM budget in MiB (`64..1024`). */
+    fun effectiveVramBudgetMb(
+        requestedMb: Int = REFERENCE_HIGH_VRAM_BUDGET_MB,
+        memoryProfile: HostMemoryProfile? = null,
+    ): Int {
+        val clamped = requestedMb.coerceIn(MIN_VRAM_BUDGET_MB, MAX_VRAM_BUDGET_MB)
+        val rawHeapBytes = memoryProfile?.maxJavaHeapBytes ?: Runtime.getRuntime().maxMemory()
+        val safeHeapBytes = if (rawHeapBytes > 0L) rawHeapBytes else HIGH_END_HEAP_THRESHOLD_BYTES
+        val heapCapMb = heapVramCeilingMb(safeHeapBytes)
+        val ceilingMb = if (memoryProfile != null && memoryProfile.totalPhysicalRamBytes > 0L) {
+            val ramCapMb = physicalRamCeilingMb(
+                totalPhysicalRamBytes = memoryProfile.totalPhysicalRamBytes,
+                isLowRamHost = memoryProfile.isLowRamHost,
+            )
+            if (safeHeapBytes < HIGH_END_HEAP_THRESHOLD_BYTES) {
+                min(heapCapMb, ramCapMb)
+            } else {
+                ramCapMb
+            }
+        } else {
+            if (memoryProfile?.isLowRamHost == true) min(heapCapMb, 128) else heapCapMb
+        }
+        return clamped.coerceAtMost(ceilingMb.coerceAtLeast(MIN_VRAM_BUDGET_MB))
+    }
+
+    /**
+     * Resolve proportional GPU texture + prim/mesh/sculpt LRU geometry cache budgets
+     * from the host's physical RAM and JVM heap.
+     */
+    fun resolveGeometryBudget(
+        requestedVramMb: Int = REFERENCE_HIGH_VRAM_BUDGET_MB,
+        memoryProfile: HostMemoryProfile = probeHostMemory(),
+    ): GeometryCacheBudget {
+        val vramMb = effectiveVramBudgetMb(requestedVramMb, memoryProfile)
+        val scale = vramMb.toFloat() / REFERENCE_HIGH_VRAM_BUDGET_MB.toFloat()
+        val primEntries = (PrimMeshCache.DEFAULT_CAPACITY * scale).toInt().coerceIn(512, PrimMeshCache.DEFAULT_CAPACITY * 2)
+        val primBytes = (48L * BYTES_PER_MIB * scale).toLong().coerceIn(12L * BYTES_PER_MIB, 96L * BYTES_PER_MIB)
+        val meshEntries = (1024 * scale).toInt().coerceIn(192, 2048)
+        val meshBytes = (128L * BYTES_PER_MIB * scale).toLong().coerceIn(24L * BYTES_PER_MIB, 256L * BYTES_PER_MIB)
+        val sculptEntries = (256 * scale).toInt().coerceIn(64, 512)
+        val sculptBytes = (24L * BYTES_PER_MIB * scale).toLong().coerceIn(6L * BYTES_PER_MIB, 48L * BYTES_PER_MIB)
+        return GeometryCacheBudget(
+            textureBudgetBytes = vramMb.toLong() * BYTES_PER_MIB,
+            primMaxEntries = primEntries,
+            primMaxBytes = primBytes,
+            meshMaxEntries = meshEntries,
+            meshMaxBytes = meshBytes,
+            sculptMaxEntries = sculptEntries,
+            sculptMaxBytes = sculptBytes,
+        )
+    }
+}
+
+/**
+ * Access-order LRU cache for GPU geometry face lists with dual entry-count and estimated-byte
+ * caps plus deferred active-set retirement (modeled on Linkpoint-Android
+ * `BoundedGpuGeometryCache` in `BoundedRenderCaches.kt:279-320`).
+ *
+ * Evicted faces move into [pendingRetirement] rather than deleting GL buffers mid-draw; the
+ * renderer calls [sweepPending] on the OpenGL render thread after frame draw completes so no
+ * buffer bound during the frame is ever deleted prematurely.
+ */
+class BoundedGpuGeometryCache<K, F>(
+    maxEntries: Int,
+    maxEstimatedBytes: Long,
+    private val onEvictKey: ((K) -> Unit)? = null,
+    private val estimateFaceBytes: (F) -> Long,
+) {
+    private data class Entry<F>(
+        val faces: List<F>,
+        val estimatedBytes: Long,
+    )
+
+    var maxEntries: Int = maxEntries.coerceAtLeast(1)
+        private set
+    var maxEstimatedBytes: Long = maxEstimatedBytes.coerceAtLeast(1L)
+        private set
+
+    private val lru = LinkedHashMap<K, Entry<F>>(64, 0.75f, true)
+    private val pendingRetirement: MutableSet<F> =
+        java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
+
+    var totalEstimatedBytes: Long = 0L
+        private set
+    var evictionCount: Long = 0L
+        private set
+
+    val size: Int get() = lru.size
+    val pendingRetirementCount: Int get() = pendingRetirement.size
+
+    operator fun get(key: K): List<F>? = lru[key]?.faces
+
+    inline fun getOrPut(key: K, upload: () -> List<F>?): List<F>? {
+        get(key)?.let { return it }
+        val uploaded = upload() ?: return null
+        if (uploaded.isNotEmpty()) {
+            put(key, uploaded)
+        }
+        return uploaded
+    }
+
+    fun put(key: K, faces: List<F>) {
+        val previous = lru.remove(key)
+        if (previous != null) {
+            totalEstimatedBytes = (totalEstimatedBytes - previous.estimatedBytes).coerceAtLeast(0L)
+            if (previous.faces !== faces) {
+                pendingRetirement.addAll(previous.faces)
+            }
+        }
+        for (f in faces) {
+            pendingRetirement.remove(f)
+        }
+        val bytes = faces.sumOf { estimateFaceBytes(it).coerceAtLeast(0L) }
+        lru[key] = Entry(faces, bytes)
+        totalEstimatedBytes += bytes
+        evictToLimits(protectedKey = key, entryLimit = maxEntries, byteLimit = maxEstimatedBytes)
+    }
+
+    fun updateLimits(newMaxEntries: Int, newMaxEstimatedBytes: Long) {
+        maxEntries = newMaxEntries.coerceAtLeast(1)
+        maxEstimatedBytes = newMaxEstimatedBytes.coerceAtLeast(1L)
+        evictToLimits(protectedKey = null, entryLimit = maxEntries, byteLimit = maxEstimatedBytes)
+    }
+
+    /**
+     * Retire cached entries under memory pressure or on region teleports.
+     * When [aggressive] is true, every entry not referenced by [activeFaces] is queued for retirement.
+     */
+    fun trim(aggressive: Boolean, activeFaces: Set<F>) {
+        if (lru.isEmpty()) return
+        if (aggressive) {
+            val it = lru.entries.iterator()
+            while (it.hasNext()) {
+                val entry = it.next()
+                val hasActive = activeFaces.isNotEmpty() && entry.value.faces.any { it in activeFaces }
+                if (!hasActive) {
+                    totalEstimatedBytes = (totalEstimatedBytes - entry.value.estimatedBytes).coerceAtLeast(0L)
+                    pendingRetirement.addAll(entry.value.faces)
+                    val evictedKey = entry.key
+                    it.remove()
+                    evictionCount++
+                    onEvictKey?.invoke(evictedKey)
+                }
+            }
+        } else {
+            evictToLimits(
+                protectedKey = null,
+                entryLimit = (maxEntries / 2).coerceAtLeast(1),
+                byteLimit = (maxEstimatedBytes / 2L).coerceAtLeast(1L),
+            )
+        }
+    }
+
+    /**
+     * Destroy every face in [pendingRetirement] that is neither in [activeFaces] nor currently
+     * resident in [lru]. Must be called on the OpenGL render thread after frame draw completes.
+     */
+    fun sweepPending(activeFaces: Set<F>, destroyFace: (F) -> Unit): Int {
+        if (pendingRetirement.isEmpty()) return 0
+        val stillCached: MutableSet<F> =
+            java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
+        for (entry in lru.values) {
+            stillCached.addAll(entry.faces)
+        }
+        var destroyed = 0
+        val it = pendingRetirement.iterator()
+        while (it.hasNext()) {
+            val face = it.next()
+            if (face in stillCached) {
+                it.remove()
+                continue
+            }
+            if (face in activeFaces) continue
+            it.remove()
+            destroyFace(face)
+            destroyed++
+        }
+        return destroyed
+    }
+
+    /** Drop all entries and pending retirements WITHOUT deleting GL handles (context rebuild). */
+    fun clearWithoutDelete() {
+        lru.clear()
+        pendingRetirement.clear()
+        totalEstimatedBytes = 0L
+    }
+
+    /** Destroy all resident and pending faces on the GL thread, then clear. */
+    fun destroyAll(destroyFace: (F) -> Unit): Int {
+        val allFaces: MutableSet<F> =
+            java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
+        for (entry in lru.values) allFaces.addAll(entry.faces)
+        allFaces.addAll(pendingRetirement)
+        lru.clear()
+        pendingRetirement.clear()
+        totalEstimatedBytes = 0L
+        for (f in allFaces) destroyFace(f)
+        return allFaces.size
+    }
+
+    private fun evictToLimits(protectedKey: K?, entryLimit: Int, byteLimit: Long) {
+        if (lru.isEmpty()) return
+        val it = lru.entries.iterator()
+        while (it.hasNext() && (lru.size > entryLimit || totalEstimatedBytes > byteLimit)) {
+            val entry = it.next()
+            if (protectedKey != null && entry.key == protectedKey && lru.size == 1) break
+            if (protectedKey != null && entry.key == protectedKey) continue
+            totalEstimatedBytes = (totalEstimatedBytes - entry.value.estimatedBytes).coerceAtLeast(0L)
+            pendingRetirement.addAll(entry.value.faces)
+            val evictedKey = entry.key
+            it.remove()
+            evictionCount++
+            onEvictKey?.invoke(evictedKey)
+        }
+    }
 }
 
 /**

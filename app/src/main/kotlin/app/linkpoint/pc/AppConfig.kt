@@ -996,11 +996,27 @@ data class AppConfig(
         private val writerStarted = AtomicBoolean(false)
         private val shutdownHookRegistered = AtomicBoolean(false)
 
+        @Volatile
+        private var cachedDefaultFile: Pair<File, Path>? = null
+
         private fun canonicalPath(file: File): Path =
             runCatching { file.canonicalFile.toPath() }
                 .getOrElse { file.absoluteFile.toPath().normalize() }
 
-        private fun isDefaultPath(file: File): Boolean = canonicalPath(file) == canonicalPath(FILE)
+        private fun defaultCanonicalPath(currentDefault: File = FILE): Path {
+            val cached = cachedDefaultFile
+            if (cached != null && cached.first == currentDefault) {
+                return cached.second
+            }
+            val resolved = canonicalPath(currentDefault)
+            cachedDefaultFile = currentDefault to resolved
+            return resolved
+        }
+
+        private fun isDefaultPath(file: File): Boolean {
+            val currentDefault = FILE
+            return file == currentDefault || canonicalPath(file) == defaultCanonicalPath(currentDefault)
+        }
 
         private fun readRegularFileAttributes(path: Path): BasicFileAttributes? =
             try {
@@ -1072,7 +1088,8 @@ data class AppConfig(
 
         /** Remove cached snapshot for [file] so the next [load] reads from disk. */
         fun invalidateCache(file: File = FILE) {
-            val path = canonicalPath(file)
+            val currentDefault = FILE
+            val path = if (file == currentDefault) defaultCanonicalPath(currentDefault) else canonicalPath(file)
             writerLock.withLock {
                 cache.remove(path)
             }
@@ -1126,8 +1143,10 @@ data class AppConfig(
         }
 
         fun load(file: File = FILE): AppConfig {
-            val path = canonicalPath(file)
-            val isDefault = path == canonicalPath(FILE)
+            val currentDefault = FILE
+            val defaultPath = defaultCanonicalPath(currentDefault)
+            val path = if (file == currentDefault) defaultPath else canonicalPath(file)
+            val isDefault = path == defaultPath
             val cachedEntry = cache[path]
             if (cachedEntry != null && (isDefault || cachedEntry.pendingAsyncWrite)) {
                 return cachedEntry.config
@@ -1192,8 +1211,10 @@ data class AppConfig(
      * (paired with [AppConfig.flush]) or `async = false` for synchronous persistence.
      * Returns false instead of throwing.
      */
+    @JvmOverloads
     fun save(file: File = FILE, async: Boolean = isDefaultPath(file)): Boolean {
-        val path = canonicalPath(file)
+        val currentDefault = FILE
+        val path = if (file == currentDefault) defaultCanonicalPath(currentDefault) else canonicalPath(file)
         val props = toProperties()
         val normalized = fromProperties(props)
         val seq = writeSequence.incrementAndGet()
