@@ -9078,6 +9078,7 @@ object SelfTest {
         runPcParityDesktopAdapterChecks()
         runWave2ParityChecks()
         runExternalUrlAllowlistChecks()
+        runObjectSelectionAndPanelChecks()
         runSnapshotAndPostProcessChecks()
         runWorldAdminSuitesChecks()
         runParcelMusicAndMixerChecks()
@@ -33033,6 +33034,180 @@ object SelfTest {
             AppConfig.flush()
             dir.deleteRecursively()
         }
+    }
+
+    /** Verify shared 3D object selection model, context-menu/panel action
+     *  enablement rules, structured inspect formatting, and Objects panel
+     *  filtering/sorting. */
+    private fun runObjectSelectionAndPanelChecks() {
+        val idA = Uuid.parse("11111111-2222-3333-4444-555555555555")!!
+        val idB = Uuid.parse("66666666-7777-8888-9999-aaaaaaaaaaaa")!!
+        val ownerId = Uuid.parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")!!
+        val groupId = Uuid.parse("bbbbbbbb-cccc-dddd-eeee-ffffffffffff")!!
+
+        val propsA = app.linkpoint.core.scene.ObjectProperties(
+            fullId = idA,
+            ownerId = ownerId,
+            groupId = groupId,
+            baseMask = 0L,
+            ownerMask = 0L,
+            groupMask = 0L,
+            everyoneMask = 0L,
+            nextOwnerMask = 0L,
+            ownershipCost = 0,
+            saleType = 0,
+            salePrice = 0,
+            category = 0L,
+            lastOwnerId = Uuid.ZERO,
+            name = "Market Vendor",
+            description = "Pay L$10 for demo",
+        )
+
+        // 1. PcObjectSelectionModel: select, updateProperties, clear, listener lifecycle
+        val model = PcObjectSelectionModel()
+        val events = mutableListOf<PcSelectedObject?>()
+        val unsub = model.addListener { events += it }
+        check("object selection: starts empty", model.selected == null)
+
+        val sel1 = PcSelectedObject(
+            localId = 101L,
+            fullId = idA,
+            worldPosition = app.linkpoint.core.scene.Vec3(128.5f, 64.25f, 22.0f),
+            properties = null,
+        )
+        model.select(sel1)
+        check("object selection: select stores state and notifies listener",
+            model.selected == sel1 && sel1.displayName() == "Object #101" && events.size == 1)
+
+        // Updating properties for a non-matching UUID is ignored; matching UUID updates and notifies.
+        val ignoredUpdate = model.updateProperties(idB, propsA.copy(fullId = idB))
+        val appliedUpdate = model.updateProperties(idA, propsA)
+        check("object selection: updateProperties matches fullId and refreshes displayName",
+            !ignoredUpdate && appliedUpdate &&
+                model.selected?.properties == propsA &&
+                model.selected?.displayName() == "Market Vendor" &&
+                events.size == 2)
+
+        model.clear()
+        model.clear() // idempotent
+        check("object selection: clear resets state and notifies once",
+            model.selected == null && events.size == 3 && events.last() == null)
+
+        unsub()
+        model.select(sel1)
+        check("object selection: unsubscribed listener receives no further events",
+            events.size == 3 && model.selected == sel1)
+
+        // 2. Menu & Objects panel action enablement rules
+        val noSel = resolvePcObjectActionAvailability(
+            hasSelection = false,
+            fullId = null,
+            isDerendered = false,
+            hasBlacklistCandidate = false,
+        )
+        check("object actions: empty selection disables every action",
+            !noSel.canTouch && !noSel.canSit && !noSel.canPay && !noSel.canInspect &&
+                !noSel.canFocusCamera && !noSel.canTeleport && !noSel.canDerender &&
+                !noSel.canRestore && !noSel.canBlacklist && !noSel.canBlock && !noSel.canEditMaterials)
+
+        val nullUuid = resolvePcObjectActionAvailability(
+            hasSelection = true,
+            fullId = null,
+            isDerendered = false,
+            hasBlacklistCandidate = false,
+        )
+        check("object actions: null fullId allows Touch/Focus/Teleport and disables UUID-backed actions with reason",
+            nullUuid.canTouch && nullUuid.canFocusCamera && nullUuid.canTeleport &&
+                !nullUuid.canSit && !nullUuid.canPay && !nullUuid.canInspect &&
+                !nullUuid.canDerender && !nullUuid.canRestore && !nullUuid.canBlock &&
+                !nullUuid.canEditMaterials && !nullUuid.canBlacklist &&
+                !nullUuid.missingFullIdReason.isNullOrBlank() &&
+                !nullUuid.missingBlacklistAssetReason.isNullOrBlank())
+
+        val normalObj = resolvePcObjectActionAvailability(
+            hasSelection = true,
+            fullId = idA,
+            isDerendered = false,
+            hasBlacklistCandidate = true,
+        )
+        check("object actions: live object with fullId and blacklist candidate enables Derender, Blacklist, Pay, Block, Edit Materials",
+            normalObj.canTouch && normalObj.canSit && normalObj.canPay && normalObj.canInspect &&
+                normalObj.canFocusCamera && normalObj.canTeleport && normalObj.canDerender &&
+                !normalObj.canRestore && normalObj.canBlacklist && normalObj.canBlock &&
+                normalObj.canEditMaterials && normalObj.missingFullIdReason == null &&
+                normalObj.missingBlacklistAssetReason == null)
+
+        val derenderedObj = resolvePcObjectActionAvailability(
+            hasSelection = true,
+            fullId = idA,
+            isDerendered = true,
+            hasBlacklistCandidate = false,
+        )
+        check("object actions: derendered object enables Restore, disables Derender and Blacklist when no candidate",
+            !derenderedObj.canDerender && derenderedObj.canRestore && !derenderedObj.canBlacklist &&
+                derenderedObj.canPay && derenderedObj.canBlock && derenderedObj.canEditMaterials)
+
+        // 3. Structured inspect dialog text formatting
+        val inspectText = formatObjectInspectText(
+            PcObjectInspectDetails.fromSelection(sel1.copy(properties = propsA)),
+        )
+        check("object inspect: formats name, description, owner, group, local ID, full UUID, and coordinates",
+            inspectText.contains("Name: Market Vendor") &&
+                inspectText.contains("Description: Pay L\$10 for demo") &&
+                inspectText.contains("Owner: $ownerId") &&
+                inspectText.contains("Group: $groupId") &&
+                inspectText.contains("Local ID: #101") &&
+                inspectText.contains("Full UUID: $idA") &&
+                inspectText.contains("Coordinates: 128.50, 64.25, 22.00"))
+
+        // 4. PcObjectsPanel filtering, root-first sorting, and row formatting
+        val rootObj = app.linkpoint.core.scene.SimObject(
+            localId = 10L,
+            fullId = idA,
+            parentId = 0L,
+            pcode = app.linkpoint.core.scene.PCode.PRIM,
+        )
+        val childObj = app.linkpoint.core.scene.SimObject(
+            localId = 5L,
+            fullId = idB,
+            parentId = 10L,
+            pcode = app.linkpoint.core.scene.PCode.PRIM,
+        )
+        val treeObj = app.linkpoint.core.scene.SimObject(
+            localId = 20L,
+            fullId = null,
+            parentId = 0L,
+            pcode = app.linkpoint.core.scene.PCode.TREE,
+        )
+        val rows = listOf(
+            PcObjectRow(childObj, app.linkpoint.core.scene.Vec3(1f, 2f, 3f), null, isDerendered = true, isBlacklisted = false, hasBlacklistCandidate = false),
+            PcObjectRow(treeObj, app.linkpoint.core.scene.Vec3(4f, 5f, 6f), null, isDerendered = false, isBlacklisted = true, hasBlacklistCandidate = true),
+            PcObjectRow(rootObj, app.linkpoint.core.scene.Vec3(128f, 64f, 22f), propsA, isDerendered = false, isBlacklisted = false, hasBlacklistCandidate = true),
+        )
+        val allSorted = filterAndSortPcObjectRows(rows, query = "", rootsOnly = false)
+        check("objects panel: sorts roots first by localId then children",
+            allSorted.map { it.obj.localId } == listOf(10L, 20L, 5L))
+
+        val rootsOnly = filterAndSortPcObjectRows(rows, query = "", rootsOnly = true)
+        check("objects panel: rootsOnly excludes child prims",
+            rootsOnly.map { it.obj.localId } == listOf(10L, 20L))
+
+        val byName = filterAndSortPcObjectRows(rows, query = "vendor", rootsOnly = false)
+        val byLocalId = filterAndSortPcObjectRows(rows, query = "#5", rootsOnly = false)
+        val byKind = filterAndSortPcObjectRows(rows, query = "tree", rootsOnly = false)
+        check("objects panel: filters by name, local ID, and kind case-insensitively",
+            byName.map { it.obj.localId } == listOf(10L) &&
+                byLocalId.map { it.obj.localId } == listOf(5L) &&
+                byKind.map { it.obj.localId } == listOf(20L))
+
+        val childLine = formatPcObjectRowLine(rows[0])
+        val treeLine = formatPcObjectRowLine(rows[1])
+        val rootLine = formatPcObjectRowLine(rows[2])
+        check("objects panel: row formatting includes root/child badge and visibility tags",
+            rootLine.startsWith("[Root] Market Vendor (#10, Prim)") &&
+                childLine.startsWith("[Child of #10] Object #5") &&
+                childLine.contains("[Derendered]") &&
+                treeLine.contains("[Blacklisted]"))
     }
 
     private fun runSnapshotAndPostProcessChecks() {
