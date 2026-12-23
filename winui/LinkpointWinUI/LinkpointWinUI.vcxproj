@@ -94,8 +94,11 @@
            (6 headers, plain two-arg calls) and break MSVC compiles
            the moment one is included after pch.h. No source uses the
            bare macros. Session 852 audit proved the trap by macro
-           simulation; keep this defined for every configuration. -->
-      <PreprocessorDefinitions>NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+           simulation; keep this defined for every configuration.
+           DISABLE_XAML_GENERATED_MAIN: App.xaml.cpp defines a custom
+           wWinMain (to parse smoke-mode CLI flags), so suppress the
+           XAML-generated wWinMain in XamlTypeInfo.g.cpp. -->
+      <PreprocessorDefinitions>NOMINMAX;DISABLE_XAML_GENERATED_MAIN;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
