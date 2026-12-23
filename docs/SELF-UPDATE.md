@@ -180,8 +180,13 @@ Scratch kotlinc build against base snapshot 9ab9dd4 (fixed
      bundle have not drifted from `linkpoint-base` or
      `winui/app-shell-catalog-manifest.json`.
    If both gates pass, the workflow builds, selftests on Windows,
-   packages (app-image zip + per-user installer exe), audits the zip,
-   and publishes the GitHub Release.
+   packages (app-image zip + optional per-user installer exe), writes
+   `dist/SHA256SUMS.txt` (lowercase SHA-256 digests in GNU coreutils
+   format for the zip and any built installer `.exe`), audits the zip,
+   signs SLSA build provenance attestations for the packaged binaries
+   via `actions/attest-build-provenance@v2`, and publishes the binaries
+   together with `SHA256SUMS.txt` on GitHub Releases (verifiable with
+   `Get-FileHash` and `gh attestation verify <file> --repo Kaleaon/linkpoint-pc`).
 4. After publishing, `build-release.yml` rewrites `update.json` with
    the real SHA-256, runs the full `tools/check-release-consistency.py`
    check (with no flags, verifying `update.json` and all four source
