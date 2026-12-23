@@ -9313,14 +9313,72 @@ object SelfTest {
             val validDownloadUrl = "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/linkpoint-pc-app-6.1.0.zip"
             val parsed = parseUpdateManifest(
                 """{"version":"6.1.0","downloadUrl":"$validDownloadUrl","sha256":"$digest"}""",
+                targetArch = "x64",
             )
             check("update: manifest parses", parsed?.version == "6.1.0" && parsed.sha256 == digest &&
                 parsed.downloadUrl == validDownloadUrl)
-            check("update: garbage manifest refused", parseUpdateManifest("not json") == null)
+            check("update: garbage manifest refused", parseUpdateManifest("not json", "x64") == null)
             check("update: missing field refused",
-                parseUpdateManifest("""{"version":"6.1.0","sha256":"$digest"}""") == null)
+                parseUpdateManifest("""{"version":"6.1.0","sha256":"$digest"}""", "x64") == null)
             check("update: short digest refused",
-                parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"$validDownloadUrl","sha256":"abc"}""") == null)
+                parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"$validDownloadUrl","sha256":"abc"}""", "x64") == null)
+
+            // Dual-architecture normalization and manifest selection (x64 + arm64).
+            check("update arch: normalizePcArch maps x64 and arm64 aliases and rejects unknown arches",
+                normalizePcArch("amd64") == "x64" &&
+                    normalizePcArch("x86_64") == "x64" &&
+                    normalizePcArch("X64") == "x64" &&
+                    normalizePcArch("aarch64") == "arm64" &&
+                    normalizePcArch("arm64") == "arm64" &&
+                    normalizePcArch("ARM64") == "arm64" &&
+                    normalizePcArch("x86") == null &&
+                    normalizePcArch("") == null &&
+                    normalizePcArch(null) == null)
+            val x64Url = "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/linkpoint-pc-app-6.1.0-x64.zip"
+            val arm64Url = "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/linkpoint-pc-app-6.1.0-arm64.zip"
+            val x64Digest = "a".repeat(64)
+            val arm64Digest = "b".repeat(64)
+            val dualManifest = """{
+                "version": "6.1.0",
+                "downloadUrl": "$x64Url",
+                "sha256": "$x64Digest",
+                "architectures": {
+                    "x64": {"downloadUrl": "$x64Url", "sha256": "$x64Digest"},
+                    "arm64": {"downloadUrl": "$arm64Url", "sha256": "$arm64Digest"}
+                }
+            }"""
+            val parsedX64 = parseUpdateManifest(dualManifest, "x64")
+            val parsedArm64 = parseUpdateManifest(dualManifest, "arm64")
+            check("update arch: parseUpdateManifest selects x64 entry on x64",
+                parsedX64 == UpdateInfo("6.1.0", x64Url, x64Digest))
+            check("update arch: parseUpdateManifest selects arm64 entry on arm64",
+                parsedArm64 == UpdateInfo("6.1.0", arm64Url, arm64Digest))
+            val x64OnlyManifest = """{
+                "version": "6.1.0",
+                "downloadUrl": "$validDownloadUrl",
+                "sha256": "$x64Digest",
+                "architectures": {}
+            }"""
+            check("update arch: parseUpdateManifest falls back to top-level on x64 when architectures.x64 is missing",
+                parseUpdateManifest(x64OnlyManifest, "x64") == UpdateInfo("6.1.0", validDownloadUrl, x64Digest))
+            check("update arch: parseUpdateManifest refuses missing arm64 entry on arm64",
+                parseUpdateManifest(x64OnlyManifest, "arm64") == null &&
+                    parseUpdateManifest(
+                        """{"version":"6.1.0","downloadUrl":"$validDownloadUrl","sha256":"$x64Digest"}""",
+                        "arm64",
+                    ) == null)
+            val crossArchManifest = """{
+                "version": "6.1.0",
+                "downloadUrl": "$x64Url",
+                "sha256": "$x64Digest",
+                "architectures": {
+                    "x64": {"downloadUrl": "$arm64Url", "sha256": "$arm64Digest"},
+                    "arm64": {"downloadUrl": "$x64Url", "sha256": "$x64Digest"}
+                }
+            }"""
+            check("update arch: parseUpdateManifest refuses cross-architecture URLs for both x64 and arm64",
+                parseUpdateManifest(crossArchManifest, "x64") == null &&
+                    parseUpdateManifest(crossArchManifest, "arm64") == null)
 
             // HTTPS + GitHub host allowlist enforcement (manifest, release downloads, metadata, redirects).
             check("update allowlist: accepts allowlisted GitHub release download hosts",
@@ -9498,10 +9556,10 @@ object SelfTest {
                     badVersions.all { !isValidReleaseVersion(it) })
             val trustedZipUrl = "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/a.zip"
             check("update: parseUpdateManifest rejects metacharacters and traversal in version",
-                parseUpdateManifest("""{"version":"6.0.6","downloadUrl":"$trustedZipUrl","sha256":"$digest"}""")?.version == "6.0.6" &&
+                parseUpdateManifest("""{"version":"6.0.6","downloadUrl":"$trustedZipUrl","sha256":"$digest"}""", "x64")?.version == "6.0.6" &&
                     badVersions.all { bad ->
                         val escaped = bad.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
-                        parseUpdateManifest("""{"version":"$escaped","downloadUrl":"$trustedZipUrl","sha256":"$digest"}""") == null
+                        parseUpdateManifest("""{"version":"$escaped","downloadUrl":"$trustedZipUrl","sha256":"$digest"}""", "x64") == null
                     })
             val badTags = listOf(
                 "",
@@ -18337,7 +18395,7 @@ object SelfTest {
             {"name":"linkpoint-pc-app-6.0.5.zip","browser_download_url":"https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.5/linkpoint-pc-app-6.0.5.zip","size":45927654,"digest":"sha256:$digestHex"},
             {"name":"linkpoint-pc-app-6.0.5.apk","browser_download_url":"https://example.invalid/x.apk","size":999}
         ]}"""
-        val parsed = parsePcReleaseJson(payload)
+        val parsed = parsePcReleaseJson(payload, targetArch = "x64")
         check("update c76-2: PC payload parses with tag + name",
             parsed?.tag == "v6.0.5" && parsed.name == "Linkpoint PC v6.0.5")
         check("update c76-2: the zip asset is selected with size + lowercased sha",
@@ -18352,24 +18410,48 @@ object SelfTest {
                 digestHex,
             ))
 
-        // c76-3 selectZipAsset (Android selectApkAsset analogue).
+        // c76-3 selectZipAsset (Android selectApkAsset analogue + dual-arch selection).
         val assets = listOf(
             PcReleaseAsset("checksums.txt", "https://example.invalid/c.txt", 1, null),
             PcReleaseAsset("linkpoint-pc-app-6.0.5.zip", "https://example.invalid/a.zip", 2, null),
             PcReleaseAsset("mapping.zip", "https://example.invalid/m.zip", 3, null),
         )
-        check("update c76-3: first .zip wins among checksums/app/mapping",
-            selectZipAsset(assets)?.name == "linkpoint-pc-app-6.0.5.zip")
-        check("update c76-3: .ZIP matches case-insensitively and first wins",
+        check("update c76-3: first .zip wins among checksums/app/mapping on x64",
+            selectZipAsset(assets, "x64")?.name == "linkpoint-pc-app-6.0.5.zip")
+        check("update c76-3: .ZIP matches case-insensitively and first wins on x64",
             selectZipAsset(
                 listOf(
                     PcReleaseAsset("A.ZIP", "https://example.invalid/a", 1, null),
                     PcReleaseAsset("b.zip", "https://example.invalid/b", 2, null),
                 ),
+                "x64",
             )?.name == "A.ZIP")
         check("update c76-3: no zip → null",
-            selectZipAsset(listOf(PcReleaseAsset("x.apk", "https://example.invalid/x", 1, null))) == null)
-        check("update c76-3: empty list → null", selectZipAsset(emptyList()) == null)
+            selectZipAsset(listOf(PcReleaseAsset("x.apk", "https://example.invalid/x", 1, null)), "x64") == null)
+        check("update c76-3: empty list → null", selectZipAsset(emptyList(), "x64") == null)
+
+        val dualAssets = listOf(
+            PcReleaseAsset("LinkpointPC-6.1.0-x64.exe", "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/LinkpointPC-6.1.0-x64.exe", 10, null),
+            PcReleaseAsset("linkpoint-pc-app-6.1.0-x64.zip", "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/linkpoint-pc-app-6.1.0-x64.zip", 20, digestHex),
+            PcReleaseAsset("linkpoint-pc-app-6.1.0-arm64.zip", "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/linkpoint-pc-app-6.1.0-arm64.zip", 21, digestHex),
+        )
+        check("update c76-3: selectZipAsset picks x64 zip for x64 and arm64 zip for arm64",
+            selectZipAsset(dualAssets, "x64")?.name == "linkpoint-pc-app-6.1.0-x64.zip" &&
+                selectZipAsset(dualAssets, "arm64")?.name == "linkpoint-pc-app-6.1.0-arm64.zip")
+        check("update c76-3: selectZipAsset refuses untagged legacy and x64-only zips on arm64",
+            selectZipAsset(assets, "arm64") == null &&
+                selectZipAsset(listOf(dualAssets[1]), "arm64") == null)
+        check("update c76-3: selectZipAsset refuses arm64-only zip on x64 and unknown arch",
+            selectZipAsset(listOf(dualAssets[2]), "x64") == null &&
+                selectZipAsset(dualAssets, "mips") == null)
+        val dualReleasePayload = """{"tag_name":"v6.1.0","name":"Linkpoint PC v6.1.0","assets":[
+            {"name":"linkpoint-pc-app-6.1.0-x64.zip","browser_download_url":"https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/linkpoint-pc-app-6.1.0-x64.zip","size":100,"digest":"sha256:$digestHex"},
+            {"name":"linkpoint-pc-app-6.1.0-arm64.zip","browser_download_url":"https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/linkpoint-pc-app-6.1.0-arm64.zip","size":101,"digest":"sha256:$digestHex"}
+        ]}"""
+        check("update c76-3: parsePcReleaseJson selects matching architecture zip",
+            parsePcReleaseJson(dualReleasePayload, "x64")?.zip?.name == "linkpoint-pc-app-6.1.0-x64.zip" &&
+                parsePcReleaseJson(dualReleasePayload, "arm64")?.zip?.name == "linkpoint-pc-app-6.1.0-arm64.zip" &&
+                parsePcReleaseJson(payload, "arm64")?.zip == null)
 
         // c76-4 Availability rule (Android isUpdateAvailable analogue, dotted scheme).
         val rel605 = PcReleaseInfo("v6.0.5", null, PcReleaseAsset("a.zip", "https://example.invalid/a.zip", 1, digestHex))
@@ -18416,9 +18498,11 @@ object SelfTest {
         check("update c76-6: a missing size → −1, a zero size stays 0",
             parsePcReleaseJson(
                 """{"tag_name":"v6.0.6","assets":[{"name":"a.zip","browser_download_url":"https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.6/a.zip"}]}""",
+                "x64",
             )?.zip?.sizeBytes == -1L &&
                 parsePcReleaseJson(
                     """{"tag_name":"v6.0.6","assets":[{"name":"a.zip","browser_download_url":"https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.6/a.zip","size":0}]}""",
+                    "x64",
                 )?.zip?.sizeBytes == 0L)
         check("update c76-6: assets with untrusted browser_download_url are skipped",
             parsePcReleaseJson(

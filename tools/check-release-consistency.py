@@ -42,6 +42,7 @@ APP_MANIFEST = ROOT / "winui" / "LinkpointWinUI" / "app.manifest"
 
 VERSION_RE = re.compile(r'const val LINKPOINT_PC_VERSION\s*=\s*"([^"]+)"')
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+SUPPORTED_ARCHES = frozenset({"x64", "arm64"})
 README_RE = re.compile(
     r"\*\*Current release: \[([^\]]+)\]\(https://github\.com/Kaleaon/linkpoint-pc/releases/tag/v([^)]+)\)\*\*"
 )
@@ -54,9 +55,91 @@ def app_version() -> str | None:
     return match.group(1) if match else None
 
 
+def expected_url_tails(version: str, arch: str) -> tuple[str, ...]:
+    if arch == "x64":
+        return (
+            f"/releases/download/v{version}/linkpoint-pc-app-{version}-x64.zip",
+            f"/releases/download/v{version}/linkpoint-pc-app-{version}.zip",
+        )
+    return (f"/releases/download/v{version}/linkpoint-pc-app-{version}-{arch}.zip",)
+
+
+def validate_manifest(manifest: object, version: str | None) -> list[str]:
+    problems: list[str] = []
+    if not isinstance(manifest, dict):
+        return ["update.json: root must be a JSON object"]
+
+    fields = {k: manifest.get(k) for k in ("version", "downloadUrl", "sha256")}
+    for name, value in fields.items():
+        if not isinstance(value, str) or not value.strip():
+            problems.append(f"update.json: '{name}' is missing or empty")
+
+    if version is not None and fields["version"] != version:
+        problems.append(
+            f"update.json version is {fields['version']!r} but the app reports {version!r} "
+            f"— bump both together (an installed copy only offers a strictly newer version)"
+        )
+
+    sha = fields["sha256"] if isinstance(fields["sha256"], str) else ""
+    if not SHA_RE.match(sha):
+        problems.append("update.json: 'sha256' is not 64 lowercase hex characters")
+
+    url = fields["downloadUrl"] if isinstance(fields["downloadUrl"], str) else ""
+    if url and not url.startswith("https://"):
+        problems.append("update.json: 'downloadUrl' must use https://")
+    if version is not None:
+        allowed_tails = expected_url_tails(version, "x64")
+        if not any(url.endswith(tail) for tail in allowed_tails):
+            problems.append(f"update.json: 'downloadUrl' should end with one of {list(allowed_tails)!r}")
+
+    arches = manifest.get("architectures")
+    if not isinstance(arches, dict) or not arches:
+        problems.append("update.json: 'architectures' must be a non-empty JSON object")
+    else:
+        if "x64" not in arches:
+            problems.append("update.json: 'architectures' must include an 'x64' entry")
+        for arch, entry in sorted(arches.items()):
+            if arch not in SUPPORTED_ARCHES:
+                problems.append(
+                    f"update.json: unsupported architecture key {arch!r} (expected one of {sorted(SUPPORTED_ARCHES)})"
+                )
+                continue
+            if not isinstance(entry, dict):
+                problems.append(f"update.json: architectures.{arch} must be a JSON object")
+                continue
+            arch_url = entry.get("downloadUrl")
+            arch_sha = entry.get("sha256")
+            if not isinstance(arch_url, str) or not arch_url.strip():
+                problems.append(f"update.json: architectures.{arch}.downloadUrl is missing or empty")
+            else:
+                if not arch_url.startswith("https://"):
+                    problems.append(f"update.json: architectures.{arch}.downloadUrl must use https://")
+                if version is not None:
+                    arch_tails = expected_url_tails(version, arch)
+                    if not any(arch_url.endswith(tail) for tail in arch_tails):
+                        problems.append(
+                            f"update.json: architectures.{arch}.downloadUrl should end with one of {list(arch_tails)!r}"
+                        )
+            if not isinstance(arch_sha, str) or not SHA_RE.match(arch_sha):
+                problems.append(f"update.json: architectures.{arch}.sha256 is not 64 lowercase hex characters")
+            if arch == "x64":
+                if isinstance(arch_url, str) and url and arch_url != url:
+                    problems.append("update.json: architectures.x64.downloadUrl must match top-level downloadUrl")
+                if isinstance(arch_sha, str) and sha and arch_sha != sha:
+                    problems.append("update.json: architectures.x64.sha256 must match top-level sha256")
+
+    return problems
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Check release-version surfaces against LINKPOINT_PC_VERSION in Update.kt."
+    )
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        default=MANIFEST,
+        help="Path to update.json (defaults to repo root update.json)",
     )
     parser.add_argument(
         "--pre-release",
@@ -89,31 +172,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.pre_release:
         try:
-            manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+            manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             print(f"FAIL: update.json is missing or not valid JSON ({exc})")
             return 1
 
-        fields = {k: manifest.get(k) for k in ("version", "downloadUrl", "sha256")}
-        for name, value in fields.items():
-            if not isinstance(value, str) or not value.strip():
-                problems.append(f"update.json: '{name}' is missing or empty")
-
-        if version is not None and fields["version"] != version:
-            problems.append(
-                f"update.json version is {fields['version']!r} but the app reports {version!r} "
-                f"— bump both together (an installed copy only offers a strictly newer version)"
-            )
-
-        sha = fields["sha256"] or ""
-        if not SHA_RE.match(sha):
-            problems.append("update.json: 'sha256' is not 64 lowercase hex characters")
-
-        url = fields["downloadUrl"] or ""
-        if version is not None:
-            expected_tail = f"/releases/download/v{version}/linkpoint-pc-app-{version}.zip"
-            if not url.endswith(expected_tail):
-                problems.append(f"update.json: 'downloadUrl' should end with {expected_tail!r}")
+        problems.extend(validate_manifest(manifest, version))
 
     if version is not None:
         readme = README_RE.search(README.read_text(encoding="utf-8"))

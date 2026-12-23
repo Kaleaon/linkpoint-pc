@@ -276,6 +276,7 @@ jobs:
         run: |
           $pkgArgs = @{
             Version = $env:APP_VERSION
+            Arch    = "x64"
           }
           if ($env:EVENT_NAME -eq "pull_request") {
             $pkgArgs["SkipInstaller"] = $true
@@ -288,7 +289,7 @@ jobs:
           APP_VERSION: ${{ steps.app-version.outputs.version }}
         run: |
           $v = $env:APP_VERSION
-          python linkpoint-pc\tools\audit-release-zip.py "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
+          python linkpoint-pc\tools\audit-release-zip.py "linkpoint-pc\dist\linkpoint-pc-app-$v-x64.zip"
           if ($LASTEXITCODE -ne 0) { throw "Release zip payload audit failed ($LASTEXITCODE)" }
 
       - name: Upload Windows benchmark reports

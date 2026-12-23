@@ -8,14 +8,32 @@
 #   BASE_SEED   linkpoint-base checkout   (default: ../../linkpoint-repos-work/base-seed sibling)
 #   KOTLINC     kotlinc binary
 #   JAVA_HOME   JDK 21 home
-#   DEPS_DIR    folder holding the dependency jars from app/deps.sha256 (downloaded if absent)
+#   DEPS_DIR    folder holding dependency jars from app/deps.sha256 (downloaded if absent; native jars live in DEPS_DIR/<arch>)
+#   TARGET_ARCH target Windows architecture: x64 (default) or arm64 (can also pass --arch <arch> or <arch>)
 set -euo pipefail
 
-# Optional CLI flags: --benchmark [--benchmark-out <path>]
+# Optional CLI flags: --arch <x64|arm64>, --benchmark [--benchmark-out <path>]
+TARGET_ARCH="${TARGET_ARCH:-x64}"
 RUN_BENCHMARK="${RUN_BENCHMARK:-0}"
 BENCHMARK_OUT="${BENCHMARK_OUT:-}"
-while [ $# -gt 0 ]; do
+while [ "$#" -gt 0 ]; do
   case "$1" in
+    --arch)
+      if [ "$#" -lt 2 ]; then
+        echo "ERROR: --arch requires a value (x64 or arm64)" >&2
+        exit 1
+      fi
+      TARGET_ARCH="$2"
+      shift 2
+      ;;
+    --arch=*)
+      TARGET_ARCH="${1#--arch=}"
+      shift
+      ;;
+    x64|arm64)
+      TARGET_ARCH="$1"
+      shift
+      ;;
     --benchmark)
       RUN_BENCHMARK=1
       shift
@@ -37,6 +55,13 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+case "$TARGET_ARCH" in
+  x64|arm64) ;;
+  *)
+    echo "ERROR: unsupported target architecture '$TARGET_ARCH' (expected x64 or arm64)" >&2
+    exit 1
+    ;;
+esac
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPOS_WORK="$(cd "$APP_DIR/../../.." && pwd)"   # linkpoint-repos-work/
 BASE_SEED="${BASE_SEED:-$REPOS_WORK/base-seed}"
@@ -52,12 +77,13 @@ export PATH="$JAVA_HOME/bin:$PATH"
 # Pin the same 3g here so both paths compile the same way.
 export JAVA_OPTS="${JAVA_OPTS:--Xmx3g}"
 DEPS_DIR="${DEPS_DIR:-$APP_DIR/.deps}"
+ARCH_DEPS_DIR="$DEPS_DIR/$TARGET_ARCH"
 OUT_DIR="$APP_DIR/build"
 PLUGIN="$(dirname "$(dirname "$KOTLINC")")/lib/kotlinx-serialization-compiler-plugin.jar"
 
-mkdir -p "$DEPS_DIR" "$OUT_DIR"
+mkdir -p "$DEPS_DIR" "$ARCH_DEPS_DIR" "$OUT_DIR"
 # Dependency jars: verified against app/deps.sha256 (both fresh downloads and
-# pre-existing cached files in DEPS_DIR).
+# pre-existing cached files in DEPS_DIR and DEPS_DIR/<arch>).
 MANIFEST="$APP_DIR/deps.sha256"
 if [ ! -f "$MANIFEST" ]; then
   echo "ERROR: checksum manifest not found: $MANIFEST" >&2
@@ -74,11 +100,19 @@ sha256_file() {
     exit 1
   fi
 }
-fetch_and_verify() { # expected-sha256 name maven-path
+native_jar_arch() { # filename -> common | x64 | arm64
+  case "$1" in
+    *-natives-windows-arm64.jar|*-windows-aarch64.jar) echo "arm64" ;;
+    *-natives-windows.jar|*-windows-x86_64.jar) echo "x64" ;;
+    *) echo "common" ;;
+  esac
+}
+fetch_and_verify() { # expected-sha256 name maven-path dest-dir
   local expected="$1"
   local name="$2"
   local maven_path="$3"
-  local file="$DEPS_DIR/$name"
+  local dest_dir="$4"
+  local file="$dest_dir/$name"
   if [ ! -f "$file" ]; then
     curl -fsSL -o "$file" "https://repo1.maven.org/maven2/$maven_path"
   fi
@@ -112,9 +146,16 @@ while IFS= read -r raw_line || [ -n "$raw_line" ]; do
   fi
   case "$name" in
     *.jar)
-      fetch_and_verify "$expected_sha" "$name" "$source"
-      CP="${CP:+$CP:}$DEPS_DIR/$name"
-      jar_count=$((jar_count + 1))
+      jar_arch="$(native_jar_arch "$name")"
+      if [ "$jar_arch" = "common" ]; then
+        fetch_and_verify "$expected_sha" "$name" "$source" "$DEPS_DIR"
+        CP="${CP:+$CP:}$DEPS_DIR/$name"
+        jar_count=$((jar_count + 1))
+      elif [ "$jar_arch" = "$TARGET_ARCH" ]; then
+        fetch_and_verify "$expected_sha" "$name" "$source" "$ARCH_DEPS_DIR"
+        CP="${CP:+$CP:}$ARCH_DEPS_DIR/$name"
+        jar_count=$((jar_count + 1))
+      fi
       ;;
   esac
 done < "$MANIFEST"

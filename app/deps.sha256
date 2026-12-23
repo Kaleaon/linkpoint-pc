@@ -13,17 +13,21 @@
 97cd462f8e8ab92571ab8805070e4450c52cb1ad63c224208f71a10943a01e46  atomicfu-jvm-0.29.0.jar  org/jetbrains/kotlinx/atomicfu-jvm/0.29.0/atomicfu-jvm-0.29.0.jar
 ee44b51f8977c2f51d575299a4fc6782ab3700eba4cfc7fad548cced1543936a  kotlinx-datetime-jvm-0.8.0.jar  org/jetbrains/kotlinx/kotlinx-datetime-jvm/0.8.0/kotlinx-datetime-jvm-0.8.0.jar
 
-# LWJGL 3 + AWT bridge + OpenAL Soft + STB Vorbis (with Windows and Linux natives)
+# LWJGL 3 + AWT bridge + OpenAL Soft + STB Vorbis (with Windows x64/ARM64 and Linux natives)
 b00e2781b74cc829db9d39fb68746b25bb7b94ce61d46293457dbccddabd999c  lwjgl-3.3.6.jar  org/lwjgl/lwjgl/3.3.6/lwjgl-3.3.6.jar
 a8d8edda34718bf70f68d14de1295b5bfc0f477a9607a3a9705d9e2d88538a8c  lwjgl-3.3.6-natives-windows.jar  org/lwjgl/lwjgl/3.3.6/lwjgl-3.3.6-natives-windows.jar
+17c8b4fc3ded615acf6097120cc31eefe9b93082878d8851f6903a6304ae5562  lwjgl-3.3.6-natives-windows-arm64.jar  org/lwjgl/lwjgl/3.3.6/lwjgl-3.3.6-natives-windows-arm64.jar
 2f0e65d6985d602c0e5e5aab6576db113a9a378a36f8144ec93b77a4fde5876c  lwjgl-3.3.6-natives-linux.jar  org/lwjgl/lwjgl/3.3.6/lwjgl-3.3.6-natives-linux.jar
 bb0430e0a5fd7b7b5770ae517960b2ea9887bb08d04f3a0cb1aae145332e1310  lwjgl-opengl-3.3.6.jar  org/lwjgl/lwjgl-opengl/3.3.6/lwjgl-opengl-3.3.6.jar
 b54a9d98686284947270e11e94c02aa15c30522119e7b80fcf0c98da6fa3c83c  lwjgl-opengl-3.3.6-natives-windows.jar  org/lwjgl/lwjgl-opengl/3.3.6/lwjgl-opengl-3.3.6-natives-windows.jar
+038ee78b9415bf89660ee6b7958b247993644b94fc3f8cb835a5ef3b98f50f64  lwjgl-opengl-3.3.6-natives-windows-arm64.jar  org/lwjgl/lwjgl-opengl/3.3.6/lwjgl-opengl-3.3.6-natives-windows-arm64.jar
 5d8669ee52325080f500cf0060785a13135a10c602286cefc8ba285805fa8468  lwjgl-openal-3.3.6.jar  org/lwjgl/lwjgl-openal/3.3.6/lwjgl-openal-3.3.6.jar
 8ebb63e8014872709671161a896a720e2f09d038b0d3a33692218f7746504b35  lwjgl-openal-3.3.6-natives-windows.jar  org/lwjgl/lwjgl-openal/3.3.6/lwjgl-openal-3.3.6-natives-windows.jar
+432d4a0ae179661d5711421a53b653b24d716f716da9aeebd848bb46df9edbbe  lwjgl-openal-3.3.6-natives-windows-arm64.jar  org/lwjgl/lwjgl-openal/3.3.6/lwjgl-openal-3.3.6-natives-windows-arm64.jar
 d30c407c1182f507c70ad12e21bac98189c767bf5c7a592dbfaa4f11d139545c  lwjgl-openal-3.3.6-natives-linux.jar  org/lwjgl/lwjgl-openal/3.3.6/lwjgl-openal-3.3.6-natives-linux.jar
 ae658e15933e691b2ddba940a6e24b41a38ad6f02fd458e5e3b3ea91e222a6ab  lwjgl-stb-3.3.6.jar  org/lwjgl/lwjgl-stb/3.3.6/lwjgl-stb-3.3.6.jar
 9775db666eee0682cf09e3a03e148f34e03ae51a00d1e412d52d19a8b6ce3302  lwjgl-stb-3.3.6-natives-windows.jar  org/lwjgl/lwjgl-stb/3.3.6/lwjgl-stb-3.3.6-natives-windows.jar
+bf3b861b7d8c0b8c7ef2bce3dca75c7e700f40dd6e43345a4fd60b4808836bef  lwjgl-stb-3.3.6-natives-windows-arm64.jar  org/lwjgl/lwjgl-stb/3.3.6/lwjgl-stb-3.3.6-natives-windows-arm64.jar
 6a57b3b14d55194e6a326228fd7d24d1ee0c9b2b969f2cad7b3d503844961dd2  lwjgl-stb-3.3.6-natives-linux.jar  org/lwjgl/lwjgl-stb/3.3.6/lwjgl-stb-3.3.6-natives-linux.jar
 2093ee9a645689d43efd8c4f58ddd424f92a242813d93714642a3a2b45fdbf3e  lwjgl-jawt-3.3.6.jar  org/lwjgl/lwjgl-jawt/3.3.6/lwjgl-jawt-3.3.6.jar
 c86a36883aceb0d47f23d2c2701728320a942f429e3a327e4a2713a4b75d987e  lwjgl3-awt-0.2.1.jar  org/lwjglx/lwjgl3-awt/0.2.1/lwjgl3-awt-0.2.1.jar
@@ -34,10 +38,10 @@ c86a36883aceb0d47f23d2c2701728320a942f429e3a327e4a2713a4b75d987e  lwjgl3-awt-0.2
 # JLayer (pure-Java MP3 decoder for parcel music streams)
 850508c837454a1b06017c32a36876fae516de1e89a829f725fee1e6dcc52000  jlayer-1.0.1.jar  javazoom/jlayer/1.0.1/jlayer-1.0.1.jar
 
-
-# webrtc-java (voice media engine + Windows x86_64 natives)
+# webrtc-java (voice media engine + Windows x86_64 and aarch64 natives)
 a4e2ef7b86baa8903b701ddbc889fbab246d48d6a3a7164c1c96db32787a6468  webrtc-java-1.0.2.jar  dev/onvoid/webrtc/webrtc-java/1.0.2/webrtc-java-1.0.2.jar
 8a8107f184e5ef6ca39e523b6207fbef99a32d5fc296e8befc1a72e8204ad25d  webrtc-java-1.0.2-windows-x86_64.jar  dev/onvoid/webrtc/webrtc-java/1.0.2/webrtc-java-1.0.2-windows-x86_64.jar
+e686ff13e7973c0be9f70a962ad802ba8fd73167923c04f0eda9c68a3d12ba67  webrtc-java-1.0.2-windows-aarch64.jar  dev/onvoid/webrtc/webrtc-java/1.0.2/webrtc-java-1.0.2-windows-aarch64.jar
 
 # JNA (Windows DPAPI credential store for remembered login passwords)
 a564158d28ab5127fc6a958028ed54279fe0999662c46425b6a3b09a2a52094d  jna-5.15.0.jar  net/java/dev/jna/jna/5.15.0/jna-5.15.0.jar

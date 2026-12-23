@@ -51,6 +51,52 @@ const val AUTO_CHECK_INTERVAL_MS = 21_600_000L
 /** One release as the manifest describes it. */
 data class UpdateInfo(val version: String, val downloadUrl: String, val sha256: String)
 
+/**
+ * Normalize a JVM `os.arch` value (or architecture label) into `"x64"` or `"arm64"`,
+ * or null when the architecture is unsupported/unknown.
+ */
+fun normalizePcArch(osArch: String? = System.getProperty("os.arch")): String? =
+    when (osArch?.trim()?.lowercase()) {
+        "amd64", "x86_64", "x64" -> "x64"
+        "aarch64", "arm64" -> "arm64"
+        else -> null
+    }
+
+private val ASSET_ARM64_REGEX = Regex("""(?:^|[-_.])(arm64|aarch64)(?:\.zip)?$""")
+private val ASSET_X64_REGEX = Regex("""(?:^|[-_.])(x64|x86_64|amd64)(?:\.zip)?$""")
+
+/**
+ * Detect an explicit architecture (`"x64"` or `"arm64"`) from a release asset filename
+ * or download URL, or null for legacy untagged filenames (e.g. `linkpoint-pc-app-6.0.6.zip`).
+ */
+fun detectAssetArch(nameOrUrl: String): String? {
+    val leaf = nameOrUrl.substringBefore('?').substringBefore('#')
+        .substringAfterLast('/').substringAfterLast('\\')
+        .trim().lowercase()
+    if (leaf.isEmpty()) return null
+    return when {
+        ASSET_ARM64_REGEX.containsMatchIn(leaf) -> "arm64"
+        ASSET_X64_REGEX.containsMatchIn(leaf) -> "x64"
+        else -> null
+    }
+}
+
+/**
+ * True iff [nameOrUrl] is compatible with [targetArch]:
+ *  - explicitly tagged for [targetArch], or
+ *  - untagged (legacy) when [targetArch] is `"x64"`.
+ * Cross-architecture packages and untagged legacy packages on `"arm64"` are refused.
+ */
+fun isAssetCompatibleWithArch(nameOrUrl: String, targetArch: String? = normalizePcArch()): Boolean {
+    val arch = normalizePcArch(targetArch) ?: return false
+    val assetArch = detectAssetArch(nameOrUrl)
+    return when {
+        assetArch != null -> assetArch == arch
+        arch == "x64" -> true
+        else -> false
+    }
+}
+
 /** Strict allowlist for release version strings (e.g. `6.0.6`, `6.1`, `6.0.5.1`). */
 private val RELEASE_VERSION_REGEX = Regex("""^[0-9]+(\.[0-9]+){1,3}$""")
 
@@ -113,15 +159,41 @@ fun resolveAllowedRedirectUrl(
     return resolved.takeIf { isAllowedUpdateUrl(it, allowedHosts) }
 }
 
-/** Parse an update.json body; null when any required field is missing, malformed, or untrusted. */
-fun parseUpdateManifest(jsonText: String): UpdateInfo? = try {
+/**
+ * Parse an update.json body for [targetArch] (defaulting to the normalized host `os.arch`).
+ * Prefers `architectures.<arch>` when present; falls back to legacy top-level `downloadUrl`/`sha256`
+ * only on `x64`. Returns null when any required field is missing, malformed, untrusted, or
+ * targets a different architecture.
+ */
+fun parseUpdateManifest(
+    jsonText: String,
+    targetArch: String? = normalizePcArch(),
+): UpdateInfo? = try {
+    val arch = normalizePcArch(targetArch) ?: return null
     val obj = Json.parseToJsonElement(jsonText).jsonObject
     val version = obj["version"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-    val url = obj["downloadUrl"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-    val sha = obj["sha256"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
+    if (!isValidReleaseVersion(version)) return null
+
+    val architecturesEl = obj["architectures"]
+    val entryObj = when {
+        architecturesEl != null -> {
+            val arches = architecturesEl.jsonObject
+            val matched = arches[arch]
+            when {
+                matched != null -> matched.jsonObject
+                arch == "x64" -> obj
+                else -> return null
+            }
+        }
+        arch == "x64" -> obj
+        else -> return null
+    }
+
+    val url = entryObj["downloadUrl"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+    val sha = entryObj["sha256"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
     if (
-        !isValidReleaseVersion(version) ||
         !isAllowedUpdateUrl(url, UPDATE_DOWNLOAD_ALLOWED_HOSTS) ||
+        !isAssetCompatibleWithArch(url, arch) ||
         sha.length != 64 ||
         sha.any { it !in '0'..'9' && it !in 'a'..'f' }
     ) {
@@ -197,7 +269,10 @@ object Updater {
         ).decodeToString()
 
     /** GET the manifest; null on any network or parse failure. */
-    fun fetchLatest(manifestUrl: String = UPDATE_MANIFEST_URL): UpdateInfo? = try {
+    fun fetchLatest(
+        manifestUrl: String = UPDATE_MANIFEST_URL,
+        targetArch: String? = normalizePcArch(),
+    ): UpdateInfo? = try {
         val conn = openGet(manifestUrl, allowedHosts = UPDATE_METADATA_ALLOWED_HOSTS)
         try {
             if (conn.responseCode != 200) {
@@ -206,7 +281,7 @@ object Updater {
                 val body = conn.inputStream.use { stream ->
                     readBoundedMetadata(stream, conn.contentLengthLong)
                 }
-                parseUpdateManifest(body)
+                parseUpdateManifest(body, targetArch)
             }
         } finally {
             conn.disconnect()
@@ -217,7 +292,10 @@ object Updater {
     }
 
     /** GET the releases API's latest release; null on any network or parse failure. */
-    fun fetchLatestRelease(releasesUrl: String = PC_LATEST_RELEASE_URL): PcReleaseInfo? = try {
+    fun fetchLatestRelease(
+        releasesUrl: String = PC_LATEST_RELEASE_URL,
+        targetArch: String? = normalizePcArch(),
+    ): PcReleaseInfo? = try {
         val conn = openGet(
             releasesUrl,
             allowedHosts = UPDATE_METADATA_ALLOWED_HOSTS,
@@ -230,7 +308,7 @@ object Updater {
                 val body = conn.inputStream.use { stream ->
                     readBoundedMetadata(stream, conn.contentLengthLong)
                 }
-                parsePcReleaseJson(body)
+                parsePcReleaseJson(body, targetArch)
             }
         } finally {
             conn.disconnect()
@@ -260,9 +338,9 @@ object Updater {
      *    nothing. Retiring update.json outright is a new decision,
      *    not this landing.
      */
-    fun fetchBestRelease(): PcReleaseInfo? {
-        val api = fetchLatestRelease()
-        val manifest = fetchLatest()
+    fun fetchBestRelease(targetArch: String? = normalizePcArch()): PcReleaseInfo? {
+        val api = fetchLatestRelease(targetArch = targetArch)
+        val manifest = fetchLatest(targetArch = targetArch)
         if (api != null && manifest != null && api.tag.removePrefix("v") != manifest.version) {
             AppLog.info(
                 "self-update: releases API names ${api.tag} but update.json names ${manifest.version} — the API wins",
@@ -275,11 +353,14 @@ object Updater {
                     "self-update: releases API release ${api.tag} has no verifiable zip; falling back to update.json ${manifest.version}",
                 )
             }
+            val assetName = runCatching {
+                URI(manifest.downloadUrl).path.substringAfterLast('/')
+            }.getOrDefault("").ifEmpty { "linkpoint-pc-app-${manifest.version}.zip" }
             return PcReleaseInfo(
                 tag = "v" + manifest.version,
                 name = null,
                 zip = PcReleaseAsset(
-                    name = "linkpoint-pc-app-${manifest.version}.zip",
+                    name = assetName,
                     downloadUrl = manifest.downloadUrl,
                     sizeBytes = -1,
                     sha256 = manifest.sha256,
@@ -1112,6 +1193,14 @@ private fun downloadAndApply(
 ) {
     if (!isValidReleaseVersion(info.version)) {
         AppLog.info("update refused: invalid release version '${info.version}'")
+        onFailed?.invoke()
+        return
+    }
+    val hostArch = normalizePcArch()
+    if (hostArch == null || !isAssetCompatibleWithArch(info.downloadUrl, hostArch)) {
+        AppLog.info(
+            "update refused: download URL '${info.downloadUrl}' is not compatible with host architecture '${hostArch ?: System.getProperty("os.arch")}'",
+        )
         onFailed?.invoke()
         return
     }
