@@ -90,9 +90,7 @@ def validate_manifest(manifest: object, version: str | None) -> list[str]:
     if version is not None:
         allowed_tails = expected_url_tails(version, "x64")
         if not any(url.endswith(tail) for tail in allowed_tails):
-            problems.append(
-                f"update.json: 'downloadUrl' should end with one of {list(allowed_tails)!r}"
-            )
+            problems.append(f"update.json: 'downloadUrl' should end with one of {list(allowed_tails)!r}")
 
     arches = manifest.get("architectures")
     if not isinstance(arches, dict) or not arches:
@@ -123,18 +121,12 @@ def validate_manifest(manifest: object, version: str | None) -> list[str]:
                             f"update.json: architectures.{arch}.downloadUrl should end with one of {list(arch_tails)!r}"
                         )
             if not isinstance(arch_sha, str) or not SHA_RE.match(arch_sha):
-                problems.append(
-                    f"update.json: architectures.{arch}.sha256 is not 64 lowercase hex characters"
-                )
+                problems.append(f"update.json: architectures.{arch}.sha256 is not 64 lowercase hex characters")
             if arch == "x64":
                 if isinstance(arch_url, str) and url and arch_url != url:
-                    problems.append(
-                        "update.json: architectures.x64.downloadUrl must match top-level downloadUrl"
-                    )
+                    problems.append("update.json: architectures.x64.downloadUrl must match top-level downloadUrl")
                 if isinstance(arch_sha, str) and sha and arch_sha != sha:
-                    problems.append(
-                        "update.json: architectures.x64.sha256 must match top-level sha256"
-                    )
+                    problems.append("update.json: architectures.x64.sha256 must match top-level sha256")
 
     return problems
 

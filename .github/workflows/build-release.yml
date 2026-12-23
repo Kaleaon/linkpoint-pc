@@ -276,13 +276,13 @@ jobs:
           path: linkpoint-pc
 
       - name: Download x64 release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-assets-x64
           path: release-assets
 
       - name: Download arm64 release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-assets-arm64
           path: release-assets
@@ -300,17 +300,23 @@ jobs:
           arm64_zip="release-assets/linkpoint-pc-app-$v-arm64.zip"
           if [ ! -f "$x64_zip" ]; then echo "ERROR: missing $x64_zip" >&2; exit 1; fi
           if [ ! -f "$arm64_zip" ]; then echo "ERROR: missing $arm64_zip" >&2; exit 1; fi
-          assets=("$x64_zip" "$arm64_zip")
-          for inst in "release-assets/LinkpointPC-$v-x64.exe" "release-assets/LinkpointPC-$v-arm64.exe"; do
-            if [ -f "$inst" ]; then
-              assets+=("$inst")
-            fi
-          done
-          gh release create "v$v" "${assets[@]}" \
+          # Create as a draft and upload the x64 zip deterministically first before
+          # arm64/installers, then publish, so legacy v6.0.6 x64 clients (which pick
+          # the first .zip asset) never race against concurrent uploads or get arm64.
+          gh release create "v$v" \
+            --draft \
             --repo "$GITHUB_REPO" \
             --title "Linkpoint PC $v" \
             --notes "Built on GitHub Actions (Windows x64 + Windows ARM64). First install: download the LinkpointPC-$v-x64.exe or LinkpointPC-$v-arm64.exe installer for your CPU and run it (per-user install, no admin needed). Manual path: download the matching x64 or arm64 zip, unzip, run LinkpointPC.exe. Installed copies can also use Check for Updates." \
             --target main
+          gh release upload "v$v" "$x64_zip" --repo "$GITHUB_REPO"
+          gh release upload "v$v" "$arm64_zip" --repo "$GITHUB_REPO"
+          for inst in "release-assets/LinkpointPC-$v-x64.exe" "release-assets/LinkpointPC-$v-arm64.exe"; do
+            if [ -f "$inst" ]; then
+              gh release upload "v$v" "$inst" --repo "$GITHUB_REPO"
+            fi
+          done
+          gh release edit "v$v" --draft=false --repo "$GITHUB_REPO"
 
       - name: Rewrite update.json for the new multi-architecture release
         shell: bash

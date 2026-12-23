@@ -41,13 +41,14 @@ param(
 $ErrorActionPreference = "Stop"
 
 function Find-SignTool {
+    param([string]$TargetArch = "x64")
     $cmd = Get-Command signtool.exe -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
     $kitsRoot = "C:\Program Files (x86)\Windows Kits\10\bin"
     if (Test-Path $kitsRoot) {
         $all = Get-ChildItem $kitsRoot -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
             Sort-Object FullName -Descending
-        $found = $all | Where-Object { $_.FullName -match "\\$Arch\\signtool\.exe$" } | Select-Object -First 1
+        $found = $all | Where-Object { $_.FullName -match "\\$TargetArch\\signtool\.exe$" } | Select-Object -First 1
         if (-not $found) {
             $found = $all | Where-Object { $_.FullName -match "\\x64\\signtool\.exe$" } | Select-Object -First 1
         }
@@ -70,6 +71,7 @@ function Invoke-AuthenticodeSign {
         [string]$CertPfxPath,
         [string]$CertPassword,
         [string]$TimestampServerUrl,
+        [string]$TargetArch = "x64",
         [bool]$MustSign = $false,
         [bool]$AllowUntrusted = $false
     )
@@ -83,7 +85,7 @@ function Invoke-AuthenticodeSign {
     if (-not (Test-Path $CertPfxPath)) {
         throw "Signing certificate file not found: $CertPfxPath"
     }
-    $signtool = Find-SignTool
+    $signtool = Find-SignTool -TargetArch $TargetArch
     $signArgs = @("sign", "/fd", "SHA256", "/td", "SHA256", "/tr", $TimestampServerUrl, "/f", $CertPfxPath)
     if ($CertPassword) {
         $signArgs += @("/p", $CertPassword)
@@ -117,6 +119,7 @@ $SignParams = @{
     CertPfxPath        = $SignCertPfxPath
     CertPassword       = $SignCertPassword
     TimestampServerUrl = $TimestampUrl
+    TargetArch         = $Arch
     MustSign           = $RequireSigning.IsPresent
     AllowUntrusted     = $AllowUntrustedRoot.IsPresent
 }
