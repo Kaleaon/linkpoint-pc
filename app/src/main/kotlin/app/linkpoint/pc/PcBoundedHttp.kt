@@ -9,6 +9,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.ProtocolException
+import java.net.URI
 import java.net.URL
 
 /**
@@ -108,37 +109,94 @@ class PcBoundedHttp(
     ): HttpResponse = withContext(Dispatchers.IO) {
         requireNonNegativeCap(maxResponseBytes.toLong())
         validateBasicUrl(url)
-        val conn = openConnection(java.net.URI.create(url).toURL())
-        try {
-            conn.requestMethod = method
-            conn.connectTimeout = timeoutMs
-            conn.readTimeout = timeoutMs
-            conn.instanceFollowRedirects = true
-            for ((k, v) in headers) conn.setRequestProperty(k, v)
-            if (body != null) {
-                conn.doOutput = true
-                conn.setRequestProperty("Content-Type", defaultContentType(contentType))
-                conn.outputStream.use { it.write(body) }
+        var currentUri = URI.create(url)
+        var currentMethod = method
+        var currentBody = body
+        var currentContentType = contentType
+        var currentHeaders = headers
+        var redirects = 0
+        while (redirects <= MAX_REDIRECTS) {
+            val conn = openConnection(currentUri.toURL())
+            try {
+                conn.requestMethod = currentMethod
+                conn.connectTimeout = timeoutMs
+                conn.readTimeout = timeoutMs
+                conn.instanceFollowRedirects = false
+                for ((k, v) in currentHeaders) conn.setRequestProperty(k, v)
+                if (currentBody != null) {
+                    conn.doOutput = true
+                    conn.setRequestProperty("Content-Type", defaultContentType(currentContentType))
+                    conn.outputStream.use { it.write(currentBody) }
+                }
+                val status = conn.responseCode
+                if (isRedirectStatus(status)) {
+                    val location = conn.getHeaderField("Location")?.trim()
+                    if (!location.isNullOrEmpty()) {
+                        if (redirects >= MAX_REDIRECTS) {
+                            throw IOException("Too many HTTP redirects (exceeded limit of $MAX_REDIRECTS)")
+                        }
+                        require(!location.any { it == '\r' || it == '\n' || it == '\u0000' }) {
+                            "HTTP redirect Location must not contain CR, LF, or NUL characters"
+                        }
+                        val nextUri = currentUri.resolve(location)
+                        validateBasicUrl(nextUri.toString())
+                        var nextHeaders = if (isSameOrigin(currentUri, nextUri)) {
+                            currentHeaders
+                        } else {
+                            stripSensitiveHeaders(currentHeaders)
+                        }
+                        when (status) {
+                            307, 308 -> {
+                                // Preserve HTTP method, request body, and Content-Type.
+                            }
+                            303 -> {
+                                if (!currentMethod.equals("GET", ignoreCase = true) &&
+                                    !currentMethod.equals("HEAD", ignoreCase = true)
+                                ) {
+                                    currentMethod = "GET"
+                                    currentBody = null
+                                    currentContentType = null
+                                    nextHeaders = stripBodyHeaders(nextHeaders)
+                                }
+                            }
+                            301, 302 -> {
+                                if (currentMethod.equals("POST", ignoreCase = true)) {
+                                    currentMethod = "GET"
+                                    currentBody = null
+                                    currentContentType = null
+                                    nextHeaders = stripBodyHeaders(nextHeaders)
+                                }
+                            }
+                        }
+                        runCatching { conn.inputStream?.close() }
+                        runCatching { conn.errorStream?.close() }
+                        runCatching { conn.disconnect() }
+                        currentUri = nextUri
+                        currentHeaders = nextHeaders
+                        redirects++
+                        continue
+                    }
+                }
+                val cap = effectiveResponseCap(status, maxResponseBytes.toLong())
+                    ?: throw IllegalArgumentException(negativeCapMessage(maxResponseBytes.toLong()))
+                val declaredLength = conn.contentLengthLong
+                val declaredCheck = checkDeclaredLength(currentMethod, declaredLength, cap, headExempt = true)
+                if (!declaredCheck.ok) {
+                    throw IOException(declaredCheck.message)
+                }
+                val stream = if (status >= 400) conn.errorStream else conn.inputStream
+                val responseBody = if (stream == null || currentMethod.equals("HEAD", ignoreCase = true)) {
+                    ByteArray(0)
+                } else {
+                    stream.use { readBoundedBytes(it, declaredLength, cap) }
+                }
+                return@withContext HttpResponse(status, responseBody)
+            } catch (t: Throwable) {
+                runCatching { conn.disconnect() }
+                throw t
             }
-            val status = conn.responseCode
-            val cap = effectiveResponseCap(status, maxResponseBytes.toLong())
-                ?: throw IllegalArgumentException(negativeCapMessage(maxResponseBytes.toLong()))
-            val declaredLength = conn.contentLengthLong
-            val declaredCheck = checkDeclaredLength(method, declaredLength, cap, headExempt = true)
-            if (!declaredCheck.ok) {
-                throw IOException(declaredCheck.message)
-            }
-            val stream = if (status >= 400) conn.errorStream else conn.inputStream
-            val responseBody = if (stream == null || method.equals("HEAD", ignoreCase = true)) {
-                ByteArray(0)
-            } else {
-                stream.use { readBoundedBytes(it, declaredLength, cap) }
-            }
-            HttpResponse(status, responseBody)
-        } catch (t: Throwable) {
-            runCatching { conn.disconnect() }
-            throw t
         }
+        throw IOException("Too many HTTP redirects (exceeded limit of $MAX_REDIRECTS)")
     }
 
     private fun validateBasicUrl(url: String) {
@@ -314,8 +372,44 @@ class PcBoundedHttp(
         const val READ_CHUNK_BYTES: Long = 8L * 1024L
         const val MAX_INITIAL_CAPACITY_BYTES: Long = 65_536L
         const val DEFAULT_TIMEOUT_MS: Int = 30_000
+        const val MAX_REDIRECTS: Int = 10
         const val DEFAULT_DELETE_STATUS: Int = 405
         const val DEFAULT_CONTENT_TYPE: String = "application/octet-stream"
+
+        private val SENSITIVE_HEADERS: Set<String> = setOf(
+            "authorization",
+            "cookie",
+            "proxy-authorization",
+        )
+
+        private val BODY_HEADERS: Set<String> = setOf(
+            "content-type",
+            "content-length",
+        )
+
+        fun isRedirectStatus(status: Int): Boolean =
+            status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+
+        fun isSameOrigin(from: URI, to: URI): Boolean {
+            val fromScheme = from.scheme?.lowercase() ?: return false
+            val toScheme = to.scheme?.lowercase() ?: return false
+            val fromHost = from.host?.lowercase() ?: return false
+            val toHost = to.host?.lowercase() ?: return false
+            if (fromScheme != toScheme || fromHost != toHost) return false
+            return effectivePort(fromScheme, from.port) == effectivePort(toScheme, to.port)
+        }
+
+        private fun effectivePort(scheme: String, port: Int): Int = when {
+            port != -1 -> port
+            scheme == "https" -> 443
+            else -> 80
+        }
+
+        fun stripSensitiveHeaders(headers: Map<String, String>): Map<String, String> =
+            headers.filterKeys { it.lowercase() !in SENSITIVE_HEADERS }
+
+        private fun stripBodyHeaders(headers: Map<String, String>): Map<String, String> =
+            headers.filterKeys { it.lowercase() !in BODY_HEADERS }
 
         fun capFailure(error: CapError, message: String): CapResult = CapResult(false, error, message)
 

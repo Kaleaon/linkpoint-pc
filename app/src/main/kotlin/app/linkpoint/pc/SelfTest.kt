@@ -11113,6 +11113,7 @@ object SelfTest {
                 "Visible labels update immediately when you click Apply." &&
                 !LANGUAGE_HONEST_LINE.contains("stays in English"))
         runI18nCatalogAndLiveBindingChecks()
+        runHttpRedirectAndMeshRetryChecks()
 
         // Unified localization catalog + PcStrings resolver + Swing coverage guardrail.
         run {
@@ -34669,6 +34670,427 @@ object SelfTest {
         } finally {
             PcLocale.removeListener(listener)
             PcStrings.setLanguage(prevLang, "en-US")
+        }
+    }
+
+    /**
+     * Live local HttpServer tests verifying Second Life / OpenSim HTTP protocol guardrails:
+     * 1. Verbatim `http://` capability URL handling without dropping, filtering, or rewriting.
+     * 2. Explicit bounded manual redirect loop in `PcBoundedHttp` (`301`/`302`/`303`/`307`/`308`,
+     *    `Range` and `Accept` header preservation, method/body preservation on `307`/`308`,
+     *    relative `Location` resolution, cross-origin sensitive header stripping, cross-protocol
+     *    `https://` <-> `http://` redirects, and `MAX_REDIRECTS` hop cap enforcement).
+     * 3. `MeshLodFetcher` does not persistently negative-cache transient download failures
+     *    (HTTP 503/404) while preserving `failure(id)` observability and retrying on subsequent requests.
+     */
+    private fun runHttpRedirectAndMeshRetryChecks() {
+        val serverA = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val serverB = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val portA = serverA.address.port
+        val portB = serverB.address.port
+        val baseA = "http://127.0.0.1:$portA"
+        val baseB = "http://127.0.0.1:$portB"
+
+        var capSeenUri = ""
+        var capSeenAccept: String? = null
+        var capSeenRange: String? = null
+        serverA.createContext("/cap/") { ex ->
+            capSeenUri = ex.requestURI.toString()
+            capSeenAccept = ex.requestHeaders.getFirst("Accept")
+            capSeenRange = ex.requestHeaders.getFirst("Range")
+            val body = "cap-ok".encodeToByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+
+        val lastMethod = java.util.concurrent.atomic.AtomicReference("")
+        val lastBody = java.util.concurrent.atomic.AtomicReference("")
+        val lastAccept = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val lastRange = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val lastAuth = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val lastContentType = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val lastQuery = java.util.concurrent.atomic.AtomicReference<String?>(null)
+
+        serverA.createContext("/target/final") { ex ->
+            lastMethod.set(ex.requestMethod)
+            lastBody.set(ex.requestBody.readBytes().decodeToString())
+            lastAccept.set(ex.requestHeaders.getFirst("Accept"))
+            lastRange.set(ex.requestHeaders.getFirst("Range"))
+            lastAuth.set(ex.requestHeaders.getFirst("Authorization"))
+            lastContentType.set(ex.requestHeaders.getFirst("Content-Type"))
+            lastQuery.set(ex.requestURI.rawQuery)
+            val resp = "${ex.requestMethod}:${lastBody.get()}".encodeToByteArray()
+            ex.sendResponseHeaders(200, resp.size.toLong())
+            ex.responseBody.use { it.write(resp) }
+        }
+
+        fun addRedirect(path: String, code: Int, location: String) {
+            serverA.createContext(path) { ex ->
+                ex.requestBody.readBytes()
+                ex.responseHeaders.add("Location", location)
+                ex.sendResponseHeaders(code, -1)
+                ex.close()
+            }
+        }
+        addRedirect("/r301", 301, "/target/final?from=301")
+        addRedirect("/nested/r302", 302, "../target/final?from=302")
+        addRedirect("/r303", 303, "/target/final?from=303")
+        addRedirect("/r307", 307, "/target/final?from=307")
+        addRedirect("/r308", 308, "/target/final?from=308")
+        addRedirect("/cross-origin", 302, "$baseB/cross-final")
+
+        serverA.createContext("/hop/") { ex ->
+            val n = ex.requestURI.path.substringAfter("/hop/").toIntOrNull() ?: 0
+            if (n < PcBoundedHttp.MAX_REDIRECTS) {
+                ex.responseHeaders.add("Location", "/hop/${n + 1}")
+                ex.sendResponseHeaders(302, -1)
+                ex.close()
+            } else {
+                val resp = "hop-$n".encodeToByteArray()
+                ex.sendResponseHeaders(200, resp.size.toLong())
+                ex.responseBody.use { it.write(resp) }
+            }
+        }
+        serverA.createContext("/hop-over/") { ex ->
+            val n = ex.requestURI.path.substringAfter("/hop-over/").toIntOrNull() ?: 0
+            if (n <= PcBoundedHttp.MAX_REDIRECTS) {
+                ex.responseHeaders.add("Location", "/hop-over/${n + 1}")
+                ex.sendResponseHeaders(302, -1)
+                ex.close()
+            } else {
+                val resp = "too-far".encodeToByteArray()
+                ex.sendResponseHeaders(200, resp.size.toLong())
+                ex.responseBody.use { it.write(resp) }
+            }
+        }
+
+        val crossAccept = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val crossRange = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val crossAuth = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val crossCookie = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val crossProxyAuth = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        serverB.createContext("/cross-final") { ex ->
+            crossAccept.set(ex.requestHeaders.getFirst("Accept"))
+            crossRange.set(ex.requestHeaders.getFirst("Range"))
+            crossAuth.set(ex.requestHeaders.getFirst("Authorization"))
+            crossCookie.set(ex.requestHeaders.getFirst("Cookie"))
+            crossProxyAuth.set(ex.requestHeaders.getFirst("Proxy-Authorization"))
+            val resp = "cross-ok".encodeToByteArray()
+            ex.sendResponseHeaders(200, resp.size.toLong())
+            ex.responseBody.use { it.write(resp) }
+        }
+
+        // Minimal two-LOD LLMesh fixture for live MeshLodFetcher retry tests.
+        class RetryMeshB {
+            val out = java.io.ByteArrayOutputStream()
+            fun raw(vararg b: Int) = apply { b.forEach { out.write(it) } }
+            fun i32(v: Int) = apply { out.write(java.nio.ByteBuffer.allocate(4).putInt(v).array()) }
+            fun key(k: String) = apply { raw('k'.code).i32(k.length); out.write(k.toByteArray()) }
+            fun int(v: Int) = apply { raw('i'.code).i32(v) }
+            fun real(v: Double) = apply { raw('r'.code); out.write(java.nio.ByteBuffer.allocate(8).putDouble(v).array()) }
+            fun bin(b: ByteArray) = apply { raw('b'.code).i32(b.size); out.write(b) }
+            fun map(n: Int) = raw('{'.code).i32(n)
+            fun endMap() = raw('}'.code)
+            fun arr(n: Int) = raw('['.code).i32(n)
+            fun endArr() = raw(']'.code)
+            fun bytes() = out.toByteArray()
+        }
+        fun retryU16s(vararg v: Int): ByteArray {
+            val o = java.io.ByteArrayOutputStream()
+            for (x in v) {
+                o.write(x and 0xFF)
+                o.write(x ushr 8)
+            }
+            return o.toByteArray()
+        }
+        fun retryDeflate(b: ByteArray): ByteArray {
+            val d = java.util.zip.Deflater()
+            d.setInput(b)
+            d.finish()
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(1024)
+            while (!d.finished()) out.write(buf, 0, d.deflate(buf))
+            d.end()
+            return out.toByteArray()
+        }
+        fun retrySubmesh(tris: IntArray): ByteArray {
+            val verts = intArrayOf(0, 0, 0, 65535, 0, 0, 0, 65535, 0, 65535, 65535, 0)
+            return RetryMeshB().arr(1).map(5)
+                .key("Position").bin(retryU16s(*verts))
+                .key("Normal").bin(retryU16s(32768, 32768, 65535, 32768, 32768, 65535, 32768, 32768, 65535, 32768, 32768, 65535))
+                .key("TexCoord0").bin(retryU16s(0, 0, 65535, 0, 0, 65535, 65535, 65535))
+                .key("TriangleList").bin(retryU16s(*tris))
+                .key("PositionDomain").map(2)
+                .key("Min").arr(3).real(-0.5).real(-0.5).real(-0.5).endArr()
+                .key("Max").arr(3).real(0.5).real(0.5).real(0.5).endArr()
+                .endMap().endMap().endArr().bytes()
+        }
+        val highChunk = retryDeflate(retrySubmesh(intArrayOf(0, 1, 2, 1, 3, 2)))
+        val lowChunk = retryDeflate(retrySubmesh(intArrayOf(0, 1, 2)))
+        val validMeshBytes = RetryMeshB().map(2)
+            .key("high_lod").map(2).key("offset").int(0).key("size").int(highChunk.size).endMap()
+            .key("lowest_lod").map(2).key("offset").int(highChunk.size).key("size").int(lowChunk.size).endMap()
+            .endMap().bytes() + highChunk + lowChunk
+
+        val id503 = Uuid.fromString("aaaaaaaa-0000-0000-0000-000000000503")
+        val id404 = Uuid.fromString("aaaaaaaa-0000-0000-0000-000000000404")
+        val meshAttempts = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+        val meshLastAccept = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        serverA.createContext("/GetMesh2") { ex ->
+            meshLastAccept.set(ex.requestHeaders.getFirst("Accept"))
+            val query = ex.requestURI.rawQuery.orEmpty()
+            val meshId = query.substringAfter("mesh_id=", "").substringBefore("&")
+            val attempt = meshAttempts.computeIfAbsent(meshId) { java.util.concurrent.atomic.AtomicInteger(0) }.incrementAndGet()
+            when {
+                meshId == id503.toString() && attempt == 1 -> {
+                    ex.sendResponseHeaders(503, -1)
+                    ex.close()
+                }
+                meshId == id404.toString() && attempt == 1 -> {
+                    ex.sendResponseHeaders(404, -1)
+                    ex.close()
+                }
+                else -> {
+                    ex.sendResponseHeaders(200, validMeshBytes.size.toLong())
+                    ex.responseBody.use { it.write(validMeshBytes) }
+                }
+            }
+        }
+
+        serverA.start()
+        serverB.start()
+        try {
+            val http = PcBoundedHttp()
+            kotlinx.coroutines.runBlocking {
+                // 1. Verbatim http:// capability URL handling.
+                val capPath = "/cap/01234567-89ab-cdef-0123-456789abcdef?auth=tok-1&opaque=yes"
+                val capResp = http.get(
+                    "$baseA$capPath",
+                    headers = mapOf(
+                        "Accept" to "application/vnd.ll.mesh",
+                        "Range" to "bytes=0-63",
+                    ),
+                )
+                check("http protocol: http:// capability URLs are sent verbatim without dropping, filtering, or rewriting",
+                    capResp.ok && capResp.text == "cap-ok" &&
+                        capSeenUri == capPath &&
+                        capSeenAccept == "application/vnd.ll.mesh" &&
+                        capSeenRange == "bytes=0-63")
+
+                // 2a. 301 & 302 GET redirects: relative Location resolution + Range/Accept/same-origin Auth preservation.
+                val r301 = http.get(
+                    "$baseA/r301",
+                    headers = mapOf(
+                        "Accept" to "application/vnd.ll.mesh",
+                        "Range" to "bytes=10-20",
+                        "Authorization" to "Bearer same-origin",
+                    ),
+                )
+                val r301Ok = r301.ok && lastMethod.get() == "GET" && lastQuery.get() == "from=301" &&
+                    lastAccept.get() == "application/vnd.ll.mesh" &&
+                    lastRange.get() == "bytes=10-20" &&
+                    lastAuth.get() == "Bearer same-origin"
+
+                val r302 = http.get(
+                    "$baseA/nested/r302",
+                    headers = mapOf(
+                        "Accept" to "image/x-j2c",
+                        "Range" to "bytes=0-599",
+                    ),
+                )
+                val r302Ok = r302.ok && lastMethod.get() == "GET" && lastQuery.get() == "from=302" &&
+                    lastAccept.get() == "image/x-j2c" &&
+                    lastRange.get() == "bytes=0-599"
+
+                check("http redirect: 301/302 resolve relative Location and preserve Range, Accept, and same-origin headers",
+                    r301Ok && r302Ok)
+
+                // 2b. 307/308 preserve method, body, Content-Type, Range, and Accept.
+                val r307 = http.post(
+                    "$baseA/r307",
+                    body = "payload-307".encodeToByteArray(),
+                    contentType = "application/llsd+xml",
+                    headers = mapOf(
+                        "Accept" to "application/llsd+xml",
+                        "Range" to "bytes=0-127",
+                    ),
+                )
+                val r307Ok = r307.ok && r307.text == "POST:payload-307" &&
+                    lastMethod.get() == "POST" && lastBody.get() == "payload-307" &&
+                    lastContentType.get() == "application/llsd+xml" &&
+                    lastAccept.get() == "application/llsd+xml" &&
+                    lastRange.get() == "bytes=0-127"
+
+                val r308 = http.post(
+                    "$baseA/r308",
+                    body = "payload-308".encodeToByteArray(),
+                    contentType = "application/octet-stream",
+                    headers = mapOf(
+                        "Accept" to "application/vnd.ll.mesh",
+                        "Range" to "bytes=128-255",
+                    ),
+                )
+                val r308Ok = r308.ok && r308.text == "POST:payload-308" &&
+                    lastMethod.get() == "POST" && lastBody.get() == "payload-308" &&
+                    lastContentType.get() == "application/octet-stream" &&
+                    lastAccept.get() == "application/vnd.ll.mesh" &&
+                    lastRange.get() == "bytes=128-255"
+
+                check("http redirect: 307/308 preserve POST method, body, Content-Type, Range, and Accept",
+                    r307Ok && r308Ok)
+
+                // 2c. 301/302/303 switch POST to GET with empty body while preserving Range and Accept.
+                val p301 = http.post(
+                    "$baseA/r301",
+                    body = "drop-me".encodeToByteArray(),
+                    contentType = "text/plain",
+                    headers = mapOf("Accept" to "application/llsd+xml", "Range" to "bytes=0-10"),
+                )
+                val p301Ok = p301.ok && lastMethod.get() == "GET" && lastBody.get().isEmpty() &&
+                    lastAccept.get() == "application/llsd+xml" && lastRange.get() == "bytes=0-10"
+
+                val p303 = http.post(
+                    "$baseA/r303",
+                    body = "drop-303".encodeToByteArray(),
+                    contentType = "text/plain",
+                    headers = mapOf("Accept" to "application/llsd+xml", "Range" to "bytes=1-11"),
+                )
+                val p303Ok = p303.ok && lastMethod.get() == "GET" && lastBody.get().isEmpty() &&
+                    lastAccept.get() == "application/llsd+xml" && lastRange.get() == "bytes=1-11"
+
+                check("http redirect: 301/303 switch POST to bodyless GET while preserving Range and Accept",
+                    p301Ok && p303Ok)
+
+                // 2d. Cross-origin hop strips Authorization/Cookie/Proxy-Authorization while preserving Range/Accept.
+                val crossResp = http.get(
+                    "$baseA/cross-origin",
+                    headers = mapOf(
+                        "Accept" to "application/vnd.ll.mesh",
+                        "Range" to "bytes=0-99",
+                        "Authorization" to "Bearer secret",
+                        "Cookie" to "sid=xyz",
+                        "Proxy-Authorization" to "Basic abc",
+                    ),
+                )
+                check("http redirect: cross-origin hop strips sensitive headers while preserving Range and Accept",
+                    crossResp.ok && crossResp.text == "cross-ok" &&
+                        crossAccept.get() == "application/vnd.ll.mesh" &&
+                        crossRange.get() == "bytes=0-99" &&
+                        crossAuth.get() == null &&
+                        crossCookie.get() == null &&
+                        crossProxyAuth.get() == null)
+
+                // 2e. Redirect hop cap: MAX_REDIRECTS succeeds, MAX_REDIRECTS + 1 throws IOException.
+                val atCap = http.get("$baseA/hop/0")
+                val overCapErr = runCatching { http.get("$baseA/hop-over/0") }.exceptionOrNull()
+                check("http redirect: enforces MAX_REDIRECTS hop cap (10 succeeds, 11 throws IOException)",
+                    atCap.ok && atCap.text == "hop-${PcBoundedHttp.MAX_REDIRECTS}" &&
+                        overCapErr is java.io.IOException &&
+                        overCapErr.message?.contains("Too many HTTP redirects") == true)
+
+                // 2f. Cross-protocol redirects (https:// -> http:// and http:// -> https://) with instanceFollowRedirects = false.
+                val observedUrls = ArrayList<String>()
+                val observedFollowFlags = ArrayList<Boolean>()
+                val observedHeaders = ArrayList<Map<String, String>>()
+                val stubHttp = PcBoundedHttp { targetUrl ->
+                    observedUrls += targetUrl.toString()
+                    object : java.net.HttpURLConnection(targetUrl) {
+                        private val reqProps = LinkedHashMap<String, String>()
+                        private val bodyOut = java.io.ByteArrayOutputStream()
+                        override fun setRequestProperty(key: String?, value: String?) {
+                            if (key != null && value != null) reqProps[key] = value
+                        }
+                        override fun getOutputStream(): java.io.OutputStream = bodyOut
+                        override fun getResponseCode(): Int {
+                            observedFollowFlags += instanceFollowRedirects
+                            observedHeaders += LinkedHashMap(reqProps)
+                            return when (targetUrl.toString()) {
+                                "https://sim.example/cap/1" -> 302
+                                "http://cdn.example/mesh/1" -> 200
+                                else -> 404
+                            }
+                        }
+                        override fun getHeaderField(name: String?): String? = when {
+                            name.equals("Location", ignoreCase = true) && targetUrl.toString() == "https://sim.example/cap/1" ->
+                                "http://cdn.example/mesh/1"
+                            else -> null
+                        }
+                        override fun getContentLengthLong(): Long = if (targetUrl.toString() == "http://cdn.example/mesh/1") 6L else 0L
+                        override fun getInputStream(): java.io.InputStream =
+                            if (targetUrl.toString() == "http://cdn.example/mesh/1") "cdn-ok".encodeToByteArray().inputStream()
+                            else ByteArray(0).inputStream()
+                        override fun disconnect() {}
+                        override fun usingProxy(): Boolean = false
+                        override fun connect() {}
+                    }
+                }
+                val crossProto = stubHttp.get(
+                    "https://sim.example/cap/1",
+                    headers = mapOf(
+                        "Accept" to "application/vnd.ll.mesh",
+                        "Range" to "bytes=0-31",
+                        "Authorization" to "Bearer top-secret",
+                    ),
+                )
+                check("http redirect: allows https:// -> http:// cross-protocol redirect with instanceFollowRedirects=false",
+                    crossProto.ok && crossProto.text == "cdn-ok" &&
+                        observedUrls == listOf("https://sim.example/cap/1", "http://cdn.example/mesh/1") &&
+                        observedFollowFlags == listOf(false, false) &&
+                        observedHeaders.size == 2 &&
+                        observedHeaders[1]["Accept"] == "application/vnd.ll.mesh" &&
+                        observedHeaders[1]["Range"] == "bytes=0-31" &&
+                        "Authorization" !in observedHeaders[1])
+
+                // 3. MeshLodFetcher does NOT persistently negative-cache transient 503/404 failures.
+                val meshScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val fetcher = MeshLodFetcher(http, meshScope, { "$baseA/GetMesh2" })
+
+                    // HTTP 503 on first attempt -> evicted from cache, failure(id) populated -> retry succeeds.
+                    val first503 = fetcher.request(id503)!!.await()
+                    val afterFirst503Failed = first503.isFailure &&
+                        fetcher.peek(id503) == null &&
+                        fetcher.failure(id503) != null &&
+                        fetcher.downloadEntryCount == 0 &&
+                        fetcher.decodedEntryCount == 0
+
+                    val retry503 = fetcher.request(id503)!!.await()
+                    val afterRetry503Ok = retry503.isSuccess &&
+                        retry503.getOrNull()?.lod == "high_lod" &&
+                        fetcher.peek(id503) != null &&
+                        fetcher.failure(id503) == null &&
+                        meshAttempts[id503.toString()]?.get() == 2
+
+                    // Third request serves from cache without hitting server again.
+                    val cached503 = fetcher.request(id503)!!.await()
+                    val cachedHitOk = cached503.isSuccess && meshAttempts[id503.toString()]?.get() == 2
+
+                    // HTTP 404 on first attempt -> evicted from cache, failure(id) populated -> retry succeeds.
+                    val first404 = fetcher.request(id404)!!.await()
+                    val afterFirst404Failed = first404.isFailure &&
+                        fetcher.peek(id404) == null &&
+                        fetcher.failure(id404) != null &&
+                        fetcher.downloadEntryCount == 1 &&
+                        fetcher.decodedEntryCount == 1
+
+                    val retry404 = fetcher.request(id404)!!.await()
+                    val afterRetry404Ok = retry404.isSuccess &&
+                        retry404.getOrNull()?.lod == "high_lod" &&
+                        fetcher.peek(id404) != null &&
+                        fetcher.failure(id404) == null &&
+                        meshAttempts[id404.toString()]?.get() == 2 &&
+                        meshLastAccept.get() == "application/vnd.ll.mesh"
+
+                    check("mesh retry: MeshLodFetcher evicts transient 503/404 failures and retries cleanly on next request",
+                        afterFirst503Failed && afterRetry503Ok && cachedHitOk &&
+                            afterFirst404Failed && afterRetry404Ok)
+                } finally {
+                    meshScope.cancel()
+                }
+            }
+        } finally {
+            serverA.stop(0)
+            serverB.stop(0)
         }
     }
 }
