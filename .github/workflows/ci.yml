@@ -299,3 +299,50 @@ jobs:
           name: ci-benchmarks-windows
           path: benchmark-reports-windows/
           if-no-files-found: ignore
+
+  build-xinput-bridge:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out linkpoint-pc
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up MSVC developer environment (x64)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Compile xinput-bridge.c and verify JNI exports
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $outDir = Join-Path $env:RUNNER_TEMP "xinput-bridge-build"
+          New-Item -ItemType Directory -Force $outDir | Out-Null
+          $dll = Join-Path $outDir "linkpoint-xinput.dll"
+          $obj = Join-Path $outDir "xinput-bridge.obj"
+          $lib = Join-Path $outDir "linkpoint-xinput.lib"
+          $jniInclude = Join-Path $env:JAVA_HOME "include"
+          $jniWin32Include = Join-Path $jniInclude "win32"
+
+          & cl.exe /LD /O2 /MT /W4 /nologo /I $jniInclude /I $jniWin32Include "app\src\main\native\xinput-bridge.c" "/Fo:$obj" "/Fe:$dll" /link "/IMPLIB:$lib"
+          if ($LASTEXITCODE -ne 0) { throw "cl.exe failed compiling xinput-bridge.c ($LASTEXITCODE)" }
+          if (-not (Test-Path $dll)) { throw "Expected DLL not produced: $dll" }
+
+          $exports = & dumpbin.exe /exports $dll | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed ($LASTEXITCODE)" }
+          Write-Host $exports
+          foreach ($sym in @(
+            "Java_app_linkpoint_pc_XInputGamepadPoller_pollStateNative",
+            "Java_app_linkpoint_pc_XInputGamepadPoller_setVibrationNative"
+          )) {
+            if ($exports -notmatch [regex]::Escape($sym)) {
+              throw "Missing required JNI export in linkpoint-xinput.dll: $sym"
+            }
+          }
+          Write-Host "Verified linkpoint-xinput.dll JNI exports."

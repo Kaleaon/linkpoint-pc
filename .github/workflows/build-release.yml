@@ -201,7 +201,10 @@ jobs:
           RELEASE_VERSION: ${{ steps.ver.outputs.version }}
           TARGET_ARCH: ${{ matrix.arch }}
         run: |
-          $targets = @("linkpoint-pc\dist\LinkpointPC\LinkpointPC.exe")
+          $targets = @(
+            "linkpoint-pc\dist\LinkpointPC\LinkpointPC.exe",
+            "linkpoint-pc\dist\LinkpointPC\app\linkpoint-xinput.dll"
+          )
           $installer = "linkpoint-pc\dist\LinkpointPC-$($env:RELEASE_VERSION)-$($env:TARGET_ARCH).exe"
           if (Test-Path $installer) { $targets += $installer }
           foreach ($t in $targets) {
