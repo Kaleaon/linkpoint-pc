@@ -4,6 +4,7 @@ import app.linkpoint.base.Uuid
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpException
 import app.linkpoint.core.scene.LlMesh
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -68,10 +69,12 @@ class MeshLodFetcher(
     /** Raw asset bytes, downloaded once per id (access-ordered LRU). */
     private val downloads = LinkedHashMap<Uuid, DownloadEntry>(64, 0.75f, true)
     private var downloadBytesUsed: Long = 0L
+    private val lastDownloadFailures = LinkedHashMap<Uuid, Throwable>(32, 0.75f, true)
 
     /** Decoded meshes, one job per (id, preferred LOD) (access-ordered LRU); null LOD means highest available. */
     private val decoded = LinkedHashMap<Pair<Uuid, String?>, DecodedEntry>(64, 0.75f, true)
     private var decodedBytesUsed: Long = 0L
+    private val lastDecodeFailures = LinkedHashMap<Pair<Uuid, String?>, Throwable>(32, 0.75f, true)
 
     /** Number of raw download entries currently cached. */
     val downloadEntryCount: Int get() = synchronized(downloadLock) { downloads.size }
@@ -117,23 +120,45 @@ class MeshLodFetcher(
     ): Deferred<Result<LlMesh.Decoded>> {
         lateinit var entry: DecodedEntry
         val job = scope.async(decodeDispatcher, start = CoroutineStart.LAZY) {
-            val result = download.await().mapCatching { LlMesh.decode(it, preferredLod) }
-            result.getOrNull()?.let { mesh ->
-                val size = GeometryEviction.cpuDecodedMeshBytes(mesh)
-                synchronized(decodeLock) {
-                    if (decoded[key] === entry) {
-                        decodedBytesUsed += size - entry.bytes
-                        entry.bytes = size
-                        entry.accounted = true
-                        evictDecodedLocked(protectKey = key)
+            try {
+                val result = download.await().mapCatching { LlMesh.decode(it, preferredLod) }
+                val err = result.exceptionOrNull()
+                if (err is CancellationException) throw err
+                val mesh = result.getOrNull()
+                if (mesh != null) {
+                    val size = GeometryEviction.cpuDecodedMeshBytes(mesh)
+                    synchronized(decodeLock) {
+                        lastDecodeFailures.remove(key)
+                        if (decoded[key] === entry) {
+                            decodedBytesUsed += size - entry.bytes
+                            entry.bytes = size
+                            entry.accounted = true
+                            evictDecodedLocked(protectKey = key)
+                        }
+                    }
+                } else if (err != null) {
+                    synchronized(decodeLock) {
+                        if (decoded[key] === entry) {
+                            decoded.remove(key)
+                        }
+                        recordFailureLocked(lastDecodeFailures, key, err)
                     }
                 }
+                result
+            } catch (ce: CancellationException) {
+                synchronized(decodeLock) {
+                    if (decoded[key] === entry) {
+                        decoded.remove(key)
+                        decodedBytesUsed -= entry.bytes
+                    }
+                }
+                throw ce
             }
-            result
         }
         entry = DecodedEntry(job)
         val winner = synchronized(decodeLock) {
             decoded[key]?.let { return@synchronized it.deferred }
+            lastDecodeFailures.remove(key)
             decoded[key] = entry
             null
         }
@@ -152,35 +177,57 @@ class MeshLodFetcher(
         val cap = capability() ?: return null
         lateinit var entry: DownloadEntry
         val job = scope.async(start = CoroutineStart.LAZY) {
-            gate.withPermit {
-                val result = runCatching {
-                    val sep = if (cap.contains('?')) '&' else '?'
-                    val r = http.get(
-                        "$cap${sep}mesh_id=$id",
-                        mapOf("Accept" to "application/vnd.ll.mesh"),
-                        60_000,
-                        PcBoundedHttp.MAX_MESH_RESPONSE_BYTES,
-                    )
-                    if (!r.ok) throw HttpException("Mesh $id: HTTP ${r.status}", r.status)
-                    r.body
-                }
-                result.getOrNull()?.let { body ->
-                    val size = body.size.toLong()
-                    synchronized(downloadLock) {
-                        if (downloads[id] === entry) {
-                            downloadBytesUsed += size - entry.bytes
-                            entry.bytes = size
-                            entry.accounted = true
-                            evictDownloadsLocked(protectKey = id)
+            try {
+                gate.withPermit {
+                    val result = runCatching {
+                        val sep = if (cap.contains('?')) '&' else '?'
+                        val r = http.get(
+                            "$cap${sep}mesh_id=$id",
+                            mapOf("Accept" to "application/vnd.ll.mesh"),
+                            60_000,
+                            PcBoundedHttp.MAX_MESH_RESPONSE_BYTES,
+                        )
+                        if (!r.ok) throw HttpException("Mesh $id: HTTP ${r.status}", r.status)
+                        r.body
+                    }
+                    val err = result.exceptionOrNull()
+                    if (err is CancellationException) throw err
+                    val body = result.getOrNull()
+                    if (body != null) {
+                        val size = body.size.toLong()
+                        synchronized(downloadLock) {
+                            lastDownloadFailures.remove(id)
+                            if (downloads[id] === entry) {
+                                downloadBytesUsed += size - entry.bytes
+                                entry.bytes = size
+                                entry.accounted = true
+                                evictDownloadsLocked(protectKey = id)
+                            }
+                        }
+                    } else if (err != null) {
+                        synchronized(downloadLock) {
+                            if (downloads[id] === entry) {
+                                downloads.remove(id)
+                            }
+                            recordFailureLocked(lastDownloadFailures, id, err)
                         }
                     }
+                    result
                 }
-                result
+            } catch (ce: CancellationException) {
+                synchronized(downloadLock) {
+                    if (downloads[id] === entry) {
+                        downloads.remove(id)
+                        downloadBytesUsed -= entry.bytes
+                    }
+                }
+                throw ce
             }
         }
         entry = DownloadEntry(job)
         val winner = synchronized(downloadLock) {
             downloads[id]?.let { return@synchronized it.deferred }
+            lastDownloadFailures.remove(id)
             downloads[id] = entry
             null
         }
@@ -211,18 +258,11 @@ class MeshLodFetcher(
      * itself succeeded.
      */
     fun failure(id: Uuid): Throwable? {
-        val decodeCandidates = synchronized(decodeLock) {
-            decoded.entries
-                .filter { it.key.first == id }
-                .map { it.value.deferred }
+        val decodeFailure = synchronized(decodeLock) {
+            lastDecodeFailures.entries.firstOrNull { it.key.first == id }?.value
         }
-        val raw = synchronized(downloadLock) { downloads[id]?.deferred }
-        for (d in decodeCandidates) {
-            if (d.isCompleted) {
-                d.getCompleted().exceptionOrNull()?.let { return it }
-            }
-        }
-        return if (raw != null && raw.isCompleted) raw.getCompleted().exceptionOrNull() else null
+        if (decodeFailure != null) return decodeFailure
+        return synchronized(downloadLock) { lastDownloadFailures[id] }
     }
 
     /** Cancel in-flight jobs and drop all cached raw downloads and decoded faces. */
@@ -231,16 +271,27 @@ class MeshLodFetcher(
             val jobs = downloads.values.map { it.deferred }
             downloads.clear()
             downloadBytesUsed = 0L
+            lastDownloadFailures.clear()
             jobs
         }
         val decodeJobs = synchronized(decodeLock) {
             val jobs = decoded.values.map { it.deferred }
             decoded.clear()
             decodedBytesUsed = 0L
+            lastDecodeFailures.clear()
             jobs
         }
         for (job in downloadJobs) job.cancel()
         for (job in decodeJobs) job.cancel()
+    }
+
+    private fun <K> recordFailureLocked(map: LinkedHashMap<K, Throwable>, key: K, error: Throwable) {
+        map[key] = error
+        val it = map.entries.iterator()
+        while (map.size > MAX_RECORDED_FAILURES && it.hasNext()) {
+            it.next()
+            it.remove()
+        }
     }
 
     private fun evictDownloadsLocked(protectKey: Uuid) {
@@ -273,5 +324,8 @@ class MeshLodFetcher(
 
         /** Default decoded CPU mesh face cache cap (32 MiB, aligned with WinUI ready-for-GPU budget). */
         const val DEFAULT_MAX_DECODED_BYTES: Long = 32L * 1024 * 1024
+
+        /** Maximum number of recent download/decode failures retained for [failure] diagnostics. */
+        const val MAX_RECORDED_FAILURES: Int = 256
     }
 }
