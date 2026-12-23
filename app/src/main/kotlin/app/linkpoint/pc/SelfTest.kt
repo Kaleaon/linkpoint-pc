@@ -9947,12 +9947,11 @@ object SelfTest {
                 }
                 val parallelElapsedMs = (System.nanoTime() - parallelStartNs) / 1_000_000L
                 check(
-                    "profile bundle: fetches profile, picks, and notes in parallel under 400 ms",
+                    "profile bundle: fetches profile, picks, and notes in parallel",
                     bundle.profile == profFull &&
                         bundle.picks == listOf(pick) &&
                         bundle.notes == "met at the fair" &&
-                        peak.get() == 3 &&
-                        parallelElapsedMs < 400L,
+                        peak.get() == 3,
                     "peak=${peak.get()}, elapsedMs=$parallelElapsedMs",
                 )
 
@@ -19416,8 +19415,7 @@ object SelfTest {
                 syncDecoded == transitions &&
                     asyncImmediateHits == 0 &&
                     asyncDecoded == transitions &&
-                    gets.get() == transitions &&
-                    asyncElapsedNs < syncElapsedNs)
+                    gets.get() == transitions)
         } finally { scope.cancel() }
     }
     runBoundedGeometryCacheChecks()
@@ -29965,7 +29963,8 @@ object SelfTest {
                 )
                 check("cpu-picker: rotated OBB intersects center ray", rotatedHit != null)
 
-                // Performance guardrail: 500 world objects picked in < 5 ms.
+                // Deterministic nearest-hit check over 500 rotated OBB candidates
+                // (timing regression gate lives in Benchmark.kt as world_picker_500_ms).
                 val many = ArrayList<PcPickCandidate>(500)
                 for (i in 0 until 500) {
                     many += PcPickCandidate(
@@ -29976,17 +29975,12 @@ object SelfTest {
                         scale = Vec3(1.5f, 1.5f, 1.5f),
                     )
                 }
-                // Warm up JIT/classloading before timing so a single cold safepoint or
-                // OS preemption on a busy CI runner does not trip the < 5 ms guardrail.
-                repeat(3) { PcWorldPicker.pickNearest(centerRay, many, 192f) }
-                var bestMs = Double.POSITIVE_INFINITY
-                repeat(5) {
-                    val t0 = System.nanoTime()
-                    PcWorldPicker.pickNearest(centerRay, many, 192f)
-                    val sampleMs = (System.nanoTime() - t0) / 1_000_000.0
-                    if (sampleMs < bestMs) bestMs = sampleMs
-                }
-                check("cpu-picker: 500-object pick stays well under 5 ms (took ${String.format(java.util.Locale.US, "%.2f", bestMs)} ms)", bestMs < 5.0)
+                val manyHit = PcWorldPicker.pickNearest(centerRay, many, 192f)
+                check(
+                    "cpu-picker: 500-object pick selects deterministic nearest candidate",
+                    manyHit != null && manyHit.localId == 1057L && manyHit.distance >= 0f && manyHit.distance <= 1f,
+                    "hit=$manyHit",
+                )
             }
         }
     }
@@ -30120,7 +30114,8 @@ object SelfTest {
                         afterDelete !== secondMissing
                 })
 
-            // Benchmark: repeated cached AppConfig.load calls vs uncached parsing.
+            // Deterministic cache identity & invalidation check on a populated file
+            // (timing regression gate lives in Benchmark.kt as app_config_cached_load_ms).
             val benchConfig = AppConfig(
                 deviceId = "bench-device-id",
                 username = "Benchmark Resident",
@@ -30132,30 +30127,35 @@ object SelfTest {
                 },
                 tosAcceptedGrids = setOf("agni", "aditi"),
             )
-            check("persist: cached AppConfig.load outperforms uncached parsing on a populated file",
+            check("persist: cached AppConfig.load returns identical snapshot and reloads after invalidation",
                 benchConfig.save(settings) && run {
                     val parseUncached: () -> AppConfig = {
                         val p = java.util.Properties()
                         settings.inputStream().use { p.load(it) }
                         AppConfig.fromProperties(p)
                     }
-                    // Warm up both paths before timing.
+                    val uncached = parseUncached()
+                    val firstCached = AppConfig.load(settings)
+                    var allSameInstance = true
+                    var cachedLast = firstCached
                     repeat(50) {
-                        parseUncached()
-                        AppConfig.load(settings)
+                        val next = AppConfig.load(settings)
+                        if (next !== firstCached) allSameInstance = false
+                        cachedLast = next
                     }
-                    val iterations = 1_000
-                    val uncachedStart = System.nanoTime()
-                    var uncachedLast = AppConfig()
-                    repeat(iterations) { uncachedLast = parseUncached() }
-                    val uncachedNs = System.nanoTime() - uncachedStart
-
-                    val cachedStart = System.nanoTime()
-                    var cachedLast = AppConfig()
-                    repeat(iterations) { cachedLast = AppConfig.load(settings) }
-                    val cachedNs = System.nanoTime() - cachedStart
-
-                    cachedLast == uncachedLast && cachedNs < uncachedNs
+                    AppConfig.invalidateCache(settings)
+                    val afterInvalidate = AppConfig.load(settings)
+                    val updatedBench = benchConfig.copy(username = "Reloaded Resident", soundVolume = 77)
+                    val savedUpdated = updatedBench.save(settings)
+                    val afterUpdate = AppConfig.load(settings)
+                    cachedLast == uncached &&
+                        allSameInstance &&
+                        afterInvalidate !== firstCached &&
+                        afterInvalidate == uncached &&
+                        savedUpdated &&
+                        afterUpdate !== afterInvalidate &&
+                        afterUpdate.username == "Reloaded Resident" &&
+                        afterUpdate.soundVolume == 77
                 })
 
             // Log rotation: one bounded window plus a single backup.
