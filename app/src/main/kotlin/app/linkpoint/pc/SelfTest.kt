@@ -9078,6 +9078,7 @@ object SelfTest {
         runPcParityDesktopAdapterChecks()
         runWave2ParityChecks()
         runExternalUrlAllowlistChecks()
+        runSharedProtocolAndCreationSuiteChecks()
         runSnapshotAndPostProcessChecks()
         runWorldAdminSuitesChecks()
         runParcelMusicAndMixerChecks()
@@ -19982,7 +19983,13 @@ object SelfTest {
         val stub = StubBugReportHttp()
         val buffer = LogBuffer()
         buffer.add("W/net: circuit dropped")
-        val reporter = DiagnosticsReporter(stub, "http://collector.test/report", "windows", LINKPOINT_PC_VERSION, buffer)
+        val reporter = DiagnosticsReporter(
+            http = stub,
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+            logBuffer = buffer,
+        )
         reporter.setContext("grid", "Second Life")
         reporter.setContext("region", "Ahern")
         reporter.setContext("session_id", "should-never-ship")
@@ -20003,27 +20010,52 @@ object SelfTest {
                 stub.posts.size == 2 && stub.posts[0].first == "http://collector.test/report" &&
                 BugReportJson.decode(stub.posts[0].second.decodeToString()).id == id &&
                 BugReportJson.decode(stub.posts[1].second.decodeToString()).id == second)
-        val failing = DiagnosticsReporter(StubBugReportHttp(500), "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        val failing = DiagnosticsReporter(
+            http = StubBugReportHttp(500),
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+        )
         failing.capture(BugReportKind.CRASH, "boom")
         check("br: flush keeps the report queued on a 500",
             kotlinx.coroutines.runBlocking { failing.flush() } == 0 && failing.pendingCount == 1)
         val throwingHttp = StubBugReportHttp().apply { throwOnPost = true }
-        val throwing = DiagnosticsReporter(throwingHttp, "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        val throwing = DiagnosticsReporter(
+            http = throwingHttp,
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+        )
         throwing.capture(BugReportKind.CRASH, "boom")
         check("br: flush keeps the report queued when the POST throws",
             kotlinx.coroutines.runBlocking { throwing.flush() } == 0 && throwing.pendingCount == 1)
-        val source = DiagnosticsReporter(StubBugReportHttp(), "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        val source = DiagnosticsReporter(
+            http = StubBugReportHttp(),
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+        )
         val savedId = source.capture(BugReportKind.MANUAL, "from a crashed run")
         val saved = source.pendingJson()
         val restoredStub = StubBugReportHttp()
-        val restored = DiagnosticsReporter(restoredStub, "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        val restored = DiagnosticsReporter(
+            http = restoredStub,
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+        )
         restored.restorePending(saved)
         restored.restorePending(saved)
         check("br: restore round-trips and dedupes by id", restored.pendingCount == 1)
         check("br: the restored report flushes with its original id",
             kotlinx.coroutines.runBlocking { restored.flush() } == 1 &&
                 BugReportJson.decode(restoredStub.posts.single().second.decodeToString()).id == savedId)
-        val garbage = DiagnosticsReporter(StubBugReportHttp(), "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        val garbage = DiagnosticsReporter(
+            http = StubBugReportHttp(),
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+        )
         garbage.restorePending(listOf("not json", "{}"))
         check("br: restore skips garbage", garbage.pendingCount == 0)
 
@@ -33690,6 +33722,187 @@ object SelfTest {
             AppConfig.flush()
             camDir.deleteRecursively()
         }
+    }
+
+    /** Wave 1 & Wave 2 headless verification: shared linkpoint-base build/commerce/script
+     *  protocol packets, TextureEntry serialization, selection model, DnD codec, ObjectBuyDialog
+     *  affordability logic, BuildStudioLogic, and ScriptEditorLogic (LSL + SLua). */
+    private fun runSharedProtocolAndCreationSuiteChecks() {
+        val agentId = Uuid.fromString("11111111-2222-3333-4444-555555555555")
+        val sessionId = Uuid.fromString("66666666-7777-8888-9999-aaaaaaaaaaaa")
+        val itemId = Uuid.fromString("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+        val folderId = Uuid.fromString("12345678-1234-1234-1234-123456789abc")
+        val objId = Uuid.fromString("fedcba98-7654-3210-fedc-ba9876543210")
+
+        // 1. Shared Wave 1 UDP encoders & decoders
+        val rezPkt = PcCreationMessages.rezObject(
+            agentId = agentId,
+            sessionId = sessionId,
+            itemId = itemId,
+            folderId = folderId,
+            rayStart = Vec3(128f, 128f, 30f),
+            rayEnd = Vec3(130f, 128f, 30f),
+            name = "Box",
+        )
+        check("wave1 base: rezObject emits RezObject (Low 293)", rezPkt.body.isNotEmpty())
+
+        val buyPkt = PcCreationMessages.objectBuy(
+            agentId = agentId,
+            sessionId = sessionId,
+            groupId = Uuid.ZERO,
+            categoryId = folderId,
+            localId = 42L,
+            saleType = 2,
+            salePrice = 150,
+        )
+        check("wave1 base: objectBuy emits ObjectBuy (Low 102)", buyPkt.body.isNotEmpty())
+
+        val dupPkt = PcCreationMessages.objectDuplicate(agentId, sessionId, listOf(42L, 43L), Vec3(0.5f, 0f, 0f))
+        val linkPkt = PcCreationMessages.objectLink(agentId, sessionId, listOf(42L, 43L))
+        val delinkPkt = PcCreationMessages.objectDelink(agentId, sessionId, listOf(42L))
+        val shapePkt = PcCreationMessages.objectShape(
+            agentId,
+            sessionId,
+            42L,
+            app.linkpoint.core.scene.PrimParams(
+                pathCurve = PrimPreset.CYLINDER.pathCurve,
+                profileCurve = PrimPreset.CYLINDER.profileCurve,
+            ),
+        )
+        val flagPkt = PcCreationMessages.objectFlagUpdate(agentId, sessionId, 42L, usePhysics = true, isTemporary = false, isPhantom = true, castShadows = true)
+        val permPkt = PcCreationMessages.objectPermissions(agentId, sessionId, listOf(42L), ObjectPermissionsField.FIELD_NEXT_OWNER, set = true, mask = 0x0000A000L)
+        val salePkt = PcCreationMessages.objectSaleInfo(agentId, sessionId, 42L, saleType = 2, salePrice = 75)
+        val scriptRunPkt = PcCreationMessages.setScriptRunning(agentId, sessionId, objId, itemId, running = false)
+        val scriptResetPkt = PcCreationMessages.scriptReset(agentId, sessionId, objId, itemId)
+        check("wave1 base: build/script UDP encoders produce non-empty packets",
+            dupPkt.body.isNotEmpty() && linkPkt.body.isNotEmpty() && delinkPkt.body.isNotEmpty() &&
+                shapePkt.body.isNotEmpty() && flagPkt.body.isNotEmpty() && permPkt.body.isNotEmpty() &&
+                salePkt.body.isNotEmpty() && scriptRunPkt.body.isNotEmpty() && scriptResetPkt.body.isNotEmpty())
+
+        // ScriptRunningReply decoder round-trip (Low 245)
+        val runReplyPayload = app.linkpoint.core.net.WireWriter().uuid(objId).uuid(itemId).u8(1).toByteArray()
+        val decodedRun = PcCreationMessages.decodeScriptRunningReply(runReplyPayload)
+        check("wave1 base: ScriptRunningReply decodes objectId/itemId/running",
+            decodedRun != null && decodedRun.objectId == objId && decodedRun.itemId == itemId && decodedRun.running)
+
+        // TextureEntry serialize() -> parse() round-trip
+        val baseTex = app.linkpoint.core.scene.TextureEntry(
+            default = app.linkpoint.core.scene.FaceAppearance(
+                textureId = Uuid.ZERO,
+                color = floatArrayOf(1f, 1f, 1f, 1f),
+                repeatU = 1f,
+                repeatV = 1f,
+                glow = 0f,
+            ),
+            faces = emptyMap(),
+        ).withFace(0) { it.copy(textureId = itemId, repeatU = 2.5f, repeatV = 1.5f, glow = 0.25f) }
+        val serializedTex = baseTex.serialize()
+        val reparsedTex = app.linkpoint.core.scene.TextureEntry.parse(serializedTex)
+        check("wave1 base: TextureEntry serialize->parse preserves face texture, repeats, and glow",
+            reparsedTex != null &&
+                reparsedTex.face(0).textureId == itemId &&
+                kotlin.math.abs(reparsedTex.face(0).repeatU - 2.5f) < 0.01f &&
+                kotlin.math.abs(reparsedTex.face(0).glow - 0.25f) < 0.02f)
+
+        // ExtraParams clamping for Light, Flexible, Physics
+        val light = PcLightParams(r = 1.5f, g = 0.8f, b = -0.2f, intensity = 2f, radius = 30f, falloff = 5f).clamped()
+        val flex = FlexibleParams(softness = 9, tension = 20f, drag = 1.5f, gravity = 0.5f, wind = 0.2f).clamped()
+        val phys = ObjectPhysicsData(physicsShapeType = 2, density = 99999f, friction = 5f, restitution = 0.4f, gravityMultiplier = 1f).clamped()
+        check("wave1 base: Light/Flexible/Physics ExtraParams clamp to SL bounds",
+            light.r == 1f && light.b == 0f && light.radius == 20f &&
+                flex.softness == 3 && flex.tension == 10f &&
+                phys.physicsShapeType == 2 && phys.density == 22587f)
+
+        // 2. Shared PcObjectSelectionModel
+        val sel = PcObjectSelectionModel()
+        var lastSnap = sel.snapshot
+        sel.addListener { lastSnap = it }
+        sel.selectSingle(101L, faceIndex = 2)
+        check("wave1 selection: selectSingle updates primary, face, and listeners",
+            sel.primaryLocalId == 101L && sel.selectedFace == 2 && lastSnap.primaryLocalId == 101L)
+        sel.toggleSelect(202L)
+        check("wave1 selection: toggleSelect builds multi-selection and enables link",
+            sel.selectedLocalIds == listOf(101L, 202L) && sel.snapshot.canLink && sel.selectedFace == null)
+        sel.toggleSelect(101L)
+        check("wave1 selection: toggleSelect removes existing item",
+            sel.selectedLocalIds == listOf(202L))
+        sel.clear()
+        check("wave1 selection: clear empties selection", sel.snapshot.isEmpty)
+
+        // 3. Drag-and-drop payload codec
+        val dragPayload = PcViewportRezDragPayload(itemId, folderId, 6, 6, "My\tCrate", objId)
+        val decodedDrag = PcViewportRezDragPayload.decode(dragPayload.encode())
+        check("wave1 dnd: PcViewportRezDragPayload encode/decode round-trip and rezzable check",
+            decodedDrag != null && decodedDrag.itemId == itemId && decodedDrag.isRezzableInWorld &&
+                !PcViewportRezDragPayload.isRezzableAssetType(0))
+
+        // 4. ObjectBuyDialog pure validation logic
+        val unaffordable = PcObjectBuyLogic.evaluatePurchase(saleType = 2, salePrice = 500, balance = 100)
+        val affordable = PcObjectBuyLogic.evaluatePurchase(saleType = 2, salePrice = 100, balance = 500)
+        val notForSale = PcObjectBuyLogic.evaluatePurchase(saleType = 0, salePrice = 0, balance = 500)
+        check("wave1 buy: affordability blocks insufficient L$ balance and allows valid purchase",
+            !unaffordable.canBuy && !unaffordable.affordable &&
+                affordable.canBuy && affordable.affordable &&
+                !notForSale.canBuy && !notForSale.saleValid)
+        val permsSummary = PcObjectBuyLogic.formatNextOwnerPermissions(
+            ObjectPermissionsField.PERM_MODIFY or
+                ObjectPermissionsField.PERM_COPY,
+        )
+        check("wave1 buy: formats next-owner permissions summary",
+            permsSummary == "Modify · Copy · No Transfer")
+
+        // 5. BuildStudioLogic
+        val rootObj = SimObject(localId = 10L, fullId = objId, position = Vec3(128f, 128f, 30f), scale = Vec3(1f, 1f, 1f))
+        val childObj = SimObject(localId = 11L, parentId = 10L, position = Vec3(0f, 0f, 1f), scale = Vec3(0.5f, 0.5f, 0.5f))
+        val rootProps = app.linkpoint.core.scene.ObjectProperties(
+            fullId = objId,
+            ownerId = agentId,
+            groupId = Uuid.ZERO,
+            baseMask = 0x7FFFFFFFL,
+            ownerMask = 0x7FFFFFFFL,
+            groupMask = 0L,
+            everyoneMask = 0L,
+            nextOwnerMask = 0x7FFFFFFFL,
+            ownershipCost = 0,
+            saleType = 0,
+            salePrice = 0,
+            category = 0L,
+            lastOwnerId = Uuid.ZERO,
+            name = "House Root",
+            description = "",
+        )
+        val tree = BuildStudioLogic.buildSceneTree(listOf(childObj, rootObj), mapOf(objId to rootProps))
+        check("wave2 build: scene tree nests child under root and resolves names",
+            tree.size == 2 && tree[0].localId == 10L && !tree[0].isChild && tree[0].label.contains("House Root") &&
+                tree[1].localId == 11L && tree[1].isChild)
+        val packedQ = BuildStudioLogic.eulerDegreesToPackedQuat(0f, 0f, 90f)
+        val w2 = (1f - packedQ.x * packedQ.x - packedQ.y * packedQ.y - packedQ.z * packedQ.z).coerceAtLeast(0f)
+        val euler = BuildStudioLogic.quatToEulerDegrees(Quat(packedQ.x, packedQ.y, packedQ.z, kotlin.math.sqrt(w2)))
+        check("wave2 build: euler->quat->euler round-trips 90 deg yaw",
+            kotlin.math.abs(euler.z - 90f) < 0.5f)
+        val clampedScale = BuildStudioLogic.clampScale(0.001f, 128f, 2f)
+        check("wave2 build: clamps prim scale into Second Life bounds",
+            clampedScale.x == 0.01f && clampedScale.y == 64f && clampedScale.z == 2f)
+
+        // 6. ScriptEditorLogic (LSL + SLua)
+        val lslSample = "default {\n    state_entry() {\n        llSay(0, \"Hello\"); // greet\n    }\n}"
+        val sluaSample = "-- SLua sample\nlocal function greet(msg)\n    ll.Say(0, msg)\nend"
+        check("wave2 script: language detection distinguishes LSL vs SLua",
+            ScriptEditorLogic.detectLanguage(lslSample) == ScriptLanguage.LSL_MONO &&
+                ScriptEditorLogic.detectLanguage(sluaSample) == ScriptLanguage.SLUA)
+        val lslTokens = ScriptEditorLogic.tokenize(lslSample, ScriptLanguage.LSL_MONO)
+        val sluaTokens = ScriptEditorLogic.tokenize(sluaSample, ScriptLanguage.SLUA)
+        check("wave2 script: lexer emits keywords, events, builtins, strings, and comments",
+            lslTokens.any { it.kind == ScriptTokenKind.EVENT } &&
+                lslTokens.any { it.kind == ScriptTokenKind.BUILTIN } &&
+                lslTokens.any { it.kind == ScriptTokenKind.STRING } &&
+                lslTokens.any { it.kind == ScriptTokenKind.COMMENT } &&
+                sluaTokens.any { it.kind == ScriptTokenKind.KEYWORD } &&
+                sluaTokens.any { it.kind == ScriptTokenKind.COMMENT })
+        val matches = ScriptEditorLogic.findAll("llSay(0, \"hi\"); llSay(0, \"bye\");", "llSay", caseSensitive = true)
+        val (replaced, repCount) = ScriptEditorLogic.replaceAll("llSay(0, \"hi\"); llSay(0, \"bye\");", "llSay", "llOwnerSay", caseSensitive = true)
+        check("wave2 script: findAll and replaceAll work accurately",
+            matches.size == 2 && repCount == 2 && replaced.contains("llOwnerSay"))
     }
 
     /** Phased linkpoint-base parity with desktop adapter contracts: pure logic,

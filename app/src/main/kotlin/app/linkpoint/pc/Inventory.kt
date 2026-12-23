@@ -486,12 +486,24 @@ private val INVENTORY_DRAG_FLAVOR = DataFlavor(
 
 private class InventoryPayloadTransferable(
     private val payload: PcInventoryDragPayload,
+    private val rezPayload: PcViewportRezDragPayload? = null,
 ) : Transferable {
-    override fun getTransferDataFlavors(): Array<DataFlavor> = arrayOf(INVENTORY_DRAG_FLAVOR)
-    override fun isDataFlavorSupported(flavor: DataFlavor): Boolean = flavor == INVENTORY_DRAG_FLAVOR
-    override fun getTransferData(flavor: DataFlavor): Any {
-        if (flavor != INVENTORY_DRAG_FLAVOR) throw UnsupportedFlavorException(flavor)
-        return payload
+    override fun getTransferDataFlavors(): Array<DataFlavor> =
+        if (rezPayload != null) {
+            arrayOf(INVENTORY_DRAG_FLAVOR, PcViewportRezDragPayload.FLAVOR, DataFlavor.stringFlavor)
+        } else {
+            arrayOf(INVENTORY_DRAG_FLAVOR)
+        }
+
+    override fun isDataFlavorSupported(flavor: DataFlavor): Boolean =
+        flavor == INVENTORY_DRAG_FLAVOR ||
+            (rezPayload != null && (flavor == PcViewportRezDragPayload.FLAVOR || flavor == DataFlavor.stringFlavor))
+
+    override fun getTransferData(flavor: DataFlavor): Any = when {
+        flavor == INVENTORY_DRAG_FLAVOR -> payload
+        rezPayload != null && flavor == PcViewportRezDragPayload.FLAVOR -> rezPayload
+        rezPayload != null && flavor == DataFlavor.stringFlavor -> rezPayload.encode()
+        else -> throw UnsupportedFlavorException(flavor)
     }
 }
 
@@ -538,6 +550,7 @@ object PcInventoryFavourites {
 class InventoryPanel(
     private val session: ViewerSession,
     private val http: Http? = null,
+    private val onEditScript: ((InventoryItem) -> Unit)? = null,
     private val sessionId: Uuid? = null,
     private val seedCapability: String? = null,
     private val soundPreviewController: PcSoundPreviewController? = null,
@@ -608,6 +621,7 @@ class InventoryPanel(
     private val textureFetcher: TextureFetcher? =
         http?.let { TextureFetcher(it, panelScope, capability = { session.capabilities.value["GetTexture"] }) }
     private val unpackButton = JButton(PcStrings.desktop("Unpack Box"))
+    private val editScriptButton = JButton(PcStrings.desktop("Edit Script"))
     private val unpackBannerLabel = PcAccessibleControls.accessibleStatusLabel(" ")
     private val unpackDismissButton = JButton(PcStrings.base("common.dismiss"))
     private val unpackBanner = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply {
@@ -772,6 +786,7 @@ class InventoryPanel(
         actions.add(restoreButton)
         actions.add(emptyTrashButton)
         actions.add(favouriteButton)
+        actions.add(editScriptButton)
         val south = JPanel(BorderLayout())
         south.add(unpackBanner, BorderLayout.NORTH)
         south.add(actions, BorderLayout.CENTER)
@@ -851,6 +866,12 @@ class InventoryPanel(
         shareButton.addActionListener { itemList.selectedValue?.let { openShareDialog(it) } }
         findOriginalButton.addActionListener { itemList.selectedValue?.let { findOriginalAndNavigate(it) } }
         unpackButton.addActionListener { onUnpackBox() }
+        editScriptButton.addActionListener {
+            val item = itemList.selectedValue ?: return@addActionListener
+            if (item.assetType == 10) {
+                onEditScript?.invoke(item)
+            }
+        }
         unpackDismissButton.addActionListener { unpackHost.dismiss() }
         favouriteButton.addActionListener {
             val items = itemList.selectedValuesList
@@ -1110,6 +1131,7 @@ class InventoryPanel(
         restoreButton.isEnabled = inTrashSelection
         emptyTrashButton.isEnabled = trashId != null
         unpackButton.isEnabled = selectedItems.size == 1 && item != null && PcInventoryActionLogic.isUnpackable(item)
+        editScriptButton.isEnabled = item != null && item.assetType == 10 && onEditScript != null
         val isWearableOrObj = item != null && (
             item.assetType == PcInventoryActionLogic.ASSET_CLOTHING ||
                 item.assetType == PcInventoryActionLogic.ASSET_BODY_PART ||
@@ -1132,6 +1154,10 @@ class InventoryPanel(
     }
 
     private fun activateItem(item: InventoryItem) {
+        if (item.assetType == 10 && onEditScript != null) {
+            onEditScript.invoke(item)
+            return
+        }
         when (PcInventoryActionLogic.primaryTapDecision(item)) {
             PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_TEXTURE_PREVIEW ->
                 openTexturePreview(item)
@@ -1542,12 +1568,14 @@ class InventoryPanel(
     }
 
     private fun createItemListTransferHandler(): TransferHandler = object : TransferHandler() {
-        override fun getSourceActions(c: JComponent): Int = MOVE
+        override fun getSourceActions(c: JComponent): Int = COPY_OR_MOVE
 
         override fun createTransferable(c: JComponent): Transferable? {
-            val ids = itemList.selectedValuesList.map { it.id }
-            if (ids.isEmpty()) return null
-            return InventoryPayloadTransferable(PcInventoryDragPayload(itemIds = ids))
+            val selected = itemList.selectedValuesList
+            if (selected.isEmpty()) return null
+            val ids = selected.map { it.id }
+            val rezPayload = selected.firstOrNull()?.let(PcViewportRezDragPayload::fromItem)
+            return InventoryPayloadTransferable(PcInventoryDragPayload(itemIds = ids), rezPayload)
         }
     }
 
