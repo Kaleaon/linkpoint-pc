@@ -26167,6 +26167,9 @@ object SelfTest {
                     script.contains("set MARKER=linkpoint-first-run-6.0.6.marker") &&
                     script.contains("if %WATCH% GEQ 60 goto watch_timeout") &&
                     script.contains(":watch_crashed") &&
+                    !script.contains("timeout /t") &&
+                    script.contains("ping -n 2 127.0.0.1 >nul") &&
+                    script.contains("(goto) 2>nul & del /F /Q \"%~f0\"") &&
                     !script.contains("del /F /Q \"linkpoint-update-6.0.6.zip\"")
             })
         o6("rollback script: waits on exact PID, mirror-restores app/ and runtime/ with robocopy /MIR plus explicit root copies, clears pending record, and has NO backup step and NO zip move",
@@ -26183,6 +26186,9 @@ object SelfTest {
                     script.contains("if %ERRORLEVEL% GEQ 8 goto copyretry") &&
                     script.contains("if %TRIES% GEQ 5 goto copyfailed") &&
                     script.contains("del /F /Q \"linkpoint-pending-update.txt\"") &&
+                    !script.contains("timeout /t") &&
+                    script.contains("ping -n 2 127.0.0.1 >nul") &&
+                    script.contains("(goto) 2>nul & del /F /Q \"%~f0\"") &&
                     !script.contains("backupfailed") && !script.contains("move /Y")
             })
         o6("attempt counter: stamps only an unverified launch OF the pending version, increments per launch, and leaves other states untouched",
