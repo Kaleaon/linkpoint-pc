@@ -161,14 +161,24 @@ inline bool hasUnnumberedFormatSpecifier(std::string_view text) {
         if (text[i] != '%') continue;
         if (i + 1 >= text.size()) return false;
         const char next = text[i + 1];
-        if (next == '%') { ++i; continue; }
-        if (next >= '0' && next <= '9') continue;  // numbered
+        if (next == '%') {
+            ++i;
+            continue;
+        }
+        if (next >= '0' && next <= '9') continue; // numbered
         switch (next) {
-            case 's': case 'd': case 'f': case 'o': case 'x':
-            case 'e': case 'g': case 'a': case 'c':
-                return true;
-            default:
-                break;
+        case 's':
+        case 'd':
+        case 'f':
+        case 'o':
+        case 'x':
+        case 'e':
+        case 'g':
+        case 'a':
+        case 'c':
+            return true;
+        default:
+            break;
         }
     }
     return false;
@@ -215,7 +225,10 @@ inline std::optional<std::string> androidFormatToWinUi(
     std::string_view text) {
     std::string out;
     for (std::size_t i = 0; i < text.size();) {
-        if (text[i] != '%') { out += text[i++]; continue; }
+        if (text[i] != '%') {
+            out += text[i++];
+            continue;
+        }
         if (i + 1 < text.size() && text[i + 1] == '%') {
             out += '%';
             i += 2;
@@ -237,14 +250,14 @@ inline std::optional<std::string> androidFormatToWinUi(
         out += '{';
         out += std::to_string(index - 1);
         out += '}';
-        i = j + 2;  // skip $ and conversion char
+        i = j + 2; // skip $ and conversion char
     }
     return out;
 }
 
 // ---- Catalog validation -------------------------------------
 struct CatalogEntry {
-    std::string domain;   // e.g. strings_shell.xml / strings.xml
+    std::string domain; // e.g. strings_shell.xml / strings.xml
     std::string key;
     std::string text;
     bool formatted = true;
@@ -317,24 +330,106 @@ inline CatalogVerdict validateCatalog(
 // ---- Coverage guardrail -------------------------------------
 inline const std::set<std::string>& exemptExactTokens() {
     static const std::set<std::string> tokens = {
-        "L$", "FPS", "HUD", "GLES", "PBR", "UUID", "SLURL",
-        "MCP", "AO", "RLVa", "EEP", "BOM", "LSL", "LOD",
-        "VRAM", "RGB", "XYZ", "X", "Y", "Z", "W", "2D", "3D",
-        "360\xC2\xB0", "UI", "IM", "ID", "IP", "URL", "HTTP",
-        "HTTPS", "UDP", "TCP", "DNS", "API", "JSON", "GLSL",
-        "GLB", "DAE", "PNG", "JPEG", "J2K", "WAV", "OGG",
-        "BVH", "ANIM", "COLLADA", "glTF", "MFA", "TOTP",
-        "1x", "2x", "4x", "MS", "KB", "MB", "GB", "Hz", "dB",
-        "m", "km", "s", "A", "B", "C", "D", "L1", "L2", "R1",
-        "R2", "LB", "RB", "LT", "RT", "D-Pad", "L3", "R3",
-        "Start", "Select",
+        "L$",
+        "FPS",
+        "HUD",
+        "GLES",
+        "PBR",
+        "UUID",
+        "SLURL",
+        "MCP",
+        "AO",
+        "RLVa",
+        "EEP",
+        "BOM",
+        "LSL",
+        "LOD",
+        "VRAM",
+        "RGB",
+        "XYZ",
+        "X",
+        "Y",
+        "Z",
+        "W",
+        "2D",
+        "3D",
+        "360\xC2\xB0",
+        "UI",
+        "IM",
+        "ID",
+        "IP",
+        "URL",
+        "HTTP",
+        "HTTPS",
+        "UDP",
+        "TCP",
+        "DNS",
+        "API",
+        "JSON",
+        "GLSL",
+        "GLB",
+        "DAE",
+        "PNG",
+        "JPEG",
+        "J2K",
+        "WAV",
+        "OGG",
+        "BVH",
+        "ANIM",
+        "COLLADA",
+        "glTF",
+        "MFA",
+        "TOTP",
+        "1x",
+        "2x",
+        "4x",
+        "MS",
+        "KB",
+        "MB",
+        "GB",
+        "Hz",
+        "dB",
+        "m",
+        "km",
+        "s",
+        "A",
+        "B",
+        "C",
+        "D",
+        "L1",
+        "L2",
+        "R1",
+        "R2",
+        "LB",
+        "RB",
+        "LT",
+        "RT",
+        "D-Pad",
+        "L3",
+        "R3",
+        "Start",
+        "Select",
     };
     return tokens;
 }
 inline const std::set<std::string>& exemptUnits() {
     static const std::set<std::string> units = {
-        "m", "s", "ms", "px", "dp", "KB", "MB", "GB", "FPS",
-        "Hz", "dB", "x", "X", "Y", "Z", "L",
+        "m",
+        "s",
+        "ms",
+        "px",
+        "dp",
+        "KB",
+        "MB",
+        "GB",
+        "FPS",
+        "Hz",
+        "dB",
+        "x",
+        "X",
+        "Y",
+        "Z",
+        "L",
     };
     return units;
 }
@@ -392,7 +487,12 @@ inline CoverageVerdict coverageVerdict(int localizedCalls,
 }
 
 // ---- Plurals + fallback -------------------------------------
-enum class PluralCategory { Zero, One, Two, Few, Many, Other };
+enum class PluralCategory { Zero,
+                            One,
+                            Two,
+                            Few,
+                            Many,
+                            Other };
 
 // CLDR cardinal rules for the locales in play: en one iff
 // n==1; fr one iff n==0 or 1; ja always other. Unknown
@@ -412,12 +512,18 @@ inline PluralCategory selectPluralCategory(
 }
 inline std::string_view pluralCategoryName(PluralCategory c) {
     switch (c) {
-        case PluralCategory::Zero: return "zero";
-        case PluralCategory::One: return "one";
-        case PluralCategory::Two: return "two";
-        case PluralCategory::Few: return "few";
-        case PluralCategory::Many: return "many";
-        case PluralCategory::Other: return "other";
+    case PluralCategory::Zero:
+        return "zero";
+    case PluralCategory::One:
+        return "one";
+    case PluralCategory::Two:
+        return "two";
+    case PluralCategory::Few:
+        return "few";
+    case PluralCategory::Many:
+        return "many";
+    case PluralCategory::Other:
+        return "other";
     }
     return "other";
 }
@@ -505,31 +611,25 @@ inline SelfTestResult localizationCatalogSelfTest() {
 
     // Catalog validation.
     std::vector<CatalogEntry> good;
-    good.push_back({"strings_shell.xml", "a_key", "Hi %1$s",
-                    true, false, {}});
-    good.push_back({"strings_world.xml", "world_gesture_step_count",
-                    "%1$d steps", true, true, {"one", "other"}});
-    good.push_back({"strings_settings.xml", "pct_key",
-                    "below 10% free", false, false, {}});
+    good.push_back({"strings_shell.xml", "a_key", "Hi %1$s", true, false, {}});
+    good.push_back({"strings_world.xml", "world_gesture_step_count", "%1$d steps", true, true, {"one", "other"}});
+    good.push_back({"strings_settings.xml", "pct_key", "below 10% free", false, false, {}});
     check(validateCatalog(good, false).ok);
     std::vector<CatalogEntry> dup = good;
-    dup.push_back({"strings.xml", "a_key", "again", true,
-                   false, {}});
+    dup.push_back({"strings.xml", "a_key", "again", true, false, {}});
     check(!validateCatalog(dup, false).ok);
     std::vector<CatalogEntry> badPlural;
-    badPlural.push_back({"strings_social.xml", "p_key", "%1$d",
-                         true, true, {"other"}});
+    badPlural.push_back({"strings_social.xml", "p_key", "%1$d", true, true, {"other"}});
     check(!validateCatalog(badPlural, false).ok);
     std::vector<CatalogEntry> badFmt;
-    badFmt.push_back({"strings_shell.xml", "f_key", "Hi %s",
-                      true, false, {}});
+    badFmt.push_back({"strings_shell.xml", "f_key", "Hi %s", true, false, {}});
     check(!validateCatalog(badFmt, false).ok);
-    check(!validateCatalog(good, true).ok);  // floors unmet
+    check(!validateCatalog(good, true).ok); // floors unmet
 
     // Coverage guardrail + exemptions.
     check(coverageVerdict(950, 50, 55).ok);
     check(!coverageVerdict(949, 51, 55).ok);
-    check(!coverageVerdict(100, 0, 54).ok);   // file floor
+    check(!coverageVerdict(100, 0, 54).ok); // file floor
     check(!coverageVerdict(0, 0, 60).ok);
     check(!isNonExemptEnglishLiteral("L$", false));
     check(!isNonExemptEnglishLiteral("RLVa", false));
@@ -567,4 +667,4 @@ inline SelfTestResult localizationCatalogSelfTest() {
     return r;
 }
 
-}  // namespace linkpoint::localization_catalog
+} // namespace linkpoint::localization_catalog

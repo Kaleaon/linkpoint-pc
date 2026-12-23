@@ -4,7 +4,6 @@ import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Container
 import java.awt.Dimension
-import java.awt.FlowLayout
 import java.awt.Font
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
@@ -226,7 +225,7 @@ class PcPreferenceSectionBuilder {
                         p.width - ins.left - ins.right - 16
                     } ?: 0
                     val targetWidth = if (parentWidth > 120) parentWidth else 420
-                    val rootView = (getUI() as? javax.swing.plaf.TextUI)?.getRootView(this)
+                    val rootView = getUI()?.getRootView(this)
                     if (rootView != null) {
                         rootView.setSize(targetWidth.toFloat(), Float.MAX_VALUE)
                         val prefH = kotlin.math.ceil(

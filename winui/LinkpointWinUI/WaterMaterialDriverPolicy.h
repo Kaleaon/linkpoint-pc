@@ -81,11 +81,12 @@ inline constexpr TextureHandle kWhiteTexture = -1;
 inline constexpr TextureHandle kWhiteCubemap = -2;
 
 enum class SamplerKind {
-    MaterialsSampler,  // materials.sampler (normal/env maps)
-    ClampLinear,       // materials.clampLinearSampler (refraction)
+    MaterialsSampler, // materials.sampler (normal/env maps)
+    ClampLinear,      // materials.clampLinearSampler (refraction)
 };
 
-enum class Target { Water, Underwater };
+enum class Target { Water,
+                    Underwater };
 
 enum class ActionKind {
     SetFloat,
@@ -93,20 +94,20 @@ enum class ActionKind {
     SetVec3,
     SetVec4,
     BindSampler,
-    AtmosphereUniforms,  // setAtmosphereUniforms(waterMi, sample)
-    ApplyDisplacers,     // materials.applyDisplacers(waterMi, cuts)
-    SwapMaterial,        // setMaterialInstanceAt(inst, 0, mi)
-    DestroyInstance,     // engine.destroyMaterialInstance(mi)
+    AtmosphereUniforms, // setAtmosphereUniforms(waterMi, sample)
+    ApplyDisplacers,    // materials.applyDisplacers(waterMi, cuts)
+    SwapMaterial,       // setMaterialInstanceAt(inst, 0, mi)
+    DestroyInstance,    // engine.destroyMaterialInstance(mi)
 };
 
 struct Action {
     ActionKind kind = ActionKind::SetFloat;
     Target target = Target::Water;
-    std::string_view name;                 // uniform name, when any
+    std::string_view name; // uniform name, when any
     std::array<float, 4> values{0, 0, 0, 0};
-    TextureHandle texture = kNoTexture;    // BindSampler only
+    TextureHandle texture = kNoTexture; // BindSampler only
     SamplerKind sampler = SamplerKind::MaterialsSampler;
-    int count = 0;                         // ApplyDisplacers cut count
+    int count = 0; // ApplyDisplacers cut count
 };
 
 struct Uuid {
@@ -116,7 +117,8 @@ struct Uuid {
     bool operator!=(const Uuid& o) const { return !(*this == o); }
 };
 
-enum class DisplacerTarget { Region, Prims };
+enum class DisplacerTarget { Region,
+                             Prims };
 
 // ---- WaterSurfaceParams (field-for-field, defaults exact) ----
 
@@ -153,7 +155,7 @@ struct WaterSurfaceParams {
     bool dynamicWaves = true;
     float caustics = 0.0f;
     bool volumetricLighting = false;
-    int displacerCount = 0;  // displacers list, geometry stays core-side
+    int displacerCount = 0; // displacers list, geometry stays core-side
     DisplacerTarget displacerTarget = DisplacerTarget::Region;
 
     Uuid resolvedNormalMapNext() const {
@@ -172,23 +174,23 @@ struct EnvSampleSlice {
 
 // Core-resolved values injected per sync (never reinvented).
 struct ResolvedDerived {
-    float roughness = 0;       // WaterGlint.glintRoughness(blur)
-    float reflectionLod = 0;   // WaterGlint.probeLod(rough, levels)
-    std::array<float, 3> specular{0, 0, 0};  // WaterGlint.waterSpecular
-    float refractionOffset = 0;              // WaterPrimRefraction.resolve
-    std::optional<float> refractionEta;      // null writes 0
+    float roughness = 0;                    // WaterGlint.glintRoughness(blur)
+    float reflectionLod = 0;                // WaterGlint.probeLod(rough, levels)
+    std::array<float, 3> specular{0, 0, 0}; // WaterGlint.waterSpecular
+    float refractionOffset = 0;             // WaterPrimRefraction.resolve
+    std::optional<float> refractionEta;     // null writes 0
     float refractionDispersion = 0;
     float refractionDepthMeters = 0;
-    float underwaterFogDensity = 0;  // WaterFog.modified...(..., true)
-    float fogKS = 0;                 // WaterFog.waterFogKS(lightDirZ)
-    int displacerCutCount = 0;       // cutsForLevel(...) result size
+    float underwaterFogDensity = 0; // WaterFog.modified...(..., true)
+    float fogKS = 0;                // WaterFog.waterFogKS(lightDirZ)
+    int displacerCutCount = 0;      // cutsForLevel(...) result size
 };
 
 // resolveWaterNormalBind outcome + gpuTextures readiness.
 struct NormalBindInput {
-    TextureHandle currentTexture = kNoTexture;  // gpuTextures.get(current)
-    TextureHandle nextTexture = kNoTexture;     // gpuTextures.get(next)
-    bool useNormalMap = false;                  // bind.useNormalMap
+    TextureHandle currentTexture = kNoTexture; // gpuTextures.get(current)
+    TextureHandle nextTexture = kNoTexture;    // gpuTextures.get(next)
+    bool useNormalMap = false;                 // bind.useNormalMap
     Uuid bindCurrentId{};
     Uuid bindNextId{};
 };
@@ -520,8 +522,8 @@ struct RegionWaterInputs {
     Uuid normalMapNext{};
     float waterBlend = 0;
     double blurMultiplier = 0;
-    float scaleAbove = 0;  // refractionAbove
-    float scaleBelow = 0;  // refractionBelow
+    float scaleAbove = 0; // refractionAbove
+    float scaleBelow = 0; // refractionBelow
     int displacerCount = 0;
 };
 
@@ -565,7 +567,7 @@ struct PrimWaterInputs {
     float fogModifier = 0;
     float fresnelScale = 0;
     float fresnelOffset = 0;
-    float scaledTimeSeconds = 0;  // WaterPrimWind.scaledTime(...)
+    float scaledTimeSeconds = 0; // WaterPrimWind.scaledTime(...)
     float pixelAngle = 0;
     float waterLevel = 0;
     std::array<float, 2> largeDirection{0, 0};
@@ -628,7 +630,8 @@ inline WaterSurfaceParams primParams(const PrimWaterInputs& in) {
 
 // ---- WorldRenderer paired-bind dispatch -----------------------
 
-enum class WaterBindRecipient { Region, Prims };
+enum class WaterBindRecipient { Region,
+                                Prims };
 
 // bindWaterEnvironmentMap / bindWaterRefractionMap forward to
 // BOTH renderers, region first; each driver identity-gates, so
@@ -686,12 +689,21 @@ inline bool isDriverFile(std::string_view name) {
 
 // Water/underwater uniform names only the driver TU may write.
 inline constexpr std::array<std::string_view, 12> kGuardedUniforms{
-    "uNormalMap",   "uNormalMap2",    "uEnvironmentMap", "uRefractionMap",
-    "uUseNormalMap", "uUseEnvironmentMap", "uUseRefraction", "uCaustics",
-    "uDynamicWaves", "uVolumetric",   "uRefractionEta",  "uDisplacerCount",
+    "uNormalMap",
+    "uNormalMap2",
+    "uEnvironmentMap",
+    "uRefractionMap",
+    "uUseNormalMap",
+    "uUseEnvironmentMap",
+    "uUseRefraction",
+    "uCaustics",
+    "uDynamicWaves",
+    "uVolumetric",
+    "uRefractionEta",
+    "uDisplacerCount",
 };
 
-}  // namespace detail
+} // namespace detail
 
 inline GuardResult runWaterDriverGuard(const std::vector<SourceFile>& files) {
     GuardResult g;
@@ -834,7 +846,7 @@ inline SelfTestResult runWaterMaterialDriverPolicySelfTest() {
         check(d.initActions()[27].name == "uRefractionMap" &&
               d.initActions()[27].texture == 43 &&
               d.initActions()[27].sampler == SamplerKind::ClampLinear);
-        check(d.bindEnvironmentMap(42).empty());  // identity gate
+        check(d.bindEnvironmentMap(42).empty()); // identity gate
         check(d.bindRefractionMap(43).empty());
         const auto unbind = d.bindEnvironmentMap(kNoTexture);
         check(unbind.size() == 2 && unbind[0].texture == kWhiteCubemap &&
@@ -866,7 +878,7 @@ inline SelfTestResult runWaterMaterialDriverPolicySelfTest() {
         PrimWaterInputs in;
         in.normalMapId = Uuid{3, 3};
         const auto p = primParams(in);
-        check(p.resolvedNormalMapNext() == Uuid({3, 3}));  // single map
+        check(p.resolvedNormalMapNext() == Uuid({3, 3})); // single map
         check(p.waterBlend == 0.0f);
         check(p.displacerTarget == DisplacerTarget::Prims);
         check(p.dynamicWaves && !p.volumetricLighting);
@@ -897,20 +909,20 @@ inline SelfTestResult runWaterMaterialDriverPolicySelfTest() {
         p.volumetricLighting = true;
         ResolvedDerived der;
         der.roughness = 0.33f;
-        der.refractionEta.reset();  // null eta writes 0
+        der.refractionEta.reset(); // null eta writes 0
         der.underwaterFogDensity = 0.44f;
         der.displacerCutCount = 2;
-        NormalBindInput n;  // not ready, not used
+        NormalBindInput n; // not ready, not used
         const auto out = d.update(true, s, {1, 2, 3}, p, der, n, false);
         check(out[0].kind == ActionKind::AtmosphereUniforms);
         check(out[1].name == "uFogColor");
         check(find(out, "uSurfaceAmbient") != nullptr &&
-              find(out, "uSurfaceAmbient")->values[0] == 0.1f);  // moon
+              find(out, "uSurfaceAmbient")->values[0] == 0.1f); // moon
         check(find(out, "uDynamicWaves")->values[0] == 0.0f);
         check(find(out, "uCaustics")->values[0] == 0.7f);
         check(find(out, "uRoughness")->values[0] == 0.33f);
         check(find(out, "uRefractionEta")->values[0] == 0.0f);
-        check(countName(out, "uUseNormalMap") == 0);  // never enabled
+        check(countName(out, "uUseNormalMap") == 0); // never enabled
         int uw = 0;
         for (const Action& a : out) {
             if (a.target == Target::Underwater) ++uw;
@@ -920,7 +932,7 @@ inline SelfTestResult runWaterMaterialDriverPolicySelfTest() {
               0.44f);
         check(find(out, "uVolumetric", Target::Underwater)->values[0] ==
               1.0f);
-        check(countName(out, "uFogColor") == 2);  // both instances
+        check(countName(out, "uFogColor") == 2); // both instances
         bool swapped = false;
         for (const Action& a : out) {
             if (a.kind == ActionKind::SwapMaterial) swapped = true;
@@ -997,11 +1009,11 @@ inline SelfTestResult runWaterMaterialDriverPolicySelfTest() {
         (void)d.update(true, s, {0, 0, 0}, p, der, n, false);
         check(d.onBeforeDestroyTexture(99, kNoTexture).empty());
         const auto repl = d.onBeforeDestroyTexture(10, 12);
-        check(repl.size() == 2);  // both samplers rebind
+        check(repl.size() == 2); // both samplers rebind
         check(repl[0].texture == 12 && repl[1].texture == 12);
-        check(d.normalMapEnabled());  // replacement keeps path on
+        check(d.normalMapEnabled()); // replacement keeps path on
         const auto gone = d.onBeforeDestroyTexture(12, kNoTexture);
-        check(gone.size() == 3);  // white, white, use=0
+        check(gone.size() == 3); // white, white, use=0
         check(gone[0].texture == kWhiteTexture);
         check(gone[2].name == "uUseNormalMap" && gone[2].values[0] == 0.0f);
         check(!d.normalMapEnabled());
@@ -1054,4 +1066,4 @@ inline SelfTestResult runWaterMaterialDriverPolicySelfTest() {
     return r;
 }
 
-}  // namespace linkpoint::water_material_driver
+} // namespace linkpoint::water_material_driver

@@ -1,15 +1,16 @@
 package app.linkpoint.pc
 
+import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.env.Env
 import app.linkpoint.core.env.EnvSample
 import app.linkpoint.core.env.SkyState
 import app.linkpoint.core.env.Water
 import app.linkpoint.core.image.TextureData
+import app.linkpoint.core.scene.GrassScene
 import app.linkpoint.core.scene.LlMesh
 import app.linkpoint.core.scene.MeshFace
 import app.linkpoint.core.scene.PCode
-import app.linkpoint.core.scene.GrassScene
 import app.linkpoint.core.scene.ParticleScene
 import app.linkpoint.core.scene.PrimMesh
 import app.linkpoint.core.scene.PrimParams
@@ -18,12 +19,6 @@ import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.SimObject
 import app.linkpoint.core.scene.Vec3
 import app.linkpoint.core.terrain.TerrainComposition
-import java.nio.ByteBuffer
-import java.nio.FloatBuffer
-import java.nio.IntBuffer
-import java.util.Collections
-import java.util.IdentityHashMap
-import app.linkpoint.base.Uuid
 import org.lwjgl.BufferUtils
 import org.lwjgl.opengl.GL
 import org.lwjgl.opengl.GL11
@@ -36,6 +31,11 @@ import org.lwjgl.opengl.GL30
 import org.lwjgl.opengl.GL31
 import org.lwjgl.opengl.GL32
 import org.lwjgl.opengl.GL33
+import java.nio.ByteBuffer
+import java.nio.FloatBuffer
+import java.nio.IntBuffer
+import java.util.Collections
+import java.util.IdentityHashMap
 
 /**
  * The Milestone-3 OpenGL renderer. Everything here runs on the panel's render
@@ -4008,7 +4008,7 @@ class SceneRenderer(
         // Animesh rigged mesh path: evaluate independent skeleton pose via computeAnimeshPoseInto.
         val isAnimesh = o.isAnimeshRoot || (session != null && session.animesh.isAnimeshPart(o, session.scene))
         val firstSkin = faces.firstNotNullOfOrNull { it.skin }
-        val hasRiggedFaces = isAnimesh && firstSkin != null && faces.any { it.gpu.jbo != 0 && it.gpu.wbo != 0 }
+        val hasRiggedFaces = isAnimesh && faces.any { it.gpu.jbo != 0 && it.gpu.wbo != 0 }
         if (hasRiggedFaces && firstSkin != null && session != null && view != null && proj != null && sun != null && sunColor != null && ambient != null && fog != null) {
             val rootObj = session.scene.linkRoot(o) ?: o
             val rootId = rootObj.fullId
@@ -4705,7 +4705,7 @@ class SceneRenderer(
                     buf = BufferUtils.createByteBuffer(bytes.size)
                     uploadBuf = buf
                 }
-                val b = buf!!
+                val b = buf
                 b.clear()
                 b.put(bytes)
                 b.flip()

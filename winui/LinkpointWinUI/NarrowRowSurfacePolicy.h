@@ -108,12 +108,14 @@ enum class Surface {
 // Where a row's action controls live. BottomStrip is mandatory
 // for multi-action rows; Trailing is only for a single control
 // or the group badge row; None when the row has no actions.
-enum class ActionPlacement { None, Trailing, BottomStrip };
+enum class ActionPlacement { None,
+                             Trailing,
+                             BottomStrip };
 
 struct TextRule {
     int maxLines = 1;
-    bool ellipsis = true;   // WinUI TextTrimming=CharacterEllipsis
-    bool semibold = false;  // headline weight where PR68 pins it
+    bool ellipsis = true;  // WinUI TextTrimming=CharacterEllipsis
+    bool semibold = false; // headline weight where PR68 pins it
 };
 
 struct SurfaceSpec {
@@ -138,61 +140,61 @@ inline SurfaceSpec surfaceSpec(Surface surface) {
     SurfaceSpec s;
     s.surface = surface;
     switch (surface) {
-        case Surface::ChatIm:
-            s.headline = {1, true, true};
-            s.supporting = {1, true, false};
-            s.actions = ActionPlacement::Trailing;
-            break;
-        case Surface::ChatGroup:
-            s.headline = {1, true, true};
-            s.supporting = {1, true, false};
-            s.hasLeading = true;
-            s.actions = ActionPlacement::Trailing;  // badge row
-            s.stripSpacing = 6.0;  // badge-row spacing, PR68-pinned
-            break;
-        case Surface::PeopleFriends:
-            s.headline = {1, true, false};
-            s.supporting = {1, true, false};
-            s.hasLeading = true;  // presence dot
-            s.actions = ActionPlacement::BottomStrip;
-            s.stripPadStart = 32.0;
-            s.stripPadEnd = 12.0;
-            s.stripScrollable = true;
-            break;
-        case Surface::PeopleRadar:
-            s.headline = {1, true, false};  // bold iff selected
-            s.supporting = {2, true, false};
-            s.actions = ActionPlacement::BottomStrip;
-            s.stripPadStart = 8.0;
-            s.stripPadEnd = 8.0;
-            s.stripPadTop = 2.0;
-            s.stripPadBottom = 2.0;
-            s.stripScrollable = true;
-            break;
-        case Surface::MoreContacts:
-            s.headline = {1, true, false};
-            s.supporting = {2, true, false};
-            s.actions = ActionPlacement::Trailing;
-            break;
-        case Surface::MoreBlocked:
-            s.headline = {1, true, false};
-            s.supporting = {1, true, false};
-            s.actions = ActionPlacement::Trailing;
-            break;
-        case Surface::InfoObjects:
-            // Headline/supporting already ellipsised pre-PR68;
-            // PR68's change is the strip + button-label rules.
-            s.headline = {1, true, false};
-            s.supporting = {1, true, false};
-            s.actions = ActionPlacement::BottomStrip;
-            s.stripPadStart = 16.0;
-            s.stripPadEnd = 16.0;
-            s.stripPadBottom = 8.0;
-            s.stripSpacing = 8.0;  // was 6 in the trailing row
-            s.stripScrollable = true;
-            s.actionMinWidth = 48.0;
-            s.actionMinHeight = 48.0;
-            break;
+    case Surface::ChatIm:
+        s.headline = {1, true, true};
+        s.supporting = {1, true, false};
+        s.actions = ActionPlacement::Trailing;
+        break;
+    case Surface::ChatGroup:
+        s.headline = {1, true, true};
+        s.supporting = {1, true, false};
+        s.hasLeading = true;
+        s.actions = ActionPlacement::Trailing; // badge row
+        s.stripSpacing = 6.0;                  // badge-row spacing, PR68-pinned
+        break;
+    case Surface::PeopleFriends:
+        s.headline = {1, true, false};
+        s.supporting = {1, true, false};
+        s.hasLeading = true; // presence dot
+        s.actions = ActionPlacement::BottomStrip;
+        s.stripPadStart = 32.0;
+        s.stripPadEnd = 12.0;
+        s.stripScrollable = true;
+        break;
+    case Surface::PeopleRadar:
+        s.headline = {1, true, false}; // bold iff selected
+        s.supporting = {2, true, false};
+        s.actions = ActionPlacement::BottomStrip;
+        s.stripPadStart = 8.0;
+        s.stripPadEnd = 8.0;
+        s.stripPadTop = 2.0;
+        s.stripPadBottom = 2.0;
+        s.stripScrollable = true;
+        break;
+    case Surface::MoreContacts:
+        s.headline = {1, true, false};
+        s.supporting = {2, true, false};
+        s.actions = ActionPlacement::Trailing;
+        break;
+    case Surface::MoreBlocked:
+        s.headline = {1, true, false};
+        s.supporting = {1, true, false};
+        s.actions = ActionPlacement::Trailing;
+        break;
+    case Surface::InfoObjects:
+        // Headline/supporting already ellipsised pre-PR68;
+        // PR68's change is the strip + button-label rules.
+        s.headline = {1, true, false};
+        s.supporting = {1, true, false};
+        s.actions = ActionPlacement::BottomStrip;
+        s.stripPadStart = 16.0;
+        s.stripPadEnd = 16.0;
+        s.stripPadBottom = 8.0;
+        s.stripSpacing = 8.0; // was 6 in the trailing row
+        s.stripScrollable = true;
+        s.actionMinWidth = 48.0;
+        s.actionMinHeight = 48.0;
+        break;
     }
     return s;
 }
@@ -216,8 +218,12 @@ inline ActionPlacement placementForActionCount(int actionCount,
 // --- PR68 text / presence rules ----------------------------------
 // Em dash U+2014, written as UTF-8 bytes so the source stays
 // ASCII (MSVC /utf-8 concern, cf. sweep encoding check).
-inline const char* emDash() { return "\xE2\x80\x94"; }
-inline const char* middleDot() { return "\xC2\xB7"; }
+inline const char* emDash() {
+    return "\xE2\x80\x94";
+}
+inline const char* middleDot() {
+    return "\xC2\xB7";
+}
 
 // Chat IM headline: name, with " · Blocked" appended when blocked.
 inline std::string chatImHeadline(const std::string& name, bool blocked) {
@@ -255,7 +261,9 @@ inline std::string peopleHeadline(const std::optional<std::string>& name) {
 // secondary container at 0.45 alpha iff selected, else
 // transparent. Alpha is the pinned value; colour resolution is
 // the shell theme's job.
-inline bool radarHeadlineBold(bool isSelected) { return isSelected; }
+inline bool radarHeadlineBold(bool isSelected) {
+    return isSelected;
+}
 inline double radarContainerAlpha(bool isSelected) {
     return isSelected ? 0.45 : 0.0;
 }
@@ -287,22 +295,22 @@ inline std::string objectsActionLabel(
 inline std::vector<const char*> preservedAutomationIdPrefixes(
     Surface surface) {
     switch (surface) {
-        case Surface::PeopleFriends:
-            return {"friend_offer_tp_", "friend_request_tp_",
-                    "friend_remove_", "friend_block_"};
-        case Surface::PeopleRadar:
-            return {"radar_row_", "radar_row_tp_", "radar_block_"};
-        case Surface::ChatGroup:
-            return {"group_chat_item_"};
-        case Surface::MoreContacts:
-            return {"contact_open_profile_"};
-        case Surface::MoreBlocked:
-            return {"blocked_unblock_"};
-        case Surface::InfoObjects:
-            return {"objects_row_", "objects_touch_", "objects_stand_",
-                    "objects_sit_"};
-        case Surface::ChatIm:
-            return {};
+    case Surface::PeopleFriends:
+        return {"friend_offer_tp_", "friend_request_tp_",
+                "friend_remove_", "friend_block_"};
+    case Surface::PeopleRadar:
+        return {"radar_row_", "radar_row_tp_", "radar_block_"};
+    case Surface::ChatGroup:
+        return {"group_chat_item_"};
+    case Surface::MoreContacts:
+        return {"contact_open_profile_"};
+    case Surface::MoreBlocked:
+        return {"blocked_unblock_"};
+    case Surface::InfoObjects:
+        return {"objects_row_", "objects_touch_", "objects_stand_",
+                "objects_sit_"};
+    case Surface::ChatIm:
+        return {};
     }
     return {};
 }
@@ -434,7 +442,7 @@ inline SelfTestResult runNarrowRowSurfacePolicySelfTest() {
     check(chatGroupHeadline("") == emDash());
     check(chatGroupHeadline("  ") == emDash());
     check(chatGroupHeadline("Builders") == "Builders");
-    check(!chatGroupTrailingPresent(0, false));  // empty row absent
+    check(!chatGroupTrailingPresent(0, false)); // empty row absent
     check(chatGroupTrailingPresent(1, false));
     check(chatGroupTrailingPresent(0, true));
     check(groupNoticeLabel(1) == "1 notice");
@@ -551,8 +559,8 @@ inline SelfTestResult runNarrowRowSurfacePolicySelfTest() {
         auto l = measureSafeListRow(RowSpec{}, {0, inf, 0, inf},
                                     SlotSize{24, 24}, {140, 36},
                                     SlotSize{80, 48});
-        check(l.layoutWidth == 300);   // 16+24+12+140+12+80+16
-        check(l.layoutHeight == 68);   // max(56, 48+20)
+        check(l.layoutWidth == 300); // 16+24+12+140+12+80+16
+        check(l.layoutHeight == 68); // max(56, 48+20)
         auto t = measureSafeListRow(RowSpec{}, {360, 360, 40, 40},
                                     SlotSize{24, 24}, {140, 36},
                                     SlotSize{80, 48});
@@ -572,4 +580,4 @@ inline SelfTestResult runNarrowRowSurfacePolicySelfTest() {
     return r;
 }
 
-}  // namespace linkpoint::narrow_row_surface
+} // namespace linkpoint::narrow_row_surface
