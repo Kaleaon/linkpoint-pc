@@ -12,3 +12,8 @@ struct App : AppT<App> {
     winrt::Microsoft::UI::Xaml::Window window{nullptr};
 };
 }
+
+namespace winrt::LinkpointWinUI::factory_implementation {
+struct App : AppT<App, implementation::App> {
+};
+}

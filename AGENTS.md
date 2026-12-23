@@ -137,6 +137,9 @@ python3 winui/generate_resw.py --check-only --base-seed ../base-seed
 
 # 8. Generated canonical design tokens check against canonical-tokens.json
 python3 tools/generate-design-tokens.py --check-only
+
+# 9. Benchmark budget evaluator unit tests
+python3 -m unittest tools/test_evaluate_benchmarks.py
 ```
 
 ---
@@ -150,6 +153,16 @@ BASE_SEED=/path/to/linkpoint-base \
 KOTLINC=/path/to/kotlinc/bin/kotlinc \
 JAVA_HOME=/path/to/jdk-21 \
 bash app/build.sh
+
+# Build, run selftest, collect median-of-N JVM benchmarks, and enforce budgets:
+BASE_SEED=/path/to/linkpoint-base \
+KOTLINC=/path/to/kotlinc/bin/kotlinc \
+JAVA_HOME=/path/to/jdk-21 \
+bash app/build.sh --benchmark --benchmark-out /tmp/jvm-benchmark.json
+python3 tools/evaluate-benchmarks.py \
+  --budgets benchmarks/budgets.json \
+  --report /tmp/jvm-benchmark.json \
+  --measure-size app_jar_mb=app/build/linkpoint-pc.jar
 ```
 
 ### Environment Variables (`app/build.sh`)
@@ -170,11 +183,18 @@ bash app/build.sh
 Matches the `build-and-selftest-windows` job in `.github/workflows/ci.yml` (including the scoped Kotlin warning-as-error gate for `app/src/main/kotlin/`):
 
 ```powershell
-# Build and run the full selftest on Windows (JDK 21 + kotlinc 2.4.21)
-& app\build-windows.ps1 -BaseSeed "<path>\linkpoint-base" -KotlincHome "<path>\kotlinc"
+# Build, run the full selftest, and collect JVM benchmarks on Windows (JDK 21 + kotlinc 2.4.21)
+& app\build-windows.ps1 -BaseSeed "<path>\linkpoint-base" -KotlincHome "<path>\kotlinc" `
+  -RunBenchmark -BenchmarkOut "benchmark-reports-windows\jvm-benchmark-windows.json"
 
 # Verify NTFS AtomicFiles and apply-update.bat staging/rollback on Windows
 & tools\verify-windows-bridge.ps1
+
+# Enforce Windows JVM benchmark and JAR size budgets
+python tools\evaluate-benchmarks.py `
+  --budgets benchmarks\budgets.json `
+  --report "benchmark-reports-windows\jvm-benchmark-windows.json" `
+  --measure-size "app_jar_mb=app\build\linkpoint-pc.jar"
 ```
 
 ---

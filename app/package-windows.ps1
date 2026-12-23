@@ -123,10 +123,12 @@ $CdsWorkDir = Join-Path $DistDir "appcds-work"
 if (Test-Path $DistDir) { Remove-Item -Recurse -Force $DistDir }
 New-Item -ItemType Directory -Force $InputDir, $CdsWorkDir | Out-Null
 
-# jpackage input: the app jar, native XInput DLL, and every dependency jar, flat.
-Copy-Item (Join-Path $AppDir "build\linkpoint-pc.jar") $InputDir
+# jpackage input: the app jar, every dependency jar, and the native XInput bridge DLL, flat.
 $xinputDll = Join-Path $AppDir "build\linkpoint-xinput.dll"
-if (-not (Test-Path $xinputDll)) { throw "Native XInput DLL not found: $xinputDll (run app/build-windows.ps1 first)" }
+if (-not (Test-Path $xinputDll)) {
+    throw "Native XInput bridge DLL not found: $xinputDll (run app/build-windows.ps1 first)"
+}
+Copy-Item (Join-Path $AppDir "build\linkpoint-pc.jar") $InputDir
 Copy-Item $xinputDll $InputDir
 Get-ChildItem (Join-Path $AppDir ".deps\*.jar") | Copy-Item -Destination $InputDir
 
@@ -186,7 +188,7 @@ foreach ($requiredMod in @("java.desktop", "jdk.crypto.ec", "java.xml", "java.ne
     --main-jar linkpoint-pc.jar `
     --main-class app.linkpoint.pc.MainKt `
     --java-options "-Duser.dir=`$APPDIR\.." `
-    --java-options "-Djava.library.path=`$APPDIR" `
+    --java-options "-Djava.library.path=`$APPDIR;`$APPDIR\.." `
     --java-options "-Xshare:auto" `
     --java-options "-XX:SharedArchiveFile=`$APPDIR\linkpoint-pc.jsa" `
     --vendor "Linkpoint" `
@@ -194,6 +196,8 @@ foreach ($requiredMod in @("java.desktop", "jdk.crypto.ec", "java.xml", "java.ne
 if ($LASTEXITCODE -ne 0) { throw "jpackage failed ($LASTEXITCODE)" }
 $appExe = Join-Path $ImageDir "LinkpointPC.exe"
 if (-not (Test-Path $appExe)) { throw "LinkpointPC.exe was not produced" }
+$packagedXinputDll = Join-Path $ImageDir "app\linkpoint-xinput.dll"
+if (-not (Test-Path $packagedXinputDll)) { throw "Packaged app\linkpoint-xinput.dll was not produced" }
 
 # Generate a deterministic, install-path-portable static AppCDS archive
 # (app\linkpoint-pc.jsa) using the packaged trimmed runtime so cold launches
@@ -251,9 +255,10 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Host "AppCDS archive ready: $cdsArchivePath ($([math]::Round((Get-Item $cdsArchivePath).Length / 1MB, 2)) MB, $($portableClasses.Count) classes)"
 
-# Sign LinkpointPC.exe before packaging the zip and per-user installer so
-# both distribution channels carry the signed application binary.
+# Sign LinkpointPC.exe and linkpoint-xinput.dll before packaging the zip and
+# per-user installer so both distribution channels carry signed binaries.
 Invoke-AuthenticodeSign -FilePath $appExe @SignParams
+Invoke-AuthenticodeSign -FilePath $packagedXinputDll @SignParams
 
 # Fallback launcher: prefer the exe; the old jre path stays for
 # installs that predate the exe layout. Includes a pre-launch recovery
@@ -295,7 +300,7 @@ exit /b 1
 :launch
 if exist "LinkpointPC.exe" (start "" "LinkpointPC.exe" %* & exit /b 0)
 if exist "jre\bin\javaw.exe" (
-  start "" "jre\bin\javaw.exe" -Djava.library.path=app -cp "app\linkpoint-pc.jar;app\lib\*" app.linkpoint.pc.MainKt %*
+  start "" "jre\bin\javaw.exe" "-Djava.library.path=app;." -cp "app\linkpoint-pc.jar;app\lib\*" app.linkpoint.pc.MainKt %*
   exit /b 0
 )
 echo LinkpointPC.exe not found next to this file.
