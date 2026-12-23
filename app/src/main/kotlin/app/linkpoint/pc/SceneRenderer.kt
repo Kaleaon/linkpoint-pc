@@ -29,8 +29,6 @@ import org.lwjgl.opengl.GL20
 import org.lwjgl.opengl.GL21
 import org.lwjgl.opengl.GL30
 import org.lwjgl.opengl.GL31
-import org.lwjgl.opengl.GL32
-import org.lwjgl.opengl.GL33
 import java.nio.ByteBuffer
 import java.nio.FloatBuffer
 import java.nio.IntBuffer
@@ -247,53 +245,6 @@ class SceneRenderer(
     private class Item(val obj: SimObject, val pos: Vec3, val rot: Quat)
     private var items: List<Item> = emptyList()
     private var itemsVersion = -1L
-
-    /** Reusable pooled drawable face entry populated during the single per-frame cull/bucket pass. */
-    private class DrawFaceEntry {
-        lateinit var item: Item
-        lateinit var gpu: GpuMesh
-        var texId: Int = 0
-        var colorR: Float = 0.78f
-        var colorG: Float = 0.78f
-        var colorB: Float = 0.78f
-        var colorA: Float = 1f
-        var fullbright: Float = 0f
-        var emissiveR: Float = 0f
-        var emissiveG: Float = 0f
-        var emissiveB: Float = 0f
-        var hasAppearance: Boolean = false
-        var repeatU: Float = 1f
-        var repeatV: Float = 1f
-        var offsetU: Float = 0f
-        var offsetV: Float = 0f
-        var uvCos: Float = 1f
-        var uvSin: Float = 0f
-        var distSq: Float = 0f
-        var shaderStateKey: Int = 0
-        var meshHandle: Int = 0
-    }
-
-    private class VisibleAvatar(var item: Item, var rank: Int)
-
-    private val drawEntryPool = ArrayList<DrawFaceEntry>(256)
-    private var drawEntryCursor = 0
-    private val opaqueFaces = ArrayList<DrawFaceEntry>(256)
-    private val transparentFaces = ArrayList<DrawFaceEntry>(64)
-    private val opaqueAvatars = ArrayList<VisibleAvatar>(16)
-    private var opaqueAvatarCount = 0
-    private val opaqueTrees = ArrayList<Item>(32)
-
-    private val opaqueFaceComparator = Comparator<DrawFaceEntry> { a, b ->
-        val s = a.shaderStateKey.compareTo(b.shaderStateKey)
-        if (s != 0) return@Comparator s
-        val m = a.meshHandle.compareTo(b.meshHandle)
-        if (m != 0) return@Comparator m
-        a.texId.compareTo(b.texId)
-    }
-
-    private val transparentFaceComparator = Comparator<DrawFaceEntry> { a, b ->
-        b.distSq.compareTo(a.distSq)
-    }
 
     // ---- Killer Frost water prims (mirror cycle 85) ----
     /**
@@ -3641,122 +3592,6 @@ class SceneRenderer(
     }
 
     // ------------------------------------------------------------------ objects
-
-    private fun acquireDrawEntry(): DrawFaceEntry {
-        val idx = drawEntryCursor++
-        if (idx < drawEntryPool.size) return drawEntryPool[idx]
-        val created = DrawFaceEntry()
-        drawEntryPool.add(created)
-        return created
-    }
-
-    /**
-     * Single per-frame traversal over [items]: distance-culls and frustum-culls
-     * every object, resolves [facesFor] once per visible prim/mesh/sculpt, and
-     * buckets faces into reusable [opaqueFaces] (sorted by shader state, mesh
-     * handle, texture) and [transparentFaces] (sorted back-to-front by camera
-     * distance).
-     */
-    private fun collectVisibleDrawLists(eye: Vec3) {
-        drawEntryCursor = 0
-        opaqueAvatarCount = 0
-        opaqueTrees.clear()
-        opaqueFaces.clear()
-        transparentFaces.clear()
-        var avatarRank = 1
-        for (item in items) {
-            val distSq = distanceSq(item.pos, eye)
-            if (!LodUi.withinDrawDistance(kotlin.math.sqrt(distSq), drawDistance)) continue
-            val o = item.obj
-            when {
-                o.isAvatar -> {
-                    if (!viewFrustum.intersectsSphere(item.pos.x, item.pos.y, item.pos.z, AVATAR_CULL_RADIUS)) continue
-                    avatarRank += 1
-                    val idx = opaqueAvatarCount++
-                    if (idx < opaqueAvatars.size) {
-                        opaqueAvatars[idx].item = item
-                        opaqueAvatars[idx].rank = avatarRank
-                    } else {
-                        opaqueAvatars.add(VisibleAvatar(item, avatarRank))
-                    }
-                }
-                o.pcode == PCode.TREE || o.pcode == PCode.NEW_TREE -> {
-                    if (!viewFrustum.intersectsSphere(item.pos.x, item.pos.y, item.pos.z + 3.5f, TREE_CULL_RADIUS)) continue
-                    opaqueTrees.add(item)
-                }
-                else -> {
-                    val sc = o.scale
-                    val radius = kotlin.math.sqrt(sc.x * sc.x + sc.y * sc.y + sc.z * sc.z) * 0.75f + 0.5f
-                    if (!viewFrustum.intersectsSphere(item.pos.x, item.pos.y, item.pos.z, radius)) continue
-                    if (waterPrimPlans.planFor(o.localId) is WaterPrimRender.Plan.Water) continue
-                    val faces = facesFor(o, eye, item.pos) ?: continue
-                    for (gf in faces) {
-                        val appearance = o.textures?.face(gf.faceIndex)
-                        val color = appearance?.color ?: DEFAULT_FACE_COLOR
-                        var texData: TextureData? = null
-                        var texId = 0
-                        val mediaTexId = mediaGlTextureForFace(o, gf.faceIndex)
-                        if (mediaTexId != null) {
-                            texId = mediaTexId
-                        } else if (appearance != null && appearance.hasTexture) {
-                            textureRequest(appearance.textureId)
-                            texData = texturePeek(appearance.textureId)
-                            if (texData != null) texId = glTexture(appearance.textureId) ?: 0
-                        }
-                        val isTransparent = color[3] < 0.999f || (texData?.hasAlpha == true) || mediaTexId != null
-                        val entry = acquireDrawEntry()
-                        entry.item = item
-                        entry.gpu = gf.gpu
-                        entry.texId = texId
-                        entry.colorR = color[0]
-                        entry.colorG = color[1]
-                        entry.colorB = color[2]
-                        entry.colorA = color[3]
-                        val fb = appearance?.fullbright == true
-                        entry.fullbright = if (fb) 1f else 0f
-                        val glow = appearance?.glow ?: 0f
-                        if (glow > 0f) {
-                            val clamped = glow.coerceIn(0f, 1f)
-                            entry.emissiveR = color[0] * clamped
-                            entry.emissiveG = color[1] * clamped
-                            entry.emissiveB = color[2] * clamped
-                        } else {
-                            entry.emissiveR = 0f
-                            entry.emissiveG = 0f
-                            entry.emissiveB = 0f
-                        }
-                        if (texId != 0 && appearance != null) {
-                            entry.hasAppearance = true
-                            entry.repeatU = appearance.repeatU
-                            entry.repeatV = appearance.repeatV
-                            entry.offsetU = appearance.offsetU
-                            entry.offsetV = appearance.offsetV
-                            val rot = appearance.rotation
-                            entry.uvCos = kotlin.math.cos(rot)
-                            entry.uvSin = kotlin.math.sin(rot)
-                        } else {
-                            entry.hasAppearance = false
-                            entry.repeatU = 1f
-                            entry.repeatV = 1f
-                            entry.offsetU = 0f
-                            entry.offsetV = 0f
-                            entry.uvCos = 1f
-                            entry.uvSin = 0f
-                        }
-                        entry.distSq = distSq
-                        entry.shaderStateKey =
-                            (if (texId != 0) 1 else 0) or
-                            (if (fb) 2 else 0) or
-                            (if (glow > 0f) 4 else 0)
-                        entry.meshHandle = if (gf.gpu.vao != 0) gf.gpu.vao else gf.gpu.vbo
-                        if (isTransparent) transparentFaces.add(entry) else opaqueFaces.add(entry)
-                    }
-                }
-            }
-        }
-        if (opaqueFaces.size > 1) opaqueFaces.sortWith(opaqueFaceComparator)
-        if (transparentFaces.size > 1) transparentFaces.sortWith(transparentFaceComparator)
-    }
 
     private fun drawObjects(
         session: ViewerSession, view: Mat4, proj: Mat4,

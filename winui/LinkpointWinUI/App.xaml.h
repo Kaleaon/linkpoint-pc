@@ -1,6 +1,6 @@
 #pragma once
 
-#include "App.g.h"
+#include "App.xaml.g.h"
 
 namespace winrt::LinkpointWinUI::implementation {
 struct App : AppT<App> {
@@ -10,10 +10,5 @@ struct App : AppT<App> {
 
   private:
     winrt::Microsoft::UI::Xaml::Window window{nullptr};
-};
-}
-
-namespace winrt::LinkpointWinUI::factory_implementation {
-struct App : AppT<App, implementation::App> {
 };
 }
