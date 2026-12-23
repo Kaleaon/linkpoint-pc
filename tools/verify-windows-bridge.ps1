@@ -55,6 +55,7 @@ exit 0
     $newBat = @"
 @echo off
 echo relaunched-new >> "%~dp0relaunch-marker.txt"
+echo 9.9.9> "%~dp0linkpoint-first-run-9.9.9.marker"
 exit 0
 "@
     Set-Content -Path (Join-Path $stagingDir "LinkpointPC.bat") -Value $newBat -Encoding Ascii
@@ -116,6 +117,9 @@ exit 0
     $applyLog = Get-Content (Join-Path $sandbox "update-apply.log") -Raw
     if ($applyLog -notmatch "update applied and relaunched") {
         throw "update-apply.log missing completion line: $applyLog"
+    }
+    if ($applyLog -notmatch "watchdog saw linkpoint-first-run-9\.9\.9\.marker") {
+        throw "update-apply.log missing watchdog verification line: $applyLog"
     }
     if (Test-Path $applyBat) {
         throw "apply-update.bat did not self-delete after completion"
