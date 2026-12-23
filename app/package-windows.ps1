@@ -214,9 +214,9 @@ Write-Host "Generating deterministic AppCDS archive ($cdsArchivePath)..."
 Push-Location $CdsWorkDir
 try {
     & $packagedJava `
-        -Xshare:off `
+        "-Xshare:off" `
         "-XX:DumpLoadedClassList=$rawClassList" `
-        -Djava.awt.headless=true `
+        "-Djava.awt.headless=true" `
         -cp $cdsClasspath `
         app.linkpoint.pc.MainKt --appcds-warmup
     if ($LASTEXITCODE -ne 0) {
@@ -240,7 +240,7 @@ if (-not $portableClasses -or $portableClasses.Count -eq 0) {
 [System.IO.File]::WriteAllLines($filteredClassList, [string[]]$portableClasses, [System.Text.Encoding]::ASCII)
 
 & $packagedJava `
-    -Xshare:dump `
+    "-Xshare:dump" `
     "-XX:SharedClassListFile=$filteredClassList" `
     "-XX:SharedArchiveFile=$cdsArchivePath"
 if ($LASTEXITCODE -ne 0) {
@@ -249,7 +249,7 @@ if ($LASTEXITCODE -ne 0) {
 if (-not (Test-Path $cdsArchivePath) -or (Get-Item $cdsArchivePath).Length -le 0) {
     throw "AppCDS archive was not created or is empty: $cdsArchivePath"
 }
-& $packagedJava -Xshare:on "-XX:SharedArchiveFile=$cdsArchivePath" -version
+& $packagedJava "-Xshare:on" "-XX:SharedArchiveFile=$cdsArchivePath" -version
 if ($LASTEXITCODE -ne 0) {
     throw "AppCDS archive verification failed ($LASTEXITCODE)"
 }
