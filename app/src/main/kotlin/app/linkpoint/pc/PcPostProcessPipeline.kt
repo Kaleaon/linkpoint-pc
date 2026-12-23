@@ -7,6 +7,7 @@ import org.lwjgl.opengl.GL
 import org.lwjgl.opengl.GL11
 import org.lwjgl.opengl.GL12
 import org.lwjgl.opengl.GL13
+import org.lwjgl.opengl.GL14
 import org.lwjgl.opengl.GL15
 import org.lwjgl.opengl.GL20
 import org.lwjgl.opengl.GL30
@@ -76,6 +77,27 @@ class PcPostProcessPipeline(
     private var gl30Supported: Boolean = false
     private var fallbackActive: Boolean = false
     private val unsupportedWarnOnce = OnceOnly()
+
+    /** Active offscreen FBO handle (0 until allocated). */
+    val framebufferId: Int
+        get() = fboId
+
+    /**
+     * Blit depth from [sourceFbo] (e.g., [HdrFramebuffer]) into this pipeline's depth
+     * texture so Depth of Field reads the exact 3D scene depth after HDR tone mapping.
+     */
+    fun blitDepthFrom(sourceFbo: Int, width: Int, height: Int) {
+        if (sourceFbo == 0 || fboId == 0 || width <= 0 || height <= 0) return
+        GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, sourceFbo)
+        GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, fboId)
+        GL30.glBlitFramebuffer(
+            0, 0, width, height,
+            0, 0, width, height,
+            GL11.GL_DEPTH_BUFFER_BIT,
+            GL11.GL_NEAREST,
+        )
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fboId)
+    }
 
     /** True when the active GL context supports OpenGL 3.0 framebuffers and shader init succeeded. */
     val isSupported: Boolean
@@ -325,7 +347,7 @@ class PcPostProcessPipeline(
 
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, depthTex)
             GL11.glTexImage2D(
-                GL11.GL_TEXTURE_2D, 0, GL11.GL_DEPTH_COMPONENT,
+                GL11.GL_TEXTURE_2D, 0, GL14.GL_DEPTH_COMPONENT24,
                 width, height, 0, GL11.GL_DEPTH_COMPONENT, GL11.GL_FLOAT, null as ByteBuffer?,
             )
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST)
@@ -492,17 +514,18 @@ class PcPostProcessPipeline(
             "uBwEnabled",
         )
 
-        const val POST_VERTEX = """
-attribute vec2 aPos;
-varying vec2 vUv;
+        const val POST_VERTEX = """#version 330 core
+in vec2 aPos;
+out vec2 vUv;
 void main() {
     vUv = aPos * 0.5 + 0.5;
     gl_Position = vec4(aPos, 0.0, 1.0);
 }
 """
 
-        const val POST_FRAGMENT = """
-varying vec2 vUv;
+        const val POST_FRAGMENT = """#version 330 core
+in vec2 vUv;
+out vec4 fragColor;
 uniform sampler2D uSceneTex;
 uniform sampler2D uDepthTex;
 uniform vec2 uTexelSize;
@@ -540,7 +563,7 @@ float linearizeDepth(float depthSample) {
 }
 
 vec3 applyDepthOfField(vec3 baseCol) {
-    float depthVal = texture2D(uDepthTex, vUv).r;
+    float depthVal = texture(uDepthTex, vUv).r;
     float linearD = linearizeDepth(depthVal);
     float coc = clamp(abs(linearD - uDofFocus) / max(uDofFocus, 0.5) * uDofCocScale * uDofMaxCoc, 0.0, uDofMaxCoc);
     if (coc < 0.35) {
@@ -557,7 +580,7 @@ vec3 applyDepthOfField(vec3 baseCol) {
             float ang = float(tap) * angleStep + float(ring) * 0.39;
             vec2 offset = vec2(cos(ang), sin(ang)) * radius * uTexelSize;
             vec2 sampleUv = clamp(vUv + offset, vec2(0.001), vec2(0.999));
-            acc += texture2D(uSceneTex, sampleUv).rgb;
+            acc += texture(uSceneTex, sampleUv).rgb;
             weightSum += 1.0;
         }
     }
@@ -566,9 +589,9 @@ vec3 applyDepthOfField(vec3 baseCol) {
 
 vec3 sampleChromatic(vec2 uv, vec2 dir) {
     vec2 shift = dir * uFlareChromatic;
-    float r = texture2D(uSceneTex, clamp(uv + shift, vec2(0.001), vec2(0.999))).r;
-    float g = texture2D(uSceneTex, clamp(uv, vec2(0.001), vec2(0.999))).g;
-    float b = texture2D(uSceneTex, clamp(uv - shift, vec2(0.001), vec2(0.999))).b;
+    float r = texture(uSceneTex, clamp(uv + shift, vec2(0.001), vec2(0.999))).r;
+    float g = texture(uSceneTex, clamp(uv, vec2(0.001), vec2(0.999))).g;
+    float b = texture(uSceneTex, clamp(uv - shift, vec2(0.001), vec2(0.999))).b;
     return max(vec3(r, g, b) - vec3(uFlareHaloThreshold), vec3(0.0));
 }
 
@@ -624,7 +647,7 @@ vec3 applyVignette(vec3 col) {
 }
 
 void main() {
-    vec3 col = texture2D(uSceneTex, vUv).rgb;
+    vec3 col = texture(uSceneTex, vUv).rgb;
     if (uDofEnabled > 0.5) {
         col = applyDepthOfField(col);
     }
@@ -638,7 +661,7 @@ void main() {
         float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
         col = vec3(lum);
     }
-    gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
 """
     }

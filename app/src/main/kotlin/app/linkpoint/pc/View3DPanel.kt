@@ -829,7 +829,16 @@ class View3DPanel(
 
     private val swapInterval = 1
 
-    private val canvas: AWTGLCanvas = object : AWTGLCanvas(GLData().apply { swapInterval = this@View3DPanel.swapInterval }) {
+    private val canvas: AWTGLCanvas = object : AWTGLCanvas(
+        GLData().apply {
+            majorVersion = 3
+            minorVersion = 3
+            profile = GLData.Profile.CORE
+            forwardCompatible = true
+            depthSize = 24
+            swapInterval = this@View3DPanel.swapInterval
+        },
+    ) {
         private val disposeOnce = OnceOnly()
 
         override fun initGL() {
