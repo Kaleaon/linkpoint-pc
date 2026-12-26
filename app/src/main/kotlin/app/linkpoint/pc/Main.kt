@@ -637,7 +637,7 @@ fun main(args: Array<String>) {
     }
     // Read startup configuration once and reuse the snapshot across
     // BugReports, update attempt tracking, appearance, and cache setup.
-    var startupConfig = AppConfig.load()
+    val startupConfig = AppConfig.load()
     // Bug reporting (mirror cycle 64, Joe's order Dec 1, 2026): the
     // uncaught handler that captures + queues a report (chaining to
     // AppLog's handler), reloads the on-disk queue, and flushes on a
@@ -659,11 +659,13 @@ fun main(args: Array<String>) {
     // First-run per-user HKCU protocol registration (Windows only): claim
     // unclaimed secondlife://, sl://, and hop:// handlers without admin
     // rights, never overwriting another viewer's existing registration.
-    if (RegExeRegistryBackend.isWindows && !startupConfig.protocolAutoRegisterDone) {
-        val regResult = runCatching { PcProtocolRegistrar.registerUnclaimed() }.getOrNull()
-        if (regResult != null) AppLog.info("protocol: first-run — ${regResult.message}")
-        startupConfig = startupConfig.copy(protocolAutoRegisterDone = true)
-        runCatching { startupConfig.save() }
+    // Dispatched off the main thread so LoginWindow opens immediately.
+    if (JnaWindowsRegistryBackend.isWindows && !startupConfig.protocolAutoRegisterDone) {
+        appScope.launch(Dispatchers.IO) {
+            val regResult = runCatching { PcProtocolRegistrar.registerUnclaimed() }.getOrNull()
+            if (regResult != null) AppLog.info("protocol: first-run — ${regResult.message}")
+            runCatching { AppConfig.load().copy(protocolAutoRegisterDone = true).save() }
+        }
     }
     val startupA11y = AccessibilityStore.loadSettings(startupConfig.gridKey, startupConfig.username)
     PcUiFontScale.currentScale = startupA11y.textScale
@@ -3049,8 +3051,8 @@ class SessionWindow(
 
     // Per-user Windows HKCU protocol registration controls (Settings tab).
     private val protocolStatusLabel = JLabel(" ")
-    private val protocolRegisterButton = JButton("Register / Re-register")
-    private val protocolUnregisterButton = JButton("Unregister")
+    private val protocolRegisterButton = JButton("Register / Re-register").apply { isEnabled = false }
+    private val protocolUnregisterButton = JButton("Unregister").apply { isEnabled = false }
 
     // Text mode tab (U-60): the object/landmark/gesture verb UI —
     // created in show().
@@ -4929,16 +4931,44 @@ class SessionWindow(
         // ---- Advanced and Cache: SLurl protocol handlers (HKCU) ----
         refreshProtocolStatus()
         protocolRegisterButton.addActionListener {
-            val res = PcProtocolRegistrar.registerAll()
-            AppLog.info("protocol ui register: ${res.message}")
-            runCatching { AppConfig.load().copy(protocolAutoRegisterDone = true).save() }
-            refreshProtocolStatus(res.message)
+            protocolRegisterButton.isEnabled = false
+            protocolUnregisterButton.isEnabled = false
+            sessionScope.launch(Dispatchers.IO) {
+                val res = runCatching { PcProtocolRegistrar.registerAll() }.getOrElse { e ->
+                    AppLog.error("protocol ui register failed", e)
+                    PcProtocolOpResult(
+                        ok = false,
+                        affectedSchemes = emptyList(),
+                        message = "Failed to register protocol handlers.",
+                    )
+                }
+                AppLog.info("protocol ui register: ${res.message}")
+                runCatching { AppConfig.load().copy(protocolAutoRegisterDone = true).save() }
+                val report = runCatching { PcProtocolRegistrar.inspectStatus() }.getOrNull()
+                SwingUtilities.invokeLater {
+                    applyProtocolStatusOnEdt(report, res.message)
+                }
+            }
         }
         protocolUnregisterButton.addActionListener {
-            val res = PcProtocolRegistrar.unregisterOwned()
-            AppLog.info("protocol ui unregister: ${res.message}")
-            runCatching { AppConfig.load().copy(protocolAutoRegisterDone = true).save() }
-            refreshProtocolStatus(res.message)
+            protocolRegisterButton.isEnabled = false
+            protocolUnregisterButton.isEnabled = false
+            sessionScope.launch(Dispatchers.IO) {
+                val res = runCatching { PcProtocolRegistrar.unregisterOwned() }.getOrElse { e ->
+                    AppLog.error("protocol ui unregister failed", e)
+                    PcProtocolOpResult(
+                        ok = false,
+                        affectedSchemes = emptyList(),
+                        message = "Failed to unregister protocol handlers.",
+                    )
+                }
+                AppLog.info("protocol ui unregister: ${res.message}")
+                runCatching { AppConfig.load().copy(protocolAutoRegisterDone = true).save() }
+                val report = runCatching { PcProtocolRegistrar.inspectStatus() }.getOrNull()
+                SwingUtilities.invokeLater {
+                    applyProtocolStatusOnEdt(report, res.message)
+                }
+            }
         }
         val protocolButtonsRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
             add(protocolRegisterButton)
@@ -6608,10 +6638,7 @@ class SessionWindow(
         musicToggleButton.addActionListener {
             if (syncingAudioControls) return@addActionListener
             val snap = parcelMusicPlayer?.currentSnapshot ?: ParcelMusicSnapshot()
-            val active = snap.state == ParcelMusicState.PLAYING ||
-                snap.state == ParcelMusicState.CONNECTING ||
-                snap.state == ParcelMusicState.BUFFERING ||
-                snap.state == ParcelMusicState.RECONNECTING
+            val active = snap.state.isActive
             if (!active) {
                 if (audioMixerState.musicMuted) {
                     applyAudioMixerState(audioMixerState.withMuted(AudioChannel.MUSIC, false), commitPersist = true)
@@ -6641,14 +6668,34 @@ class SessionWindow(
     }
 
     private fun refreshProtocolStatus(overrideMessage: String? = null) {
-        val report = PcProtocolRegistrar.inspectStatus()
-        protocolStatusLabel.text = if (overrideMessage != null) {
-            "Status: ${report.summaryLine()} ($overrideMessage)"
-        } else {
-            "Status: ${report.summaryLine()}"
+        sessionScope.launch(Dispatchers.IO) {
+            val report = runCatching { PcProtocolRegistrar.inspectStatus() }.getOrNull()
+            SwingUtilities.invokeLater {
+                applyProtocolStatusOnEdt(report, overrideMessage)
+            }
         }
-        protocolRegisterButton.isEnabled = report.supportedOnOs
-        protocolUnregisterButton.isEnabled = report.supportedOnOs
+    }
+
+    private fun applyProtocolStatusOnEdt(
+        report: PcProtocolStatusReport?,
+        overrideMessage: String? = null,
+    ) {
+        if (report != null) {
+            protocolStatusLabel.text = if (overrideMessage != null) {
+                "Status: ${report.summaryLine()} ($overrideMessage)"
+            } else {
+                "Status: ${report.summaryLine()}"
+            }
+            protocolRegisterButton.isEnabled = report.supportedOnOs
+            protocolUnregisterButton.isEnabled = report.supportedOnOs
+        } else {
+            if (overrideMessage != null) {
+                protocolStatusLabel.text = "Status: $overrideMessage"
+            }
+            val supported = JnaWindowsRegistryBackend.isWindows
+            protocolRegisterButton.isEnabled = supported
+            protocolUnregisterButton.isEnabled = supported
+        }
     }
 
     /**
@@ -6720,13 +6767,9 @@ class SessionWindow(
         }
     }
 
-    /** Route any [PcMoreScreen] (including [PcMoreScreen.GESTURES]) to its desktop panel. */
+    /** Route any [PcMoreScreen] to its canonical desktop panel. */
     fun selectMoreScreen(screen: PcMoreScreen) {
-        val targetPanelId = when (screen) {
-            PcMoreScreen.GESTURES -> "gestures"
-            else -> PcMoreScreenRoute.panelIdFor(screen)
-        }
-        selectSessionPanel(targetPanelId)
+        selectSessionPanel(screen.panelId)
     }
 
     private fun selectSessionPanel(id: String) {
@@ -6936,10 +6979,7 @@ class SessionWindow(
     }
 
     private fun updateMusicUi(snap: ParcelMusicSnapshot) {
-        val active = snap.state == ParcelMusicState.PLAYING ||
-            snap.state == ParcelMusicState.CONNECTING ||
-            snap.state == ParcelMusicState.BUFFERING ||
-            snap.state == ParcelMusicState.RECONNECTING
+        val active = snap.state.isActive
         val hasUrl = snap.url.isNotBlank() || StreamUrlValidator.isValid(session.parcel.value?.musicUrl)
         syncingAudioControls = true
         try {

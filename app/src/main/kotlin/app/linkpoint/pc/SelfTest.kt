@@ -2570,6 +2570,7 @@ object SelfTest {
         // format gate, build failure) + the region-water bind state
         // (C91-4). Same 64 KB reason for a separate function.
         runMirrorCycle93ReflectionsChecks()
+        runReflectionsAsyncOptimizationChecks()
 
         // S/W/O renderer keys for prim water (mirror cycle 94, Android
         // 1e424b26) — the :core WaterPrimWind resolver, ported as
@@ -7345,15 +7346,17 @@ object SelfTest {
                             "more_item_grid_console" in expandedNames
                     },
             )
-            // Invoke utility buttons and a navigation tile.
+            // Invoke utility buttons and navigation entries (INVENTORY, CONTROLS, CALENDAR).
             val expandedButtons = collectButtons(hub)
             expandedButtons.firstOrNull { it.name == PcMoreScreen.INVENTORY.testTag }?.doClick()
+            expandedButtons.firstOrNull { it.name == PcMoreScreen.CONTROLS.testTag }?.doClick()
+            expandedButtons.firstOrNull { it.name == PcMoreScreen.CALENDAR.testTag }?.doClick()
             expandedButtons.firstOrNull { it.name == "more_action_check_updates" }?.doClick()
             expandedButtons.firstOrNull { it.name == "more_action_send_bug_report" }?.doClick()
             expandedButtons.firstOrNull { it.name == "more_action_diagnostics" }?.doClick()
             check(
-                "more hub: tile and Viewer & System utility callbacks fire cleanly",
-                navigated.contains("inventory") &&
+                "more hub: tile, reconciled CONTROLS/CALENDAR rows, and Viewer & System utility callbacks fire cleanly",
+                navigated == listOf("inventory", "settings", "groups") &&
                     updatesClicked == 1 &&
                     bugReportClicked == 1 &&
                     diagnosticsClicked == 1 &&
@@ -9066,7 +9069,6 @@ object SelfTest {
         runSwingDocumentListenerChecks()
         runPersistenceChecks()
         runRecoverySurfaceChecks()
-        runPrimMeshCacheChecks()
         runRenderLoopModernizationChecks()
         runTeleportNavigationChecks()
         runSettingsTabScrollChecks()
@@ -11113,6 +11115,7 @@ object SelfTest {
                 "Visible labels update immediately when you click Apply." &&
                 !LANGUAGE_HONEST_LINE.contains("stays in English"))
         runI18nCatalogAndLiveBindingChecks()
+        runJnaDpapiAndRegistryChecks()
 
         // Unified localization catalog + PcStrings resolver + Swing coverage guardrail.
         run {
@@ -21799,7 +21802,7 @@ object SelfTest {
             val uploadedTo = ArrayList<Int>()
             val deleted = ArrayList<Int>()
             override fun supportsR11F_G11F_B10F(): Boolean = supported
-            override fun createCubemap(cubemap: PcDynamicCubemap.Cubemap): Int? {
+            override fun createCubemap(level0: PcDynamicCubemap.Level0CubemapBuffer): Int? {
                 if (failCreate) return null
                 val id = nextId++
                 creates++
@@ -21814,6 +21817,11 @@ object SelfTest {
                 deleted.add(id)
             }
         }
+        fun driveUpdate(mgr: PcReflectionsManager, env: EnvSample, nowNs: Long, gl: PcCubemapGl): Boolean {
+            if (mgr.update(env, nowNs, gl)) return true
+            if (!mgr.awaitIdleForTest()) return false
+            return mgr.update(env, nowNs, gl)
+        }
 
         // C93-19: fingerprint — same sample → same; noon vs night → different.
         c93("fingerprint is stable for one sky and moves when the sky moves",
@@ -21824,7 +21832,7 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            val built = mgr.update(noonSample(), 0L, gl)
+            val built = driveUpdate(mgr, noonSample(), 0L, gl)
             c93("first update builds the cubemap",
                 built && mgr.reflections != null && mgr.installed && mgr.rebuilds == 1 &&
                     gl.creates == 1 && gl.liveIds.contains(mgr.reflections))
@@ -21834,8 +21842,8 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            mgr.update(noonSample(), 0L, gl)
-            val again = mgr.update(noonSample(), 2_000_000_000L, gl)
+            driveUpdate(mgr, noonSample(), 0L, gl)
+            val again = driveUpdate(mgr, noonSample(), 2_000_000_000L, gl)
             c93("same-sky update rebuilds nothing",
                 !again && mgr.rebuilds == 1 && gl.creates == 1)
         }
@@ -21844,9 +21852,9 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            mgr.update(noonSample(), 0L, gl)
-            val early = mgr.update(nightSample(), 500_000_000L, gl)
-            val late = mgr.update(nightSample(), 1_000_000_000L, gl)
+            driveUpdate(mgr, noonSample(), 0L, gl)
+            val early = driveUpdate(mgr, nightSample(), 500_000_000L, gl)
+            val late = driveUpdate(mgr, nightSample(), 1_000_000_000L, gl)
             c93("a changed sky waits out the 1 s sync throttle, then rebuilds",
                 !early && late && mgr.rebuilds == 2 && gl.creates == 2)
         }
@@ -21856,9 +21864,9 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            mgr.update(noonSample(), 0L, gl)
+            driveUpdate(mgr, noonSample(), 0L, gl)
             val firstId = mgr.reflections
-            mgr.update(nightSample(), 1_000_000_000L, gl)
+            driveUpdate(mgr, nightSample(), 1_000_000_000L, gl)
             val secondId = mgr.reflections
             c93("a fingerprint change rebuilds as a fresh texture id",
                 firstId != null && secondId != null && firstId != secondId &&
@@ -21870,9 +21878,9 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            mgr.update(noonSample(), 0L, gl)
+            driveUpdate(mgr, noonSample(), 0L, gl)
             val firstId = mgr.reflections!!
-            mgr.update(nightSample(), 1_000_000_000L, gl)
+            driveUpdate(mgr, nightSample(), 1_000_000_000L, gl)
             val retiredAliveBefore = gl.liveIds.contains(firstId)
             mgr.destroyRetired(gl)
             val retiredGoneAfter = !gl.liveIds.contains(firstId) && gl.deleted.contains(firstId)
@@ -21885,12 +21893,12 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            mgr.update(noonSample(), 0L, gl)
+            driveUpdate(mgr, noonSample(), 0L, gl)
             val firstId = mgr.reflections!!
-            mgr.update(nightSample(), 1_000_000_000L, gl)
+            driveUpdate(mgr, nightSample(), 1_000_000_000L, gl)
             val secondId = mgr.reflections!!
             mgr.destroy(gl)
-            val rebuilt = mgr.update(noonSample(), 2_000_000_000L, gl)
+            val rebuilt = driveUpdate(mgr, noonSample(), 2_000_000_000L, gl)
             c93("destroy tears the cubemap down and the next update rebuilds from scratch",
                 mgr.reflections != null && rebuilt && mgr.rebuilds == 3 &&
                     !gl.liveIds.contains(firstId) && !gl.liveIds.contains(secondId))
@@ -21900,10 +21908,10 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            mgr.update(noonSample(), 0L, gl)
+            driveUpdate(mgr, noonSample(), 0L, gl)
             val firstId = mgr.reflections!!
             mgr.uninstall(gl)
-            val rebuilt = mgr.update(noonSample(), 1_000_000_000L, gl)
+            val rebuilt = driveUpdate(mgr, noonSample(), 1_000_000_000L, gl)
             c93("uninstall tears down and the next update rebuilds",
                 !gl.liveIds.contains(firstId) && rebuilt && mgr.rebuilds == 2 &&
                     mgr.reflections != null && mgr.reflections != firstId)
@@ -21913,8 +21921,8 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl(supported = false)
             val mgr = PcReflectionsManager()
-            val first = mgr.update(noonSample(), 0L, gl)
-            val second = mgr.update(nightSample(), 1_000_000_000L, gl)
+            val first = driveUpdate(mgr, noonSample(), 0L, gl)
+            val second = driveUpdate(mgr, nightSample(), 1_000_000_000L, gl)
             c93("unsupported format never builds, and the verdict is cached",
                 !first && !second && mgr.reflections == null && !mgr.installed &&
                     mgr.rebuilds == 0 && gl.creates == 0)
@@ -21924,13 +21932,13 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            mgr.update(noonSample(), 0L, gl)
+            driveUpdate(mgr, noonSample(), 0L, gl)
             val firstId = mgr.reflections
             gl.failCreate = true
-            val failed = mgr.update(nightSample(), 1_000_000_000L, gl)
+            val failed = driveUpdate(mgr, nightSample(), 1_000_000_000L, gl)
             val stayedPut = mgr.reflections == firstId && mgr.rebuilds == 1
             gl.failCreate = false
-            val recovered = mgr.update(nightSample(), 2_000_000_000L, gl)
+            val recovered = driveUpdate(mgr, nightSample(), 2_000_000_000L, gl)
             c93("a failed build keeps the previous cubemap and retries on the next sync",
                 !failed && stayedPut && recovered && mgr.rebuilds == 2)
         }
@@ -21957,6 +21965,224 @@ object SelfTest {
 
         // C93-30: the whole vector set ran (c84 V20 pattern).
         c93("all 29 reflections vectors ran", c93Run == 29)
+    }
+
+    private fun runReflectionsAsyncOptimizationChecks() {
+        fun sampleWithSunColor(r: Double, g: Double, b: Double, sunDir: DoubleArray = doubleArrayOf(0.0, 0.0, 1.0)): EnvSample {
+            val d = Env.DEFAULT_SKY
+            val sky = Sky(
+                doubleArrayOf(r, g, b), d.ambient, d.blueHorizon, d.blueDensity,
+                d.hazeHorizon, d.hazeDensity, d.densityMultiplier, d.distanceMultiplier, d.maxY,
+                d.glow, d.cloudShadow, d.gamma,
+                d.sunRotation, d.moonRotation,
+                d.moonBrightness, d.starBrightness, d.sunScale, d.moonScale, d.cloudColor,
+            )
+            return EnvSample(sky, Env.DEFAULT_WATER, Env.skyState(sky, sunDir, doubleArrayOf(-sunDir[0], -sunDir[1], -sunDir[2])), false)
+        }
+
+        class ManualExecutor : java.util.concurrent.Executor {
+            val queue = ArrayDeque<Runnable>()
+            override fun execute(command: Runnable) {
+                queue.addLast(command)
+            }
+            fun drainAll() {
+                while (queue.isNotEmpty()) {
+                    queue.removeFirst().run()
+                }
+            }
+        }
+
+        class RecordingCubemapGl : PcCubemapGl {
+            private var nextId = 500
+            var creates = 0
+            val deleted = ArrayList<Int>()
+            val uploadedBuffers = ArrayList<PcDynamicCubemap.Level0CubemapBuffer>()
+            override fun supportsR11F_G11F_B10F(): Boolean = true
+            override fun createCubemap(level0: PcDynamicCubemap.Level0CubemapBuffer): Int {
+                creates++
+                uploadedBuffers.add(level0)
+                return nextId++
+            }
+            override fun deleteTexture(id: Int) {
+                deleted.add(id)
+            }
+        }
+
+        // 1. Level-0 packed generation parity & zero-allocation direction helper.
+        run {
+            val sample = sampleWithSunColor(0.75, 0.8, 0.9)
+            val full = PcDynamicCubemap.generate(sample.sky, sample.state, 16)
+            val staged = PcDynamicCubemap.Level0CubemapBuffer(16)
+            val dirScratch = DoubleArray(3)
+            PcDynamicCubemap.generateLevel0Packed(sample.sky, sample.state, staged, dirScratch)
+            var parityOk = staged.faceBytes == 16 * 16 * 4 && staged.totalBytes == 6 * 16 * 16 * 4
+            for (face in 0 until PcDynamicCubemap.FACE_COUNT) {
+                val expected = full.faceBuffer(0, face)
+                val actual = staged.faceView(face)
+                if (expected != actual) parityOk = false
+                val refDir = PcDynamicCubemap.faceDirection(face, 0.25, 0.75)
+                val intoDir = PcDynamicCubemap.faceDirectionInto(face, 0.25, 0.75, dirScratch)
+                if (intoDir !== dirScratch) parityOk = false
+                for (c in 0 until 3) {
+                    if (abs(refDir[c] - intoDir[c]) > 1e-12) parityOk = false
+                }
+            }
+            check("reflections async: level-0 packed buffer matches generate() level 0 and faceDirectionInto reuses scratch", parityOk)
+        }
+
+        // 2. Async off-thread completion & non-blocking render-thread budget.
+        run {
+            val gl = RecordingCubemapGl()
+            val mgr = PcReflectionsManager()
+            val sample = sampleWithSunColor(0.73, 0.78, 0.90)
+            val t0 = System.nanoTime()
+            val firstReturn = mgr.update(sample, 0L, gl)
+            val scheduleElapsedNs = System.nanoTime() - t0
+            val idle = mgr.awaitIdleForTest()
+            val t1 = System.nanoTime()
+            val installedOnPoll = mgr.update(sample, 16_666_667L, gl)
+            val pollElapsedNs = System.nanoTime() - t1
+            check(
+                "reflections async: update() schedules off-thread without blocking and installs on subsequent poll",
+                !firstReturn && idle && installedOnPoll && mgr.rebuilds == 1 && gl.creates == 1 &&
+                    scheduleElapsedNs < 50_000_000L && pollElapsedNs < 50_000_000L,
+                "scheduleNs=$scheduleElapsedNs pollNs=$pollElapsedNs",
+            )
+        }
+
+        // 3. Latest-only coalescing drops stale intermediate sky requests.
+        run {
+            val exec = ManualExecutor()
+            val gl = RecordingCubemapGl()
+            val mgr = PcReflectionsManager(worker = exec, cubemapSize = 8)
+            val skyA = sampleWithSunColor(0.2, 0.2, 0.2)
+            val skyB = sampleWithSunColor(0.5, 0.5, 0.5)
+            val skyC = sampleWithSunColor(0.9, 0.9, 0.9)
+            // Schedule A, then B, then C before the worker drains.
+            mgr.update(skyA, 0L, gl)
+            mgr.update(skyB, 1_000_000_000L, gl)
+            mgr.update(skyC, 2_000_000_000L, gl)
+            val queuedTasksBeforeDrain = exec.queue.size
+            exec.drainAll()
+            val installed = mgr.update(skyC, 2_016_666_667L, gl)
+            // Only C should have been evaluated and installed; A and B were coalesced away.
+            val sameSkyCNoop = !mgr.update(skyC, 4_000_000_000L, gl)
+            check(
+                "reflections async: latest-only coalescing drops stale pending skies",
+                queuedTasksBeforeDrain == 1 && mgr.workerEvaluations == 1 && installed &&
+                    mgr.rebuilds == 1 && gl.creates == 1 && sameSkyCNoop,
+                "queued=$queuedTasksBeforeDrain evals=${mgr.workerEvaluations} rebuilds=${mgr.rebuilds}",
+            )
+        }
+
+        // 4. Reusable staging buffer pool bounds direct allocations across multiple rebuilds.
+        run {
+            val exec = ManualExecutor()
+            val gl = RecordingCubemapGl()
+            val mgr = PcReflectionsManager(worker = exec, cubemapSize = 8)
+            var t = 0L
+            for (step in 1..5) {
+                val s = sampleWithSunColor(step * 0.15, step * 0.15, step * 0.15)
+                mgr.update(s, t, gl)
+                exec.drainAll()
+                mgr.update(s, t + 16_000_000L, gl)
+                t += 1_000_000_000L
+            }
+            check(
+                "reflections async: staging buffer pool reuses direct buffers across rebuilds",
+                mgr.rebuilds == 5 && mgr.allocatedStagingBuffers == 1 &&
+                    gl.uploadedBuffers.all { it === gl.uploadedBuffers.first() },
+                "rebuilds=${mgr.rebuilds} allocated=${mgr.allocatedStagingBuffers}",
+            )
+        }
+
+        // 5. Quantized fingerprint suppresses sub-perceptual drift while catching visible changes.
+        run {
+            val base = sampleWithSunColor(0.734, 0.782, 0.900, doubleArrayOf(0.200, 0.100, 0.974))
+            val microDrift = sampleWithSunColor(0.734 + 1e-4, 0.782 - 1e-4, 0.900 + 5e-5, doubleArrayOf(0.200 + 1e-4, 0.100, 0.974))
+            val visibleShift = sampleWithSunColor(0.400, 0.450, 0.600, doubleArrayOf(0.500, 0.100, 0.860))
+            val fpBase = PcReflectionsManager.fingerprint(base)
+            val fpMicro = PcReflectionsManager.fingerprint(microDrift)
+            val fpVisible = PcReflectionsManager.fingerprint(visibleShift)
+            val exec = ManualExecutor()
+            val gl = RecordingCubemapGl()
+            val mgr = PcReflectionsManager(worker = exec, cubemapSize = 8)
+            mgr.update(base, 0L, gl)
+            exec.drainAll()
+            val builtBase = mgr.update(base, 16_000_000L, gl)
+            val firstId = mgr.reflections
+            mgr.update(microDrift, 1_000_000_000L, gl)
+            exec.drainAll()
+            val builtMicro = mgr.update(microDrift, 1_016_000_000L, gl)
+            mgr.update(visibleShift, 2_000_000_000L, gl)
+            exec.drainAll()
+            val builtVisible = mgr.update(visibleShift, 2_016_000_000L, gl)
+            check(
+                "reflections async: quantized fingerprint ignores sub-threshold drift and rebuilds on visible shift",
+                fpBase == fpMicro && fpBase != fpVisible &&
+                    builtBase && !builtMicro && builtVisible &&
+                    mgr.rebuilds == 2 && mgr.reflections != firstId,
+            )
+        }
+
+        // 6. Generation invalidation discards stale worker results on onContextRebuilt(), uninstall(), and destroy().
+        run {
+            val exec = ManualExecutor()
+            val gl = RecordingCubemapGl()
+            val mgr = PcReflectionsManager(worker = exec, cubemapSize = 8)
+            val sky = sampleWithSunColor(0.7, 0.8, 0.9)
+
+            // Context rebuild while work is queued -> stale job discarded, zero GL deletes.
+            mgr.update(sky, 0L, gl)
+            mgr.onContextRebuilt()
+            exec.drainAll()
+            val afterRebuildPoll = mgr.update(sky, 16_000_000L, gl)
+            val noStaleInstallAfterRebuild = !afterRebuildPoll && gl.creates == 0 && gl.deleted.isEmpty()
+            // Wait: afterRebuildPoll scheduled a fresh build for the new context because lastAttemptNs was reset!
+            exec.drainAll()
+            val freshInstall = mgr.update(sky, 32_000_000L, gl)
+            val liveId = mgr.reflections
+
+            // Completed-but-uninstalled result invalidated by uninstall().
+            val sky2 = sampleWithSunColor(0.3, 0.3, 0.4)
+            mgr.update(sky2, 2_000_000_000L, gl)
+            exec.drainAll()
+            mgr.uninstall(gl)
+            val uninstalledClean = mgr.reflections == null && liveId != null && gl.deleted.contains(liveId)
+
+            // Completed-but-uninstalled result invalidated by destroy().
+            mgr.update(sky2, 3_000_000_000L, gl)
+            exec.drainAll()
+            mgr.destroy(gl)
+            val destroyedClean = mgr.reflections == null && mgr.rebuilds == 1
+
+            check(
+                "reflections async: generation invalidation discards stale builds on context rebuild, uninstall, and destroy",
+                noStaleInstallAfterRebuild && freshInstall && uninstalledClean && destroyedClean,
+            )
+        }
+
+        // 7. Consumer-active gating skips cubemap work when unbound and resumes cleanly when bound.
+        run {
+            val exec = ManualExecutor()
+            val gl = RecordingCubemapGl()
+            val mgr = PcReflectionsManager(worker = exec, cubemapSize = 8)
+            val sky = sampleWithSunColor(0.75, 0.80, 0.90)
+            val skipped1 = mgr.update(sky, 0L, gl, hasActiveConsumer = false)
+            exec.drainAll()
+            val skipped2 = mgr.update(sky, 2_000_000_000L, gl, hasActiveConsumer = false)
+            val idleWhileUnbound = !skipped1 && !skipped2 && mgr.workerEvaluations == 0 && mgr.rebuilds == 0 && gl.creates == 0
+            // Resume once a consumer binds the sampler.
+            mgr.update(sky, 2_016_000_000L, gl, hasActiveConsumer = true)
+            exec.drainAll()
+            val resumed = mgr.update(sky, 2_032_000_000L, gl, hasActiveConsumer = true)
+            val rendererDefaultInactive = !SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
+                .hasActiveReflectionsConsumer(hasRegionWater = true)
+            check(
+                "reflections async: unbound scenes skip cubemap generation and resume cleanly when consumer binds",
+                idleWhileUnbound && resumed && mgr.rebuilds == 1 && gl.creates == 1 && rendererDefaultInactive,
+            )
+        }
     }
 
     private fun runMirrorCycle94WindChecks() {
@@ -31412,115 +31638,10 @@ object SelfTest {
                 lockedBeforeClear && unlockedAfterEmergencyClear && relocked && unlockedAfterDisable)
     }
 
-    /** Bounded LRU prim-mesh cache regression checks and 10-frame two-pass
-     *  JVM benchmark (replaces the old 512-entry clear-all primCache). */
-    private fun runPrimMeshCacheChecks() {
-        check("prim cache: default capacity is 3072 and exceeds MAX_DRAWN_OBJECTS",
-            PrimMeshCache.DEFAULT_CAPACITY == 3072 &&
-                PrimMeshCache.DEFAULT_CAPACITY > PcRenderOptimization.MAX_DRAWN_OBJECTS)
-
-        // 1. Two passes (opaque + transparent) of 2,500 unique PrimParams must
-        //    build each shape once and trigger zero evictions at default capacity.
-        val maxDrawn = PcRenderOptimization.MAX_DRAWN_OBJECTS
-        val shapes2500 = List(maxDrawn) { i ->
-            PrimParams(
-                twist = (i % 250) * 0.004f,
-                taperX = (i / 250) * 0.05f,
-            )
-        }
-        val evicted2500 = ArrayList<Int>()
-        val cache2500 = PrimMeshCache<Int> { evicted2500 += it }
-        var builds2500 = 0
-        for (pass in 0 until 2) {
-            for (params in shapes2500) {
-                cache2500.getOrPut(params) { ++builds2500 }
-            }
-        }
-        check("prim cache: two passes of 2,500 unique PrimParams build once each with zero evictions",
-            builds2500 == maxDrawn && cache2500.size == maxDrawn && evicted2500.isEmpty())
-
-        // 2. Single-entry LRU eviction with onEvict and access-order promotion.
-        val a = PrimParams(twist = 0.1f)
-        val b = PrimParams(twist = 0.2f)
-        val c = PrimParams(twist = 0.3f)
-        val d = PrimParams(twist = 0.4f)
-        val e = PrimParams(twist = 0.5f)
-        val evictedLru = ArrayList<Int>()
-        val lru = PrimMeshCache<Int>(maxEntries = 3) { evictedLru += it }
-        lru[a] = 1
-        lru[b] = 2
-        lru[c] = 3
-        // Touch 'a' so it becomes most-recently-used; 'b' is now the eldest.
-        val hitA = lru[a]
-        lru[d] = 4
-        check("prim cache: inserting past capacity evicts only the single LRU entry via onEvict",
-            hitA == 1 && lru.size == 3 && evictedLru == listOf(2) &&
-                lru[b] == null && lru[a] == 1 && lru[c] == 3 && lru[d] == 4)
-        // After reading a, c, d in that order, 'a' is now eldest.
-        lru[e] = 5
-        check("prim cache: subsequent eviction drops only the new LRU entry",
-            lru.size == 3 && evictedLru == listOf(2, 1) &&
-                lru[a] == null && lru[c] == 3 && lru[d] == 4 && lru[e] == 5)
-
-        // 3. Silent clear() drops all entries without invoking onEvict (context rebuild).
-        val evictedBeforeClear = evictedLru.size
-        lru.clear()
-        check("prim cache: silent clear() empties the cache without calling onEvict",
-            lru.size == 0 && lru[c] == null && lru[d] == null && lru[e] == null &&
-                evictedLru.size == evictedBeforeClear)
-
-        // 4. destroy() invokes onEvict for all live entries and empties the cache.
-        val destroyed = ArrayList<Int>()
-        val destroyCache = PrimMeshCache<Int>(maxEntries = 4) { destroyed += it }
-        destroyCache[a] = 10
-        destroyCache[b] = 20
-        destroyCache.destroy()
-        check("prim cache: destroy() frees all live entries via onEvict",
-            destroyCache.size == 0 && destroyed == listOf(10, 20))
-
-        // 5. JVM benchmark: 10 two-pass frames of 1,000 unique PrimParams.
-        val benchCount = PcRenderOptimization.DEFAULT_DRAWN_OBJECTS
-        val benchFrames = 10
-        val benchParams = List(benchCount) { i ->
-            PrimParams(
-                twist = (i % 100) * 0.01f,
-                profileHollow = (i / 100) * 0.05f,
-            )
-        }
-        var benchBuilds = 0
-        var benchAllocated = 0
-        var benchFreed = 0
-        val benchCache = PrimMeshCache<Int> { freedFaces -> benchFreed += freedFaces }
-        val startNs = System.nanoTime()
-        for (frame in 0 until benchFrames) {
-            for (pass in 0 until 2) {
-                for (params in benchParams) {
-                    benchCache.getOrPut(params) {
-                        benchBuilds++
-                        val mesh = PrimVolume.build(params, 16)
-                        val faceCount = mesh.faces.size
-                        benchAllocated += faceCount
-                        faceCount
-                    }
-                }
-            }
-        }
-        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
-        benchCache.destroy()
-        val leakedEntries = benchAllocated - benchFreed
-        println(
-            "  [BENCH] PrimMeshCache 10x2-pass x $benchCount prims: " +
-                "builds=$benchBuilds allocatedFaces=$benchAllocated freedFaces=$benchFreed " +
-                "leaked=$leakedEntries elapsed=${"%.1f".format(elapsedMs)}ms",
-        )
-        check("prim cache benchmark: 10 two-pass frames of 1,000 prims build each shape once with zero leaked entries",
-            benchBuilds == benchCount && benchAllocated > 0 && leakedEntries == 0)
-    }
-
     /**
-     * Render-loop modernization checks: deadline-based frame pacer, bounded LRU
-     * mesh/sculpt caches, in-place Mat4 writers, Gribb-Hartmann ViewFrustum
-     * culling, and reusable off-heap punctual-light FloatBuffers.
+     * Render-loop modernization checks: deadline-based frame pacer, in-place
+     * Mat4 writers, Gribb-Hartmann ViewFrustum culling, and reusable off-heap
+     * punctual-light FloatBuffers.
      */
     private fun runRenderLoopModernizationChecks() {
         // 1. Deadline-based frame pacer (replaces unconditional 10 ms post-VSync sleep).
@@ -31536,38 +31657,7 @@ object SelfTest {
         check("frame pacer: VSync disabled sleeps remaining 60 Hz budget and 0 when past deadline",
             noVsyncFast in 11L..13L && noVsyncOver == 0L)
 
-        // 2. BoundedGpuCache for meshCache (Pair<Uuid, String>) and sculptCache (String).
-        val evictedMeshes = ArrayList<String>()
-        val meshLru = BoundedGpuCache<Pair<Uuid, String>, List<String>>(maxEntries = 2) { faces ->
-            evictedMeshes.addAll(faces)
-        }
-        val u1 = Uuid.parse("00000000-0000-0000-0000-000000000001")!!
-        val u2 = Uuid.parse("00000000-0000-0000-0000-000000000002")!!
-        val u3 = Uuid.parse("00000000-0000-0000-0000-000000000003")!!
-        meshLru[u1 to "high"] = listOf("m1_f0", "m1_f1")
-        meshLru[u2 to "high"] = listOf("m2_f0")
-        // Touch u1 so u2 becomes LRU.
-        meshLru[u1 to "high"]
-        meshLru[u3 to "medium"] = listOf("m3_f0")
-        check("mesh cache LRU: evicts least-recently-used mesh and frees every face via onEvict",
-            meshLru.size == 2 && evictedMeshes == listOf("m2_f0") && meshLru[u2 to "high"] == null)
-        meshLru.destroy()
-        check("mesh cache destroy: frees all remaining mesh faces via onEvict",
-            meshLru.size == 0 && evictedMeshes.containsAll(listOf("m2_f0", "m1_f0", "m1_f1", "m3_f0")) &&
-                evictedMeshes.size == 4)
-
-        val evictedSculpts = ArrayList<Int>()
-        val sculptLru = BoundedGpuCache<String, Int>(maxEntries = 2) { evictedSculpts += it }
-        sculptLru["s1:1"] = 101
-        sculptLru["s2:1"] = 102
-        sculptLru["s3:2"] = 103
-        check("sculpt cache LRU: evicts eldest sculpt entry via onEvict",
-            sculptLru.size == 2 && evictedSculpts == listOf(101))
-        sculptLru.destroy()
-        check("sculpt cache destroy: frees remaining sculpt entries",
-            sculptLru.size == 0 && evictedSculpts == listOf(101, 102, 103))
-
-        // 3. In-place Mat4.writeModel & Mat4.writeNormalMatrix parity within 1e-5f.
+        // 2. In-place Mat4.writeModel & Mat4.writeNormalMatrix parity within 1e-5f.
         val scratchM = FloatArray(16)
         val scratchN = FloatArray(9)
         val testCases = listOf(
@@ -31600,7 +31690,7 @@ object SelfTest {
         val mulMatch = (0 until 16).all { kotlin.math.abs(refMul.m[it] - scratchVp[it]) <= 1e-5f }
         check("in-place Mat4.writeMultiply matches Mat4.times within 1e-5f", mulMatch)
 
-        // 4. ViewFrustum plane extraction and sphere/AABB culling.
+        // 3. ViewFrustum plane extraction and sphere/AABB culling.
         val frustum = ViewFrustum()
         frustum.extractFromViewProj(scratchVp)
         check("view frustum: point directly in front of camera is visible (sphere & AABB)",
@@ -31617,7 +31707,7 @@ object SelfTest {
         check("view frustum: large sphere straddling near plane remains visible",
             frustum.intersectsSphere(0f, -10.5f, 2f, 2f))
 
-        // 5. SceneRenderer pooled punctual-light FloatBuffers reuse without reallocation.
+        // 4. SceneRenderer pooled punctual-light FloatBuffers reuse without reallocation.
         val sr = SceneRenderer(
             textureRequest = {}, texturePeek = { null }, textureUploaded = {},
             meshRequest = { _, _ -> }, meshPeek = { _, _ -> null },
@@ -32556,6 +32646,9 @@ object SelfTest {
                 PcInstancedEffectsGl.GRASS_VERTEX.startsWith("#version 330 core"))
 
         // 8. Dynamic host-RAM memory budget + BoundedGpuGeometryCache LRU & deferred retirement.
+        check("gl33: default prim cache capacity is 3072 and exceeds MAX_DRAWN_OBJECTS",
+            PcRenderMemoryBudget.DEFAULT_PRIM_CACHE_CAPACITY == 3072 &&
+                PcRenderMemoryBudget.DEFAULT_PRIM_CACHE_CAPACITY > PcRenderOptimization.MAX_DRAWN_OBJECTS)
         val lowRamMb = PcRenderMemoryBudget.effectiveVramBudgetMb(
             requestedMb = 512,
             memoryProfile = HostMemoryProfile(
@@ -32801,6 +32894,240 @@ object SelfTest {
         } finally {
             cfgFile.delete()
         }
+
+        // 9. Shared libvlc instance ref-counting, single-threaded media executor, WebView2 probe cache, and CoTaskMemFree cleanup
+        runLibVlcAndWebView2RuntimeChecks()
+    }
+
+    private fun runLibVlcAndWebView2RuntimeChecks() {
+        val callerThreadName = Thread.currentThread().name
+        val observedThreads = java.util.Collections.synchronizedList(ArrayList<String>())
+        val eventOrder = java.util.Collections.synchronizedList(ArrayList<String>())
+        val mediaOptions = java.util.Collections.synchronizedMap(HashMap<Long, MutableList<String>>())
+        val newInstanceCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val releaseInstanceCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val playerNewCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val playerReleaseCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val nextHandle = java.util.concurrent.atomic.AtomicLong(100L)
+
+        val fakeLib = object : LibVlcNative {
+            private fun record(op: String) {
+                observedThreads += Thread.currentThread().name
+                eventOrder += op
+            }
+
+            override fun libvlc_new(argc: Int, argv: com.sun.jna.StringArray?): com.sun.jna.Pointer {
+                record("new")
+                newInstanceCount.incrementAndGet()
+                return com.sun.jna.Pointer.createConstant(nextHandle.incrementAndGet())
+            }
+
+            override fun libvlc_release(instance: com.sun.jna.Pointer) {
+                record("release")
+                releaseInstanceCount.incrementAndGet()
+            }
+
+            override fun libvlc_media_new_location(instance: com.sun.jna.Pointer, mrl: String): com.sun.jna.Pointer {
+                record("media_new:$mrl")
+                val id = nextHandle.incrementAndGet()
+                mediaOptions[id] = ArrayList()
+                return com.sun.jna.Pointer.createConstant(id)
+            }
+
+            override fun libvlc_media_add_option(media: com.sun.jna.Pointer, options: String) {
+                record("media_opt:$options")
+                mediaOptions[com.sun.jna.Pointer.nativeValue(media)]?.add(options)
+            }
+
+            override fun libvlc_media_get_meta(media: com.sun.jna.Pointer, meta: Int): com.sun.jna.Pointer? {
+                record("meta")
+                return null
+            }
+
+            override fun libvlc_media_release(media: com.sun.jna.Pointer) {
+                record("media_release")
+            }
+
+            override fun libvlc_free(ptr: com.sun.jna.Pointer) {
+                record("free")
+            }
+
+            override fun libvlc_media_player_new(instance: com.sun.jna.Pointer): com.sun.jna.Pointer {
+                record("player_new")
+                playerNewCount.incrementAndGet()
+                return com.sun.jna.Pointer.createConstant(nextHandle.incrementAndGet())
+            }
+
+            override fun libvlc_media_player_release(player: com.sun.jna.Pointer) {
+                record("player_release")
+                playerReleaseCount.incrementAndGet()
+            }
+
+            override fun libvlc_media_player_set_media(player: com.sun.jna.Pointer, media: com.sun.jna.Pointer?) {
+                record("set_media")
+            }
+
+            override fun libvlc_media_player_play(player: com.sun.jna.Pointer): Int {
+                record("play")
+                return 0
+            }
+
+            override fun libvlc_media_player_set_pause(player: com.sun.jna.Pointer, doPause: Int) {
+                record("pause:$doPause")
+            }
+
+            override fun libvlc_media_player_stop(player: com.sun.jna.Pointer) {
+                record("stop")
+            }
+
+            override fun libvlc_media_player_set_hwnd(player: com.sun.jna.Pointer, drawable: com.sun.jna.Pointer?) {
+                record("set_hwnd")
+            }
+
+            override fun libvlc_media_player_set_xwindow(player: com.sun.jna.Pointer, drawable: Int) {
+                record("set_xwindow")
+            }
+
+            override fun libvlc_media_player_get_state(player: com.sun.jna.Pointer): Int {
+                record("get_state")
+                return LibVlcNative.STATE_PLAYING
+            }
+
+            override fun libvlc_media_player_get_time(player: com.sun.jna.Pointer): Long = 0L
+
+            override fun libvlc_media_player_set_time(player: com.sun.jna.Pointer, timeMs: Long) {
+                record("seek:$timeMs")
+            }
+
+            override fun libvlc_media_player_get_length(player: com.sun.jna.Pointer): Long = 0L
+
+            override fun libvlc_audio_set_volume(player: com.sun.jna.Pointer, volume: Int): Int {
+                record("vol:$volume")
+                return 0
+            }
+
+            override fun libvlc_audio_set_mute(player: com.sun.jna.Pointer, mute: Int) {
+                record("mute:$mute")
+            }
+
+            override fun libvlc_audio_get_mute(player: com.sun.jna.Pointer): Int = 0
+        }
+
+        val fakeProbe = LibVlcRuntime.ProbeResult(available = true, library = fakeLib, message = "fake libvlc")
+        val audioBackend = LibVlcStreamBackend(audioOnly = true, probeOverride = fakeProbe)
+        val videoBackend = LibVlcStreamBackend(audioOnly = false, probeOverride = fakeProbe)
+        val unusedBackend = LibVlcStreamBackend(audioOnly = true, probeOverride = fakeProbe)
+
+        val audioStarted = audioBackend.play("https://radio.example.com/live.mp3", volume = 75, muted = false, loop = false)
+        val videoStarted = videoBackend.play("https://video.example.com/clip.mp4", volume = 60, muted = true, loop = true)
+        eventOrder.clear()
+        audioBackend.setPaused(true)
+        audioBackend.setVolume(42)
+        audioBackend.setMuted(true)
+        audioBackend.seekMs(1234L)
+        audioBackend.stop()
+        val endedOrError = audioBackend.isStreamEndedOrError()
+        val meta = audioBackend.currentMeta()
+
+        // Releasing an unused backend must not decrement the shared instance ref count.
+        unusedBackend.release()
+        // Releasing audioBackend twice must be idempotent and keep ref count at 1.
+        audioBackend.release()
+        audioBackend.release()
+        LibVlcRuntime.submitMediaTask {}.get()
+        val releasedAfterFirst = releaseInstanceCount.get()
+
+        // Releasing the final active backend drops the ref count to 0 and calls libvlc_release once.
+        videoBackend.release()
+        LibVlcRuntime.submitMediaTask {}.get()
+
+        val hasNoVideoForAudio = mediaOptions.values.any { it.contains(":no-video") }
+        val hasVideoWithoutNoVideo = mediaOptions.values.any { !it.contains(":no-video") && it.contains(":input-repeat=65535") }
+        val allOnMediaThread = observedThreads.isNotEmpty() &&
+            observedThreads.all { it == LibVlcRuntime.MEDIA_EXECUTOR_THREAD_NAME && it != callerThreadName }
+        val pauseIdx = eventOrder.indexOf("pause:1")
+        val volIdx = eventOrder.indexOf("vol:42")
+        val muteIdx = eventOrder.indexOf("mute:1")
+        val seekIdx = eventOrder.indexOf("seek:1234")
+        val fifoPreserved = pauseIdx >= 0 && pauseIdx < volIdx && volIdx < muteIdx && muteIdx < seekIdx
+
+        check(
+            "libvlc: shares one reference-counted instance across backends and preserves :no-video",
+            audioStarted && videoStarted && !endedOrError && meta == StreamMeta() &&
+                newInstanceCount.get() == 1 && playerNewCount.get() == 2 &&
+                releasedAfterFirst == 0 && releaseInstanceCount.get() == 1 &&
+                playerReleaseCount.get() == 2 && hasNoVideoForAudio && hasVideoWithoutNoVideo,
+        )
+        check(
+            "libvlc: dispatches all native calls off caller thread on linkpoint-libvlc in FIFO order",
+            allOnMediaThread && fifoPreserved,
+        )
+
+        // WebView2Runtime.probe() caching
+        WebView2Runtime.resetCacheForTest()
+        try {
+            val probeCalls = java.util.concurrent.atomic.AtomicInteger(0)
+            WebView2Runtime.probeOverrideForTest = {
+                probeCalls.incrementAndGet()
+                WebView2Runtime.ProbeResult(true, "130.0.2849.46", "WebView2 Runtime 130.0.2849.46 ready")
+            }
+            val first = WebView2Runtime.probe()
+            val second = WebView2Runtime.probe()
+            check(
+                "webview2: probe() caches result across repeated calls",
+                probeCalls.get() == 1 && first == second && first.available && first.version == "130.0.2849.46",
+            )
+        } finally {
+            WebView2Runtime.resetCacheForTest()
+        }
+
+        // WebView2Runtime CoTaskMemFree cleanup on normal, error, null, and UnsatisfiedLinkError paths
+        val freedNormal = ArrayList<com.sun.jna.Pointer>()
+        val normalPtr = com.sun.jna.Pointer.createConstant(0x1001L)
+        val normalVer = WebView2Runtime.readAndFreeVersionString(
+            hr = 0,
+            ptr = normalPtr,
+            readWideString = { "130.0.2849.46" },
+            freeTaskMem = { freedNormal += it },
+        )
+        val freedOnError = ArrayList<com.sun.jna.Pointer>()
+        val errorPtr = com.sun.jna.Pointer.createConstant(0x1002L)
+        val errorVer = WebView2Runtime.readAndFreeVersionString(
+            hr = 0,
+            ptr = errorPtr,
+            readWideString = { throw IllegalStateException("simulated read failure") },
+            freeTaskMem = { freedOnError += it },
+        )
+        val freedOnNull = ArrayList<com.sun.jna.Pointer>()
+        val nullVer = WebView2Runtime.readAndFreeVersionString(
+            hr = -2147024894,
+            ptr = null,
+            readWideString = { "should-not-run" },
+            freeTaskMem = { freedOnNull += it },
+        )
+        val freedOnNonZeroHr = ArrayList<com.sun.jna.Pointer>()
+        val nonZeroPtr = com.sun.jna.Pointer.createConstant(0x1003L)
+        val nonZeroVer = WebView2Runtime.readAndFreeVersionString(
+            hr = -1,
+            ptr = nonZeroPtr,
+            readWideString = { "should-not-run" },
+            freeTaskMem = { freedOnNonZeroHr += it },
+        )
+        val linkErrPtr = com.sun.jna.Pointer.createConstant(0x1004L)
+        val linkErrVer = WebView2Runtime.readAndFreeVersionString(
+            hr = 0,
+            ptr = linkErrPtr,
+            readWideString = { "130.0.2849.46" },
+            freeTaskMem = { throw UnsatisfiedLinkError("ole32 unavailable on non-Windows") },
+        )
+        check(
+            "webview2: readAndFreeVersionString calls CoTaskMemFree on normal and error paths and guards null/UnsatisfiedLinkError",
+            normalVer == "130.0.2849.46" && freedNormal == listOf(normalPtr) &&
+                errorVer == null && freedOnError == listOf(errorPtr) &&
+                nullVer == null && freedOnNull.isEmpty() &&
+                nonZeroVer == null && freedOnNonZeroHr == listOf(nonZeroPtr) &&
+                linkErrVer == "130.0.2849.46",
+        )
     }
 
     /** Verify Quick-Prefs desktop graphics sliders (16–512 m draw distance,
@@ -33438,16 +33765,19 @@ object SelfTest {
         val fakeUploadId = java.util.UUID.randomUUID()
         val capableSession = object : PcAssetUploadSession {
             override fun hasUploadCapability(): Boolean = true
-            override suspend fun uploadTexture(name: String, imageBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int): java.util.UUID {
-                if (imageBytes.isNotEmpty()) fakeUploaded.incrementAndGet()
+            override suspend fun uploadAsset(
+                spec: PcUploadVerbSpec,
+                name: String,
+                payloadBytes: ByteArray,
+                description: String,
+                targetFolderId: java.util.UUID?,
+                nextOwnerMask: Int,
+            ): java.util.UUID {
+                if (spec == PcNewFileAgentInventoryProtocol.VERB_TEXTURE && payloadBytes.isNotEmpty()) {
+                    fakeUploaded.incrementAndGet()
+                }
                 return fakeUploadId
             }
-            override suspend fun uploadMeshModel(name: String, llMeshBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
-            override suspend fun uploadSoundAsset(name: String, wavBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
-            override suspend fun uploadAnimationAsset(name: String, animBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
-            override suspend fun uploadMaterialAsset(name: String, gltfMaterialBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
-            override suspend fun uploadNotecardAsset(name: String, notecardBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
-            override suspend fun uploadScriptAsset(name: String, scriptBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
         }
         val capablePanel = SnapshotPanel(
             captureFrame = { _, cb -> cb(Result.success(snap)) },
@@ -33459,6 +33789,200 @@ object SelfTest {
                 !unavailPanel.uploadInventoryButton.isEnabled &&
                 unavailPanel.uploadNoteLabel.text.contains("NewFileAgentInventory") &&
                 capablePanel.canUploadToInventory())
+
+        // 6. Post-process zero-alloc uniform & sun projection scratch helpers, shader invariants, and DoF fallback.
+        val richSettings = app.linkpoint.core.scene.PhotoSettings(
+            depthOfField = app.linkpoint.core.scene.DepthOfFieldSettings(
+                enabled = true,
+                focusDistance = 18f,
+                cocScale = 2.5f,
+                maxCoc = 10f,
+                maxApertureDiameter = 0.04f,
+                ringCount = 3,
+            ),
+            lensFlare = app.linkpoint.core.scene.LensFlareSettings(
+                enabled = true,
+                starburst = false,
+                ghostCount = 6,
+                ghostSpacing = 0.4f,
+                haloThickness = 0.08f,
+                haloRadius = 0.5f,
+                haloThreshold = 0.4f,
+                chromaticAberration = 0.02f,
+            ),
+            vignette = app.linkpoint.core.scene.VignetteSettings(
+                enabled = true,
+                midPoint = 0.6f,
+                roundness = 0.25f,
+                feather = 0.35f,
+                color = Vec3(0.1f, 0.2f, 0.3f),
+            ),
+            blackAndWhite = app.linkpoint.core.scene.BlackAndWhiteSettings(enabled = true),
+        )
+        val scratchU = MutablePostProcessUniforms()
+        val resolvedInto = PcPostProcessPipeline.resolveUniformsInto(richSettings, scratchU)
+        val resolvedImmutable = PcPostProcessPipeline.resolveUniforms(richSettings)
+        val uniformsMatch = resolvedInto === scratchU && resolvedInto.toImmutable() == resolvedImmutable &&
+            resolvedImmutable.dofEnabled && resolvedImmutable.dofRingCount == 3 &&
+            resolvedImmutable.dofMaxCocPixels == 20f && resolvedImmutable.flareGhostCount == 6 &&
+            resolvedImmutable.bwEnabled
+        // Reusing scratchU with default settings overwrites all fields cleanly.
+        val resetInto = PcPostProcessPipeline.resolveUniformsInto(app.linkpoint.core.scene.PhotoSettings.DEFAULT, scratchU)
+        val resetOk = resetInto === scratchU && !scratchU.dofEnabled && !scratchU.flareEnabled &&
+            !scratchU.vignetteEnabled && !scratchU.bwEnabled
+
+        val eye = Vec3(0f, 0f, 10f)
+        val sunDir = floatArrayOf(0f, 1f, 0.4f)
+        val viewMat = Mat4.lookAt(eye, Vec3(0f, 10f, 14f), Vec3(0f, 0f, 1f))
+        val projMat = Mat4.perspective(60f, 16f / 9f, 0.1f, 512f)
+        val sunAlloc = PcPostProcessPipeline.projectSunToScreen(eye, sunDir, viewMat, projMat)
+        val sunScratch = FloatArray(3)
+        val sunInto = PcPostProcessPipeline.projectSunToScreenInto(eye, sunDir, viewMat, projMat, sunScratch)
+        val sunMatch = sunInto === sunScratch &&
+            sunScratch[0] == sunAlloc[0] && sunScratch[1] == sunAlloc[1] && sunScratch[2] == sunAlloc[2] &&
+            sunScratch[2] > 0f
+
+        val dofWarnings = ArrayList<String>()
+        val dofFallbackPipeline = PcPostProcessPipeline(logWarn = { dofWarnings += it })
+        dofFallbackPipeline.enterDofFallback("simulated half-res FBO failure")
+        dofFallbackPipeline.enterDofFallback("second failure should not log again")
+        val shaderContractsOk = PcPostProcessPipeline.POST_VERTEX.contains("layout(location = 0) in vec2 aPos;") &&
+            PcPostProcessPipeline.POST_FRAGMENT.contains("ghostWeight <= 0.001") &&
+            PcPostProcessPipeline.POST_FRAGMENT.contains("uniform sampler2D uDofTex;") &&
+            PcPostProcessPipeline.DOF_SEPARABLE_FRAGMENT.contains("uniform vec2 uDirection;") &&
+            PcPostProcessPipeline.DOF_SEPARABLE_FRAGMENT.contains("uniform float uReadDepth;")
+        check("post-process: zero-alloc scratch uniforms/sun projection, shader invariants, and OnceOnly DoF fallback",
+            uniformsMatch && resetOk && sunMatch &&
+                dofFallbackPipeline.isDofFallbackActive && dofWarnings.size == 1 &&
+                shaderContractsOk)
+
+        // 7. PBO async snapshot readback (N -> N+1), viewport resize safety, sync fallback, and buffer reuse.
+        var fakePboSupported = true
+        var fakeMapReturnsNull = false
+        var fakeNextId = 100
+        var fakeBoundPbo = 0
+        var fakeDeletedPbo = 0
+        var fakePboBacking = ByteArray(0)
+        var fakeAsyncCalls = 0
+        var fakeSyncCalls = 0
+        val fakeGl = object : PcSnapshotGlOps {
+            override fun isPboSupported(): Boolean = fakePboSupported
+            override fun genBuffer(): Int = ++fakeNextId
+            override fun deleteBuffer(bufferId: Int) { fakeDeletedPbo = bufferId }
+            override fun bindPixelPackBuffer(bufferId: Int) { fakeBoundPbo = bufferId }
+            override fun allocatePixelPackBuffer(byteCount: Int) { fakePboBacking = ByteArray(byteCount) }
+            override fun setPackAlignmentOne() {}
+            override fun readPixelsAsyncToBoundPbo(width: Int, height: Int) {
+                fakeAsyncCalls++
+                val count = width * height * 4
+                for (i in 0 until count) {
+                    fakePboBacking[i] = ((i + width) and 0xFF).toByte()
+                }
+            }
+            override fun mapBoundPboReadOnly(): java.nio.ByteBuffer? {
+                if (fakeMapReturnsNull) return null
+                return java.nio.ByteBuffer.wrap(fakePboBacking.copyOf())
+            }
+            override fun unmapBoundPbo(): Boolean = true
+            override fun readPixelsSync(width: Int, height: Int, dst: java.nio.ByteBuffer) {
+                fakeSyncCalls++
+                val count = width * height * 4
+                for (i in 0 until count) {
+                    dst.put(i, ((i * 3 + height) and 0xFF).toByte())
+                }
+            }
+        }
+
+        val readback = PcSnapshotReadback(fakeGl)
+        var frameNResult: Result<PcCapturedSnapshot>? = null
+        readback.captureFrame(4, 2, includeHud = true, stopping = false) { frameNResult = it }
+        val pboQueuedOk = readback.hasInFlightCapture && frameNResult == null &&
+            readback.pboId == 101 && readback.pboCapacityBytes == 32 && fakeBoundPbo == 0 && fakeAsyncCalls == 1
+
+        // Frame N+1: complete Frame N (4x2) before resizing viewport to 6x3.
+        val retryAfterN = readback.completeInFlightIfAny()
+        var frameN1Result: Result<PcCapturedSnapshot>? = null
+        readback.captureFrame(6, 3, includeHud = false, stopping = false) { frameN1Result = it }
+        val retryAfterN1 = readback.completeInFlightIfAny()
+        val snapN = frameNResult?.getOrNull()
+        val snapN1 = frameN1Result?.getOrNull()
+        val pboResizeOk = retryAfterN == null && retryAfterN1 == null &&
+            snapN != null && snapN.width == 4 && snapN.height == 2 && snapN.rgbaBottomUp.size == 32 &&
+            snapN.rgbaBottomUp[0] == 4.toByte() &&
+            snapN1 != null && snapN1.width == 6 && snapN1.height == 3 && snapN1.rgbaBottomUp.size == 72 &&
+            snapN1.rgbaBottomUp[0] == 6.toByte() && readback.pboCapacityBytes == 72
+
+        // Stopping canvas forces immediate sync fallback even when PBO is supported.
+        var stoppingResult: Result<PcCapturedSnapshot>? = null
+        readback.captureFrame(3, 2, includeHud = true, stopping = true) { stoppingResult = it }
+        val stoppingOk = !readback.hasInFlightCapture && stoppingResult?.getOrNull()?.width == 3 && fakeSyncCalls == 1
+
+        // Map failure activates fallback and returns pending capture for sync retry.
+        fakeMapReturnsNull = true
+        var mapFailResult: Result<PcCapturedSnapshot>? = null
+        readback.captureFrame(2, 2, includeHud = false, stopping = false) { mapFailResult = it }
+        val mapFailRetry = readback.completeInFlightIfAny()
+        val mapFailOk = mapFailRetry != null && readback.pboFallbackActive && mapFailResult == null
+        fakeMapReturnsNull = false
+
+        // Release deletes PBO handle and clears capacity.
+        readback.releaseGlResources()
+        val releaseOk = fakeDeletedPbo == 101 && readback.pboId == 0 && readback.pboCapacityBytes == 0
+
+        // PBO unavailable uses reusable direct ByteBuffer across repeated captures.
+        fakePboSupported = false
+        val syncReadback = PcSnapshotReadback(fakeGl)
+        var syncRes1: Result<PcCapturedSnapshot>? = null
+        var syncRes2: Result<PcCapturedSnapshot>? = null
+        syncReadback.captureFrame(4, 4, includeHud = true, stopping = false) { syncRes1 = it }
+        val bufAfterFirst = syncReadback.syncReadBuffer
+        syncReadback.captureFrame(4, 2, includeHud = false, stopping = false) { syncRes2 = it }
+        val bufAfterSecond = syncReadback.syncReadBuffer
+        val syncReuseOk = bufAfterFirst != null && bufAfterFirst.isDirect && bufAfterFirst === bufAfterSecond &&
+            syncRes1?.getOrNull()?.rgbaBottomUp?.size == 64 &&
+            syncRes2?.getOrNull()?.rgbaBottomUp?.size == 32
+        check("snapshot-readback: PBO async N->N+1, resize safety, stopping/unavailable sync fallback with reusable direct ByteBuffer, and GL teardown",
+            pboQueuedOk && pboResizeOk && stoppingOk && mapFailOk && releaseOk && syncReuseOk)
+
+        // 8. Off-EDT preview scaling (progressive bilinear, aspect ratio, no upscaling) & lossless full-res save.
+        val largeImg = java.awt.image.BufferedImage(1920, 1080, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val scaled16x9 = PcSnapshotCodec.scalePreviewImage(largeImg, 480, 270)
+        val wideImg = java.awt.image.BufferedImage(1600, 400, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val scaledWide = PcSnapshotCodec.scalePreviewImage(wideImg, 480, 270)
+        val smallImg = java.awt.image.BufferedImage(100, 50, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val scaledSmall = PcSnapshotCodec.scalePreviewImage(smallImg, 480, 270)
+
+        val fullW = 640
+        val fullH = 360
+        val fullRgba = ByteArray(fullW * fullH * 4) { idx -> if (idx % 4 == 3) -1 else 120 }
+        val fullSnap = PcCapturedSnapshot(fullRgba, fullW, fullH, includeHud = true)
+        unavailPanel.acceptCapturedSnapshot(fullSnap)
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (unavailPanel.previewLabel.icon == null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10L)
+        }
+        val previewIcon = unavailPanel.previewLabel.icon as? javax.swing.ImageIcon
+        val tmpSnapDir = java.nio.file.Files.createTempDirectory("linkpoint-snap-lossless").toFile()
+        val savedPngDimensionsOk = try {
+            val outFile = File(tmpSnapDir, "full.png")
+            val saveLatch = java.util.concurrent.CountDownLatch(1)
+            var savedFile: File? = null
+            unavailPanel.saveSnapshotToFile(outFile, PcSnapshotFormat.PNG) { res ->
+                savedFile = res.getOrNull()
+                saveLatch.countDown()
+            }
+            saveLatch.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            val decoded = savedFile?.let { javax.imageio.ImageIO.read(it) }
+            decoded != null && decoded.width == fullW && decoded.height == fullH
+        } finally {
+            tmpSnapDir.deleteRecursively()
+        }
+        check("snapshot-preview: progressive bilinear off-EDT scaling preserves aspect ratio without upscaling while disk save stays full-res",
+            scaled16x9.width == 480 && scaled16x9.height == 270 &&
+                scaledWide.width == 480 && scaledWide.height == 120 &&
+                scaledSmall === smallImg &&
+                previewIcon != null && previewIcon.iconWidth == 480 && previewIcon.iconHeight == 270 &&
+                savedPngDimensionsOk)
     }
 
     /** Wave 2 parity vectors: Notification Center + wire decoders + DND/debit caution,
@@ -33846,12 +34370,19 @@ object SelfTest {
      * Poser `.anim` v1.0 export & fee-confirmed upload, and Camera Constraints + RLVa clamping.
      */
     private fun runAvatarPanelsAndCameraConstraintsChecks() {
-        // 1. Catalog registration & PcMoreScreen.GESTURES routing
-        check("avatar panels: body_shape, animation_explorer, gestures registered under AVATAR and GESTURES routed",
+        // 1. Catalog registration & canonical PcMoreScreen.panelId routing
+        val catalogIds = LpLayoutModel.PANEL_CATALOG.map { it.id }.toSet()
+        check(
+            "avatar panels: body_shape, animation_explorer, gestures registered under AVATAR and all 17 PcMoreScreen panelIds valid",
             LpLayoutModel.catalogEntry("body_shape")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("animation_explorer")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("gestures")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
-                PcMoreScreenRoute.panelIdFor(PcMoreScreen.GESTURES) == "gestures")
+                PcMoreScreen.entries.all { it.panelId in catalogIds } &&
+                PcMoreScreen.GESTURES.panelId == "gestures" &&
+                PcMoreScreen.CONTROLS.panelId == "settings" &&
+                PcMoreScreen.CALENDAR.panelId == "groups" &&
+                PcMoreScreen.DEVELOPER_SETTINGS.panelId == "diagnostics",
+        )
 
         // 2. Body Shape Studio: VisualParams catalog, draft undo/redo/compare/revert, LLWearable v22 round-trip
         val heightParam = app.linkpoint.core.scene.VisualParams.byId(33)!!
@@ -34620,6 +35151,57 @@ object SelfTest {
                 oggStreamPlayer.activeWorkerCount == 0)
         oggStreamPlayer.shutdown()
 
+        // Real MP3 stream decoding end-to-end via JLayer and unified StreamOutput helper
+        val mp3FrameSize = 417 // MPEG-1 Layer III, 128 kbps, 44.1 kHz, stereo, no padding
+        val mp3Bytes = ByteArray(mp3FrameSize * 4)
+        for (f in 0 until 4) {
+            val base = f * mp3FrameSize
+            mp3Bytes[base] = 0xFF.toByte()
+            mp3Bytes[base + 1] = 0xFB.toByte()
+            mp3Bytes[base + 2] = 0x90.toByte()
+            mp3Bytes[base + 3] = 0x00.toByte()
+        }
+        val mp3BytesWritten = java.util.concurrent.atomic.AtomicInteger(0)
+        val mp3OpenedRates = java.util.concurrent.CopyOnWriteArrayList<Float>()
+        val mp3States = java.util.concurrent.CopyOnWriteArrayList<ParcelMusicState>()
+        val mp3StreamPlayer = ParcelMusicPlayer(
+            lineFactory = LineFactory { fmt, _ ->
+                mp3OpenedRates += fmt.sampleRate
+                object : PcmLine {
+                    override fun write(bytes: ByteArray, off: Int, len: Int): Int {
+                        mp3BytesWritten.addAndGet(len)
+                        return len
+                    }
+                    override fun drain() {}
+                    override fun stop() {}
+                    override fun close() {}
+                }
+            },
+            streamOpener = StreamOpener {
+                OpenedAudioStream(
+                    stream = java.io.ByteArrayInputStream(mp3Bytes),
+                    contentType = "audio/mpeg",
+                    stationName = "Linkpoint MP3 Radio",
+                )
+            },
+            sleepFn = {},
+        )
+        mp3StreamPlayer.onStateChanged = { snap -> mp3States += snap.state }
+        mp3StreamPlayer.setGain(0.5f)
+        mp3StreamPlayer.play("https://radio.example.org/live.mp3")
+        val mp3Deadline = System.currentTimeMillis() + 3_000
+        while (mp3StreamPlayer.activeWorkerCount > 0 && System.currentTimeMillis() < mp3Deadline) {
+            Thread.sleep(10)
+        }
+        check(
+            "parcel music: decodes MP3 stream via JLayer to PcmLine and enters PLAYING",
+            mp3BytesWritten.get() > 1_000 &&
+                mp3OpenedRates.any { kotlin.math.abs(it - 44100f) < 1f } &&
+                mp3States.contains(ParcelMusicState.PLAYING) &&
+                mp3StreamPlayer.activeWorkerCount == 0,
+        )
+        mp3StreamPlayer.shutdown()
+
         // 6. OpenAlSoundBackend category gain routing (AMBIENT vs SOUNDS vs UI + live refresh)
         val configuredGains = java.util.concurrent.CopyOnWriteArrayList<Float>()
         val updatedGains = java.util.concurrent.CopyOnWriteArrayList<Float>()
@@ -34679,6 +35261,65 @@ object SelfTest {
                 updatedGains.isNotEmpty() &&
                 kotlin.math.abs(updatedGains.first() - 0.2f) < 0.01f)
         catBackend.shutdown()
+
+        // 6b. OpenAlSoundBackend.playOneShotPcm: pre-scaled gain, non-colliding ephemeral IDs, and buffer cleanup
+        var oneShotPlaying = true
+        val oneShotConfigured = java.util.concurrent.CopyOnWriteArrayList<Float>()
+        val oneShotDeletedBuffers = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val oneShotFinished = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val fakeOneShotAl = object : OpenAlApi {
+            private var nextId = 1
+            override fun enumerateOutputDevices(): List<String> = listOf("FakeDevice")
+            override fun openDevice(deviceName: String?): Long = 1L
+            override fun createContext(device: Long): Long = 2L
+            override fun makeContextCurrent(device: Long, context: Long): Boolean = true
+            override fun destroyContext(context: Long) {}
+            override fun closeDevice(device: Long) {}
+            override fun genBuffer(): Int = nextId++
+            override fun deleteBuffer(buffer: Int) {
+                oneShotDeletedBuffers += buffer
+            }
+            override fun bufferDataFromStereoPcm(buffer: Int, stereoSamples: ShortArray, sampleRate: Int) {}
+            override fun genSource(): Int = nextId++
+            override fun deleteSource(source: Int) {}
+            override fun configureSource(source: Int, buffer: Int, loop: Boolean, gain: Float, posX: Float, posZ: Float) {
+                oneShotConfigured += gain
+            }
+            override fun updateSourceGainPan(source: Int, gain: Float, posX: Float, posZ: Float) {}
+            override fun playSource(source: Int) {}
+            override fun stopSource(source: Int) {}
+            override fun detachBuffer(source: Int) {}
+            override fun isSourcePlaying(source: Int): Boolean = oneShotPlaying
+        }
+        val oneShotBackend = OpenAlSoundBackend(
+            fetcher = fakeFetcher,
+            decoder = VorbisDecoder { DecodedPcm(44100, ShortArray(256) { 5_000 }) },
+            al = fakeOneShotAl,
+            pollIntervalMs = 5_000L,
+            categoryGain = { 0.25f },
+        )
+        oneShotBackend.onFinished = { ch -> oneShotFinished += ch }
+        val rejectedEmpty = oneShotBackend.playOneShotPcm(DecodedPcm(44100, ShortArray(0)), gain = 0.6f)
+        val rejectedMuted = oneShotBackend.playOneShotPcm(DecodedPcm(44100, ShortArray(256) { 4_000 }), gain = 0f)
+        val startedPcm = oneShotBackend.playOneShotPcm(DecodedPcm(44100, ShortArray(256) { 4_000 }), gain = 0.6f)
+        oneShotBackend.playUiSound(byteArrayOf(1, 2, 3), gain = 1f)
+        val bothActive = oneShotBackend.activeCount == 2
+        oneShotPlaying = false
+        oneShotBackend.pollFinished()
+        check(
+            "sound backend: playOneShotPcm uses pre-scaled gain, avoids UI ID collision, and deletes ephemeral buffers",
+            !rejectedEmpty &&
+                !rejectedMuted &&
+                startedPcm &&
+                bothActive &&
+                oneShotConfigured.size == 2 &&
+                kotlin.math.abs(oneShotConfigured[0] - 0.6f) < 0.01f &&
+                kotlin.math.abs(oneShotConfigured[1] - 0.25f) < 0.01f &&
+                oneShotBackend.activeCount == 0 &&
+                oneShotDeletedBuffers.size == 2 &&
+                oneShotFinished.isEmpty(),
+        )
+        oneShotBackend.shutdown()
 
         // 7. WebRtcVoiceEngine playout volume safe fallback when natives are absent
         val voiceFallbackOk = runCatching {
@@ -34741,6 +35382,141 @@ object SelfTest {
             !unsafeParcelUi.playStopButtonForTest.isEnabled &&
                 !unsafeParcelUi.openMediaButtonForTest.isEnabled &&
                 playedUrl.isEmpty())
+
+        // 9. ParcelMusicState.isActive + shared ParcelMusicMediaController across PcParcelPanel & PcParcelAdminPanel
+        val activeStates = setOf(
+            ParcelMusicState.PLAYING,
+            ParcelMusicState.CONNECTING,
+            ParcelMusicState.BUFFERING,
+            ParcelMusicState.RECONNECTING,
+        )
+        check(
+            "parcel music: ParcelMusicState.isActive matches the 4 active states",
+            ParcelMusicState.entries.all { it.isActive == (it in activeStates) },
+        )
+
+        var parcelPanelSnap = ParcelMusicSnapshot(state = ParcelMusicState.STOPPED, url = goodParcel.musicUrl)
+        var parcelPanelPlayed = ""
+        var parcelPanelStopped = 0
+        val parcelPanelCopied = mutableListOf<String>()
+        val parcelPanelStatuses = mutableListOf<String>()
+        val controllerParcelUi = PcParcelPanel(
+            parcelProvider = { goodParcel },
+            regionProvider = { "Ahern" },
+            musicSnapshotProvider = { parcelPanelSnap },
+            onPlayMusic = {
+                parcelPanelPlayed = it
+                parcelPanelSnap = ParcelMusicSnapshot(state = ParcelMusicState.PLAYING, url = it)
+            },
+            onStopMusic = {
+                parcelPanelStopped++
+                parcelPanelSnap = ParcelMusicSnapshot(state = ParcelMusicState.STOPPED, url = goodParcel.musicUrl)
+            },
+            onCopyText = { parcelPanelCopied += it },
+            onStatus = { parcelPanelStatuses += it },
+        )
+        val idleMusicTooltip = controllerParcelUi.playStopButtonForTest.toolTipText
+        val validMediaTooltip = controllerParcelUi.openMediaButtonForTest.toolTipText
+        controllerParcelUi.playStopButtonForTest.doClick()
+        val activeMusicTooltip = controllerParcelUi.playStopButtonForTest.toolTipText
+        val activeLabel = controllerParcelUi.playStopButtonForTest.text
+        controllerParcelUi.playStopButtonForTest.doClick()
+        controllerParcelUi.copyMusicButtonForTest.doClick()
+        check(
+            "parcel panel: shared controller toggles play/stop, copies URL, and updates tooltips",
+            idleMusicTooltip == "Play parcel music stream: ${goodParcel.musicUrl}" &&
+                validMediaTooltip == "Open parcel media URL in your system browser" &&
+                parcelPanelPlayed == goodParcel.musicUrl &&
+                activeLabel == "Stop Music" &&
+                activeMusicTooltip == "Stop parcel music stream" &&
+                parcelPanelStopped == 1 &&
+                controllerParcelUi.playStopButtonForTest.text == "Play Music" &&
+                parcelPanelCopied == listOf(goodParcel.musicUrl) &&
+                parcelPanelStatuses.lastOrNull() == "Copied parcel music URL to clipboard." &&
+                unsafeParcelUi.playStopButtonForTest.toolTipText == "Blocked non-HTTP(S) music URL" &&
+                unsafeParcelUi.openMediaButtonForTest.toolTipText == "Blocked non-HTTP(S) media URL",
+        )
+
+        val noopGateway = object : PcWorldAdminGateway {
+            private fun noop() = PcAdminActionResult(false, "noop")
+            override fun updateParcelProperties(draft: PcParcelEditDraft, updateFlags: Long) = noop()
+            override fun setAutoReturnMinutes(localId: Int, minutes: Int) = noop()
+            override fun updateAccessList(localId: Int, isBanList: Boolean, entries: List<PcParcelAccessEntry>) = noop()
+            override fun returnParcelObjects(localId: Int, returnType: PcParcelReturnType) = noop()
+            override fun buyParcel(localId: Int, forGroup: Boolean, groupId: app.linkpoint.base.Uuid?, price: Int) = noop()
+            override fun setParcelSale(localId: Int, forSale: Boolean, salePrice: Int, authBuyerId: app.linkpoint.base.Uuid?) = noop()
+            override fun subdivideParcel(bounds: PcParcelSelectionBounds) = noop()
+            override fun joinParcels(bounds: PcParcelSelectionBounds) = noop()
+            override fun applyTerraform(bounds: PcParcelSelectionBounds, brush: PcTerraformBrush) = noop()
+            override fun updateEstateAccess(kind: PcEstateAccessListKind, targetId: app.linkpoint.base.Uuid, add: Boolean) = noop()
+            override fun kickOrTeleportHomeFromEstate(targetId: app.linkpoint.base.Uuid, kick: Boolean) = noop()
+            override fun applyEstateRegionSettings(draft: PcEstateRegionDraft) = noop()
+            override fun requestLandStats(reportType: PcLandStatReportType, filter: String) = noop()
+            override fun returnEstateObject(entry: PcLandStatEntry) = noop()
+            override fun disableEstateObject(entry: PcLandStatEntry) = noop()
+            override fun sendEstateMessage(message: String) = noop()
+            override fun restartRegion(cancel: Boolean) = noop()
+            override fun updateAgentExperiences(llsdXmlPayload: String, experienceId: app.linkpoint.base.Uuid, action: PcAgentExperienceAction) = noop()
+        }
+        var adminParcel: app.linkpoint.core.model.ParcelInfo? = goodParcel
+        var adminSnap = ParcelMusicSnapshot(state = ParcelMusicState.STOPPED, url = goodParcel.musicUrl)
+        var adminPlayed = ""
+        var adminStopped = 0
+        var adminOpened: java.net.URI? = null
+        val adminCopied = mutableListOf<String>()
+        val adminStatuses = mutableListOf<String>()
+        val adminPanel = PcParcelAdminPanel(
+            owner = null,
+            connectionStateProvider = { app.linkpoint.core.model.ConnectionState.DISCONNECTED },
+            parcelProvider = { adminParcel },
+            regionProvider = { null },
+            balanceProvider = { null },
+            groupsProvider = { emptyList() },
+            selfIdProvider = { null },
+            experienceStore = PcExperienceStore(),
+            gateway = noopGateway,
+            onStatus = { adminStatuses += it },
+            enableAutoRefresh = false,
+            musicSnapshotProvider = { adminSnap },
+            onPlayMusic = {
+                adminPlayed = it
+                adminSnap = ParcelMusicSnapshot(state = ParcelMusicState.CONNECTING, url = it)
+            },
+            onStopMusic = {
+                adminStopped++
+                adminSnap = ParcelMusicSnapshot(state = ParcelMusicState.STOPPED, url = goodParcel.musicUrl)
+            },
+            onOpenMediaUrl = { adminOpened = it },
+            onCopyText = { adminCopied += it },
+        )
+        val adminPlayTooltip = adminPanel.playStopButtonForTest.toolTipText
+        val adminMediaTooltip = adminPanel.openMediaButtonForTest.toolTipText
+        adminPanel.playStopButtonForTest.doClick()
+        val adminConnectingLabel = adminPanel.playStopButtonForTest.text
+        val adminConnectingTooltip = adminPanel.playStopButtonForTest.toolTipText
+        adminPanel.playStopButtonForTest.doClick()
+        adminPanel.openMediaButtonForTest.doClick()
+        adminPanel.copyMusicButtonForTest.doClick()
+        adminPanel.copyMediaButtonForTest.doClick()
+        adminParcel = goodParcel.copy(musicUrl = "", mediaUrl = "javascript:alert(1)")
+        adminPanel.refresh()
+        check(
+            "parcel admin panel: shared controller binds tooltips, actions, and URL gating",
+            adminPlayTooltip == "Play parcel music stream: ${goodParcel.musicUrl}" &&
+                adminMediaTooltip == "Open parcel media URL in your system browser" &&
+                adminPlayed == goodParcel.musicUrl &&
+                adminConnectingLabel == "Stop Music" &&
+                adminConnectingTooltip == "Stop parcel music stream" &&
+                adminStopped == 1 &&
+                adminOpened?.toString() == goodParcel.mediaUrl &&
+                adminCopied == listOf(goodParcel.musicUrl, goodParcel.mediaUrl) &&
+                adminStatuses.contains("Opening parcel media URL in browser…") &&
+                adminStatuses.contains("Copied parcel media URL to clipboard.") &&
+                !adminPanel.playStopButtonForTest.isEnabled &&
+                adminPanel.playStopButtonForTest.toolTipText == "This parcel has no music stream URL" &&
+                !adminPanel.openMediaButtonForTest.isEnabled &&
+                adminPanel.openMediaButtonForTest.toolTipText == "Blocked non-HTTP(S) media URL",
+        )
     }
 
     /**
@@ -34799,5 +35575,83 @@ object SelfTest {
             PcLocale.removeListener(listener)
             PcStrings.setLanguage(prevLang, "en-US")
         }
+    }
+
+    private fun runJnaDpapiAndRegistryChecks() {
+        // 1. WindowsDpapiMfaProtector: fails closed on empty inputs and on non-Windows hosts;
+        //    on Windows, performs live in-process JNA Crypt32Util round-trip and rejects wrong entropy.
+        val sampleEntropy = "4:agni|46:https://login.agni.lindenlab.com/cgi-bin/login.cgi|14:alice resident"
+            .toByteArray(Charsets.UTF_8)
+        check(
+            "mfa dpapi: protect/unprotect fail closed on empty input",
+            WindowsDpapiMfaProtector.protect(ByteArray(0), sampleEntropy) == null &&
+                WindowsDpapiMfaProtector.unprotect(ByteArray(0), sampleEntropy) == null,
+        )
+        if (PcMfaTokenStore.isWindowsOs()) {
+            val secret = "mfa-jna-roundtrip-token-9876543210".toByteArray(Charsets.UTF_8)
+            val blob = WindowsDpapiMfaProtector.protect(secret, sampleEntropy)
+            val recovered = blob?.let { WindowsDpapiMfaProtector.unprotect(it, sampleEntropy) }
+            val wrongEntropy = "4:agni|46:https://login.agni.lindenlab.com/cgi-bin/login.cgi|12:bob resident"
+                .toByteArray(Charsets.UTF_8)
+            val wrongResult = blob?.let { WindowsDpapiMfaProtector.unprotect(it, wrongEntropy) }
+            check(
+                "mfa dpapi: Windows in-process JNA Crypt32Util round-trips with scope entropy",
+                blob != null && recovered != null && recovered.contentEquals(secret),
+            )
+            check(
+                "mfa dpapi: Windows in-process JNA Crypt32Util fails closed on wrong entropy",
+                wrongResult == null,
+            )
+        } else {
+            val payload = "non-windows-secret".toByteArray(Charsets.UTF_8)
+            check(
+                "mfa dpapi: non-Windows host fails closed without throwing",
+                WindowsDpapiMfaProtector.protect(payload, sampleEntropy) == null &&
+                    WindowsDpapiMfaProtector.unprotect(payload, sampleEntropy) == null,
+            )
+        }
+
+        // 2. JnaWindowsRegistryBackend: unescape helper, safe non-Windows no-ops, and direct registerSchemes hook.
+        check(
+            "protocol jna: unescapeRegString decodes escaped quotes and backslashes",
+            JnaWindowsRegistryBackend.unescapeRegString("""\"C:\\Program Files\\LinkpointPC.exe\" --slurl \"%1\"""") ==
+                """"C:\Program Files\LinkpointPC.exe" --slurl "%1"""",
+        )
+        if (!JnaWindowsRegistryBackend.isWindows) {
+            check(
+                "protocol jna: non-Windows backend returns null/false safely without spawning reg.exe",
+                JnaWindowsRegistryBackend.queryCommand(PcProtocolRegistrar.HKCU_CLASSES_ROOT, "secondlife") == null &&
+                    !JnaWindowsRegistryBackend.registerSchemes("C:\\LinkpointPC.exe", PcProtocolRegistrar.SCHEMES) &&
+                    !JnaWindowsRegistryBackend.deleteHkcuScheme("secondlife"),
+            )
+            val defaultReport = PcProtocolRegistrar.inspectStatus()
+            check(
+                "protocol jna: PcProtocolRegistrar default inspectStatus reports unsupported on non-Windows",
+                !defaultReport.supportedOnOs,
+            )
+        }
+
+        // Verify PcProtocolRegistrar invokes registerSchemes directly (without requiring importRegFile)
+        // when a backend overrides registerSchemes, while preserving importRegFile fallback for fakes.
+        val directSchemes = mutableListOf<String>()
+        var importCalled = false
+        val directBackend = object : WindowsRegistryBackend {
+            override val isWindows: Boolean = true
+            override fun queryCommand(root: String, scheme: String): String? = null
+            override fun importRegFile(regContent: String): Boolean {
+                importCalled = true
+                return false
+            }
+            override fun registerSchemes(exePath: String, schemes: List<String>): Boolean {
+                directSchemes.addAll(schemes)
+                return true
+            }
+            override fun deleteHkcuScheme(scheme: String): Boolean = true
+        }
+        val directRes = PcProtocolRegistrar.registerAll("C:\\LinkpointPC\\LinkpointPC.exe", directBackend)
+        check(
+            "protocol jna: registerAll uses direct registerSchemes without temp .reg import",
+            directRes.ok && directSchemes == PcProtocolRegistrar.SCHEMES && !importCalled,
+        )
     }
 }
