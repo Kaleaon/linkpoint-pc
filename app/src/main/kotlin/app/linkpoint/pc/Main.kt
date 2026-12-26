@@ -6772,13 +6772,9 @@ class SessionWindow(
         }
     }
 
-    /** Route any [PcMoreScreen] (including [PcMoreScreen.GESTURES]) to its desktop panel. */
+    /** Route any [PcMoreScreen] to its canonical desktop panel. */
     fun selectMoreScreen(screen: PcMoreScreen) {
-        val targetPanelId = when (screen) {
-            PcMoreScreen.GESTURES -> "gestures"
-            else -> PcMoreScreenRoute.panelIdFor(screen)
-        }
-        selectSessionPanel(targetPanelId)
+        selectSessionPanel(screen.panelId)
     }
 
     private fun selectSessionPanel(id: String) {
