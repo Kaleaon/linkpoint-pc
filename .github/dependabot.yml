@@ -1,6 +1,23 @@
+# Automated dependency updates for GitHub Actions workflows.
+# Keeps tagged and SHA-pinned workflow actions up to date while batching
+# routine minor/patch updates and leaving major bumps separate for review.
 version: 2
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "UTC"
+    open-pull-requests-limit: 5
+    groups:
+      github-actions-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    commit-message:
+      prefix: "ci"
+      include: "scope"
