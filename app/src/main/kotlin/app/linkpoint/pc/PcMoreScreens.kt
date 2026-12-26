@@ -127,75 +127,76 @@ enum class PcMoreScreen(
     val subtitle: String,
     val iconKey: String,
     val section: PcMoreSection?,
+    val panelId: String,
     val isQuickTile: Boolean = false,
 ) {
     INVENTORY(
         "Inventory", "Inventory", "Folders, wearables & items",
-        "Inventory2", null, true,
+        "Inventory2", null, "inventory", true,
     ),
     OUTFITS(
         "Outfits, wear & shape", "Outfits", "Looks, attachments & shape",
-        "Checkroom", null, true,
+        "Checkroom", null, "outfits", true,
     ),
     GROUPS(
         "Groups", "Groups", "Notices, roles & tags",
-        "Groups", null, true,
+        "Groups", null, "groups", true,
     ),
     GRID_SEARCH(
         "Grid search", "Grid Search", "Places, people & events",
-        "Search", null, true,
+        "Search", null, "search", true,
     ),
     GESTURES(
         "Gestures", "Gestures", "Trigger animations, sounds & text",
-        "RecordVoiceOver", PcMoreSection.AVATAR_CREATION,
+        "RecordVoiceOver", PcMoreSection.AVATAR_CREATION, "gestures",
     ),
     ASSET_UPLOAD(
         "Upload local assets", "Upload local assets", "Import textures, sounds & animations",
-        "CloudUpload", PcMoreSection.AVATAR_CREATION,
+        "CloudUpload", PcMoreSection.AVATAR_CREATION, "asset_upload",
     ),
     CONTROLS(
         "Controls & keybindings", "Controls & keybindings", "Movement pad, camera & shortcuts",
-        "Gamepad", PcMoreSection.AVATAR_CREATION,
+        "Gamepad", PcMoreSection.AVATAR_CREATION, "settings",
     ),
     AREA_SEARCH(
         "Area search", "Area search", "Find objects across the region",
-        "Radar", PcMoreSection.WORLD_SOCIAL,
+        "Radar", PcMoreSection.WORLD_SOCIAL, "area_search",
     ),
     OBJECTS(
         "Nearby objects", "Nearby objects", "Inspect, touch, sit or edit prims",
-        "ViewInAr", PcMoreSection.WORLD_SOCIAL,
+        "ViewInAr", PcMoreSection.WORLD_SOCIAL, "objects",
     ),
     PARCEL(
         "Land & parcel admin", "Land & parcel admin", "Parcel info, media & access tools",
-        "Landscape", PcMoreSection.WORLD_SOCIAL,
+        "Landscape", PcMoreSection.WORLD_SOCIAL, "parcel",
     ),
     SOUND(
         "Sound, voice & media", "Sound, voice & media", "Audio mix, parcel stream & WebRTC",
-        "VolumeUp", PcMoreSection.WORLD_SOCIAL,
+        "VolumeUp", PcMoreSection.WORLD_SOCIAL, "voice",
     ),
     CONTACTS(
         "Contacts", "Contacts", "Saved resident notes & links",
-        "Contacts", PcMoreSection.WORLD_SOCIAL,
+        "Contacts", PcMoreSection.WORLD_SOCIAL, "friends",
     ),
     BLOCKED(
         "Blocked & muted", "Blocked & muted", "Manage muted residents & objects",
-        "Block", PcMoreSection.WORLD_SOCIAL,
+        "Block", PcMoreSection.WORLD_SOCIAL, "mute_list",
     ),
     CALENDAR(
         "Calendar event (.ics)", "Calendar event (.ics)", "Create & export in-world invites",
-        "Event", PcMoreSection.WORLD_SOCIAL,
+        "Event", PcMoreSection.WORLD_SOCIAL, "groups",
     ),
     SETTINGS(
         "Settings & appearance", "Settings & appearance", "Themes, layout packs & graphics",
-        "Settings", PcMoreSection.VIEWER_SYSTEM,
+        "Settings", PcMoreSection.VIEWER_SYSTEM, "settings",
     ),
     DIAGNOSTICS(
         "Diagnostics & bug reports", "Diagnostics & bug reports", "Connection health, logs & reports",
-        "BugReport", PcMoreSection.VIEWER_SYSTEM,
+        "BugReport", PcMoreSection.VIEWER_SYSTEM, "diagnostics",
     ),
     DEVELOPER_SETTINGS(
         "Developer settings", "Developer settings", "",
-        "Build", null,
+        "Build", null, "diagnostics",
     ),
     ;
 
