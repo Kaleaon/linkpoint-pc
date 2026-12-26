@@ -13,22 +13,14 @@ import java.awt.Window
 import java.lang.ref.WeakReference
 import java.util.concurrent.CopyOnWriteArrayList
 import javax.swing.AbstractButton
-import javax.swing.BorderFactory
 import javax.swing.JButton
 import javax.swing.JCheckBox
-import javax.swing.JCheckBoxMenuItem
 import javax.swing.JComponent
 import javax.swing.JDialog
 import javax.swing.JFrame
 import javax.swing.JLabel
-import javax.swing.JMenu
-import javax.swing.JMenuItem
-import javax.swing.JRadioButton
-import javax.swing.JRadioButtonMenuItem
 import javax.swing.JTabbedPane
-import javax.swing.JToggleButton
 import javax.swing.SwingUtilities
-import javax.swing.border.TitledBorder
 
 /**
  * Live Swing desktop localization runtime.
@@ -198,38 +190,6 @@ fun locButton(key: String, vararg args: Any?): JButton =
 /** Create a [JCheckBox] bound to [key] that updates live on locale changes. */
 fun locCheckBox(key: String, selected: Boolean = false): JCheckBox =
     PcLocale.bind(JCheckBox("", selected)) { cb, lang -> cb.text = pcStr(key, lang) }
-
-/** Create a [JRadioButton] bound to [key] that updates live on locale changes. */
-fun locRadioButton(key: String, selected: Boolean = false): JRadioButton =
-    PcLocale.bind(JRadioButton("", selected)) { rb, lang -> rb.text = pcStr(key, lang) }
-
-/** Create a [JToggleButton] bound to [key] that updates live on locale changes. */
-fun locToggleButton(key: String, selected: Boolean = false): JToggleButton =
-    PcLocale.bind(JToggleButton("", selected)) { tb, lang -> tb.text = pcStr(key, lang) }
-
-/** Create a [JMenu] bound to [key] that updates live on locale changes. */
-fun locMenu(key: String): JMenu =
-    PcLocale.bind(JMenu()) { m, lang -> m.text = pcStr(key, lang) }
-
-/** Create a [JMenuItem] bound to [key] that updates live on locale changes. */
-fun locMenuItem(key: String): JMenuItem =
-    PcLocale.bind(JMenuItem()) { mi, lang -> mi.text = pcStr(key, lang) }
-
-/** Create a [JCheckBoxMenuItem] bound to [key] that updates live on locale changes. */
-fun locCheckBoxMenuItem(key: String, selected: Boolean = false): JCheckBoxMenuItem =
-    PcLocale.bind(JCheckBoxMenuItem("", selected)) { mi, lang -> mi.text = pcStr(key, lang) }
-
-/** Create a [JRadioButtonMenuItem] bound to [key] that updates live on locale changes. */
-fun locRadioButtonMenuItem(key: String, selected: Boolean = false): JRadioButtonMenuItem =
-    PcLocale.bind(JRadioButtonMenuItem("", selected)) { mi, lang -> mi.text = pcStr(key, lang) }
-
-/** Create a [TitledBorder] bound to [key] that updates live on locale changes. */
-fun locTitledBorder(key: String): TitledBorder =
-    PcLocale.bind(BorderFactory.createTitledBorder("")) { b, lang -> b.title = pcStr(key, lang) }
-
-/** Create a [JFrame] bound to [key] whose title updates live on locale changes. */
-fun locFrame(key: String): JFrame =
-    PcLocale.bind(JFrame()) { f, lang -> f.title = pcStr(key, lang) }
 
 /** Create a [JDialog] bound to [key] whose title updates live on locale changes. */
 fun locDialog(owner: Frame?, key: String, modal: Boolean = false): JDialog =
