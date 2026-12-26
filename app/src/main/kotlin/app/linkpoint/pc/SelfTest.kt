@@ -11113,6 +11113,7 @@ object SelfTest {
                 "Visible labels update immediately when you click Apply." &&
                 !LANGUAGE_HONEST_LINE.contains("stays in English"))
         runI18nCatalogAndLiveBindingChecks()
+        runJnaDpapiAndRegistryChecks()
 
         // Unified localization catalog + PcStrings resolver + Swing coverage guardrail.
         run {
@@ -34670,5 +34671,83 @@ object SelfTest {
             PcLocale.removeListener(listener)
             PcStrings.setLanguage(prevLang, "en-US")
         }
+    }
+
+    private fun runJnaDpapiAndRegistryChecks() {
+        // 1. WindowsDpapiMfaProtector: fails closed on empty inputs and on non-Windows hosts;
+        //    on Windows, performs live in-process JNA Crypt32Util round-trip and rejects wrong entropy.
+        val sampleEntropy = "4:agni|46:https://login.agni.lindenlab.com/cgi-bin/login.cgi|14:alice resident"
+            .toByteArray(Charsets.UTF_8)
+        check(
+            "mfa dpapi: protect/unprotect fail closed on empty input",
+            WindowsDpapiMfaProtector.protect(ByteArray(0), sampleEntropy) == null &&
+                WindowsDpapiMfaProtector.unprotect(ByteArray(0), sampleEntropy) == null,
+        )
+        if (PcMfaTokenStore.isWindowsOs()) {
+            val secret = "mfa-jna-roundtrip-token-9876543210".toByteArray(Charsets.UTF_8)
+            val blob = WindowsDpapiMfaProtector.protect(secret, sampleEntropy)
+            val recovered = blob?.let { WindowsDpapiMfaProtector.unprotect(it, sampleEntropy) }
+            val wrongEntropy = "4:agni|46:https://login.agni.lindenlab.com/cgi-bin/login.cgi|12:bob resident"
+                .toByteArray(Charsets.UTF_8)
+            val wrongResult = blob?.let { WindowsDpapiMfaProtector.unprotect(it, wrongEntropy) }
+            check(
+                "mfa dpapi: Windows in-process JNA Crypt32Util round-trips with scope entropy",
+                blob != null && recovered != null && recovered.contentEquals(secret),
+            )
+            check(
+                "mfa dpapi: Windows in-process JNA Crypt32Util fails closed on wrong entropy",
+                wrongResult == null,
+            )
+        } else {
+            val payload = "non-windows-secret".toByteArray(Charsets.UTF_8)
+            check(
+                "mfa dpapi: non-Windows host fails closed without throwing",
+                WindowsDpapiMfaProtector.protect(payload, sampleEntropy) == null &&
+                    WindowsDpapiMfaProtector.unprotect(payload, sampleEntropy) == null,
+            )
+        }
+
+        // 2. JnaWindowsRegistryBackend: unescape helper, safe non-Windows no-ops, and direct registerSchemes hook.
+        check(
+            "protocol jna: unescapeRegString decodes escaped quotes and backslashes",
+            JnaWindowsRegistryBackend.unescapeRegString("""\"C:\\Program Files\\LinkpointPC.exe\" --slurl \"%1\"""") ==
+                """"C:\Program Files\LinkpointPC.exe" --slurl "%1"""",
+        )
+        if (!JnaWindowsRegistryBackend.isWindows) {
+            check(
+                "protocol jna: non-Windows backend returns null/false safely without spawning reg.exe",
+                JnaWindowsRegistryBackend.queryCommand(PcProtocolRegistrar.HKCU_CLASSES_ROOT, "secondlife") == null &&
+                    !JnaWindowsRegistryBackend.registerSchemes("C:\\LinkpointPC.exe", PcProtocolRegistrar.SCHEMES) &&
+                    !JnaWindowsRegistryBackend.deleteHkcuScheme("secondlife"),
+            )
+            val defaultReport = PcProtocolRegistrar.inspectStatus()
+            check(
+                "protocol jna: PcProtocolRegistrar default inspectStatus reports unsupported on non-Windows",
+                !defaultReport.supportedOnOs,
+            )
+        }
+
+        // Verify PcProtocolRegistrar invokes registerSchemes directly (without requiring importRegFile)
+        // when a backend overrides registerSchemes, while preserving importRegFile fallback for fakes.
+        val directSchemes = mutableListOf<String>()
+        var importCalled = false
+        val directBackend = object : WindowsRegistryBackend {
+            override val isWindows: Boolean = true
+            override fun queryCommand(root: String, scheme: String): String? = null
+            override fun importRegFile(regContent: String): Boolean {
+                importCalled = true
+                return false
+            }
+            override fun registerSchemes(exePath: String, schemes: List<String>): Boolean {
+                directSchemes.addAll(schemes)
+                return true
+            }
+            override fun deleteHkcuScheme(scheme: String): Boolean = true
+        }
+        val directRes = PcProtocolRegistrar.registerAll("C:\\LinkpointPC\\LinkpointPC.exe", directBackend)
+        check(
+            "protocol jna: registerAll uses direct registerSchemes without temp .reg import",
+            directRes.ok && directSchemes == PcProtocolRegistrar.SCHEMES && !importCalled,
+        )
     }
 }
