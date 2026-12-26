@@ -17,8 +17,10 @@ import kotlin.math.exp
  * format when it lands, G-U74-4; until then this is the bridge's
  * implementation of the recommended shape, not a core format), the
  * per-account store (the Omnifilter/CmdLine precedent: a file next to
- * the app, NOT the spec's `%LOCALAPPDATA%\Linkpoint\Accessibility\`
- * path — that path is the WinUI shell's pin), the Okabe-Ito cue-swap
+ * the app; the WinUI 3 shell pins the executable-relative
+ * `Accessibility\` subdirectory beside `LinkpointWinUI.exe` per
+ * `docs/WINUI-TRANSITION-CONTRACT.md` and `PortableStoragePolicy.h`),
+ * the Okabe-Ito cue-swap
  * resolver for the M2 chat cues (spec §3), the text-scale math (spec
  * §2.1, T2/T3), the seven `accessibility_*` capability keys (spec §8),
  * and the Director smoothing-gate rule (spec §5, T10).
