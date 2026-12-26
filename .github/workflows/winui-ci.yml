@@ -14,28 +14,83 @@ name: winui-ci
 
 on:
   push:
+    branches: ["main"]
     paths:
       - "winui/**"
       - "benchmarks/budgets.json"
       - "tools/evaluate-benchmarks.py"
+      - "tools/check-winui-policy-headers.py"
+      - "docs/WINUI-POLICY-TRIAGE.md"
       - ".github/workflows/winui-ci.yml"
   pull_request:
-    paths:
-      - "winui/**"
-      - "benchmarks/budgets.json"
-      - "tools/evaluate-benchmarks.py"
-      - ".github/workflows/winui-ci.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: winui-ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: winui-ci-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      winui: ${{ steps.filter.outputs.winui }}
+    steps:
+      - name: Check out linkpoint-pc
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect WinUI and policy changes
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" != "pull_request" ]; then
+            echo "Non-pull_request event (${EVENT_NAME}); enabling WinUI build."
+            echo "winui=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          if [ -z "${BASE_SHA}" ]; then
+            echo "Pull request base SHA is empty; defaulting to winui=true."
+            echo "winui=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "${BASE_SHA}"
+          fi
+
+          changed="false"
+          while IFS= read -r file; do
+            case "${file}" in
+              winui/* | \
+              benchmarks/budgets.json | \
+              tools/evaluate-benchmarks.py | \
+              tools/check-winui-policy-headers.py | \
+              docs/WINUI-POLICY-TRIAGE.md | \
+              .github/workflows/winui-ci.yml)
+                echo "Matched WinUI CI watched path: ${file}"
+                changed="true"
+                break
+                ;;
+            esac
+          done < <(git -c core.quotepath=false diff --name-only --no-renames "${BASE_SHA}" HEAD)
+
+          echo "winui=${changed}" >> "${GITHUB_OUTPUT}"
+          echo "WinUI change filter result: winui=${changed}"
+
   build:
+    needs: changes
+    if: needs.changes.outputs.winui == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -141,3 +196,40 @@ jobs:
         with:
           name: linkpoint-winui-helloworld-x64
           path: winui/LinkpointWinUI/bin/x64/Release/
+
+  winui-ci-gate:
+    name: winui-ci-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [changes, build]
+    if: always()
+    steps:
+      - name: Evaluate WinUI CI gate
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          WINUI_CHANGED: ${{ needs.changes.outputs.winui }}
+        run: |
+          set -euo pipefail
+          echo "changes result: ${CHANGES_RESULT}"
+          echo "winui changed: ${WINUI_CHANGED}"
+          echo "build result: ${BUILD_RESULT}"
+
+          if [ "${CHANGES_RESULT}" != "success" ]; then
+            echo "::error::WinUI change filter job did not succeed (result=${CHANGES_RESULT})."
+            exit 1
+          fi
+
+          if [ "${BUILD_RESULT}" = "success" ]; then
+            echo "WinUI CI gate passed (changes=${CHANGES_RESULT}, build=${BUILD_RESULT})."
+            exit 0
+          fi
+
+          if [ "${BUILD_RESULT}" = "skipped" ] && [ "${WINUI_CHANGED}" = "false" ]; then
+            echo "WinUI CI gate passed (no WinUI changes; build skipped)."
+            exit 0
+          fi
+
+          echo "::error::WinUI CI gate failed (changes=${CHANGES_RESULT}, winui=${WINUI_CHANGED}, build=${BUILD_RESULT})."
+          exit 1
