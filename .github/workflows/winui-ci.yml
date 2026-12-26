@@ -122,6 +122,7 @@ jobs:
         run: |
           python tools\evaluate-benchmarks.py `
             --budgets benchmarks\budgets.json `
+            --platform windows `
             --report "winui-benchmark-reports\native-benchmark-winui.json" `
             --report "winui-benchmark-reports\winui-smoke.json" `
             --measure-size "winui_output_mb=winui\LinkpointWinUI\bin\x64\Release" `

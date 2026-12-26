@@ -234,6 +234,7 @@ jobs:
         run: |
           python linkpoint-pc\tools\evaluate-benchmarks.py `
             --budgets linkpoint-pc\benchmarks\budgets.json `
+            --platform windows `
             --report "$env:GITHUB_WORKSPACE\release-benchmark-reports\jvm-benchmark-release.json" `
             --report "$env:GITHUB_WORKSPACE\release-benchmark-reports\package-sizes-release.json" `
             --github-summary `
