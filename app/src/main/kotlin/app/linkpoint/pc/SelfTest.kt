@@ -33412,16 +33412,19 @@ object SelfTest {
         val fakeUploadId = java.util.UUID.randomUUID()
         val capableSession = object : PcAssetUploadSession {
             override fun hasUploadCapability(): Boolean = true
-            override suspend fun uploadTexture(name: String, imageBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int): java.util.UUID {
-                if (imageBytes.isNotEmpty()) fakeUploaded.incrementAndGet()
+            override suspend fun uploadAsset(
+                spec: PcUploadVerbSpec,
+                name: String,
+                payloadBytes: ByteArray,
+                description: String,
+                targetFolderId: java.util.UUID?,
+                nextOwnerMask: Int,
+            ): java.util.UUID {
+                if (spec == PcNewFileAgentInventoryProtocol.VERB_TEXTURE && payloadBytes.isNotEmpty()) {
+                    fakeUploaded.incrementAndGet()
+                }
                 return fakeUploadId
             }
-            override suspend fun uploadMeshModel(name: String, llMeshBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
-            override suspend fun uploadSoundAsset(name: String, wavBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
-            override suspend fun uploadAnimationAsset(name: String, animBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
-            override suspend fun uploadMaterialAsset(name: String, gltfMaterialBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
-            override suspend fun uploadNotecardAsset(name: String, notecardBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
-            override suspend fun uploadScriptAsset(name: String, scriptBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
         }
         val capablePanel = SnapshotPanel(
             captureFrame = { _, cb -> cb(Result.success(snap)) },
