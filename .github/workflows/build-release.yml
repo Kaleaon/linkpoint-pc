@@ -29,6 +29,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-release
+  cancel-in-progress: false
+
 env:
   LINKPOINT_BASE_SHA: f9daa79233e24170bab1e42f5ded162a552152f5
 
@@ -93,7 +97,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/kotlinc
-          key: ${{ runner.os }}-kotlin-compiler-2.4.21
+          key: ${{ runner.os }}-kotlin-compiler-2.4.21-sha256-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
 
       - name: Install Kotlin compiler 2.4.21
         if: steps.kotlinc-cache.outputs.cache-hit != 'true'
@@ -119,7 +123,9 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: linkpoint-pc/app/.deps
-          key: maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256', 'linkpoint-pc/app/build-windows.ps1') }}
+          key: ${{ runner.os }}-maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-deps-
 
       - name: Set up x64 MSVC toolchain
         uses: ilammy/msvc-dev-cmd@v1
@@ -279,10 +285,63 @@ jobs:
         env:
           RELEASE_VERSION: ${{ steps.ver.outputs.version }}
         run: |
+          $ErrorActionPreference = "Stop"
           $v = $env:RELEASE_VERSION
-          cd linkpoint-pc
+          $manifestPath = (Resolve-Path "linkpoint-pc\update.json").ProviderPath
+          $manifestBytes = [System.IO.File]::ReadAllBytes($manifestPath)
+          Set-Location linkpoint-pc
           git config user.name "github-actions[bot]"
+          if ($LASTEXITCODE -ne 0) { throw "git config user.name failed ($LASTEXITCODE)" }
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add update.json
-          git commit -m "update.json: serve $v"
-          git push origin HEAD:main
+          if ($LASTEXITCODE -ne 0) { throw "git config user.email failed ($LASTEXITCODE)" }
+
+          $maxAttempts = 3
+          $pushed = $false
+          for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+            Write-Host "Syncing update.json onto origin/main (attempt $attempt/$maxAttempts)..."
+            git fetch --depth=1 origin main
+            if ($LASTEXITCODE -ne 0) {
+              Write-Warning "git fetch origin main failed on attempt $attempt/$maxAttempts (exit code $LASTEXITCODE)."
+              if ($attempt -lt $maxAttempts) { Start-Sleep -Seconds (2 * $attempt) }
+              continue
+            }
+
+            git checkout -f -B release-update-manifest FETCH_HEAD
+            if ($LASTEXITCODE -ne 0) {
+              throw "git checkout -f -B release-update-manifest FETCH_HEAD failed ($LASTEXITCODE)"
+            }
+
+            $targetPath = Join-Path (Get-Location).ProviderPath "update.json"
+            [System.IO.File]::WriteAllBytes($targetPath, $manifestBytes)
+
+            $statusLines = git status --porcelain -- update.json
+            if ($LASTEXITCODE -ne 0) {
+              throw "git status failed ($LASTEXITCODE)"
+            }
+            if ([string]::IsNullOrWhiteSpace(($statusLines -join "`n"))) {
+              Write-Host "update.json on origin/main already matches release $v; skipping commit and push."
+              $pushed = $true
+              break
+            }
+
+            git add -- update.json
+            if ($LASTEXITCODE -ne 0) { throw "git add update.json failed ($LASTEXITCODE)" }
+            git commit -m "update.json: serve $v" -- update.json
+            if ($LASTEXITCODE -ne 0) { throw "git commit failed ($LASTEXITCODE)" }
+
+            git push origin HEAD:main
+            if ($LASTEXITCODE -eq 0) {
+              Write-Host "Pushed update.json for $v to origin/main on attempt $attempt/$maxAttempts."
+              $pushed = $true
+              break
+            }
+
+            Write-Warning "git push origin HEAD:main failed on attempt $attempt/$maxAttempts (exit code $LASTEXITCODE)."
+            if ($attempt -lt $maxAttempts) {
+              Start-Sleep -Seconds (2 * $attempt)
+            }
+          }
+
+          if (-not $pushed) {
+            throw "Failed to push update.json for release $v to origin/main after $maxAttempts attempts."
+          }
