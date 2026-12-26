@@ -79,6 +79,7 @@ class PcCredentialStore(
         class Found(val password: CharArray) : LoadResult()
         data object Missing : LoadResult()
         data object Corrupted : LoadResult()
+        data object UnreadableOnHost : LoadResult()
     }
 
     private val lock = Any()
@@ -124,9 +125,20 @@ class PcCredentialStore(
         val key = credentialKey(gridKey, residentName)
         if (key.isEmpty()) return LoadResult.Missing
         val encoded = synchronized(lock) { readEntriesLocked()[key] } ?: return LoadResult.Missing
+        val ciphertext = try {
+            Base64.getDecoder().decode(encoded)
+        } catch (e: IllegalArgumentException) {
+            AppLog.error("credential store entry has invalid Base64 for $key; dropping corrupt entry", e)
+            dropEntry(key)
+            return LoadResult.Corrupted
+        }
+        if (ciphertext.isEmpty()) {
+            AppLog.info("credential store entry decoded to empty ciphertext for $key; dropping corrupt entry")
+            dropEntry(key)
+            return LoadResult.Corrupted
+        }
         var plainBytes: ByteArray? = null
         return try {
-            val ciphertext = Base64.getDecoder().decode(encoded)
             plainBytes = cipher.unprotect(ciphertext)
             val chars = utf8BytesToChars(plainBytes)
             if (chars.isEmpty()) {
@@ -136,14 +148,27 @@ class PcCredentialStore(
                 LoadResult.Found(chars)
             }
         } catch (e: Exception) {
-            AppLog.error("credential store decrypt failed for $key; dropping broken entry", e)
-            dropEntry(key)
-            LoadResult.Corrupted
+            AppLog.info(
+                "credential store entry for $key could not be decrypted on this host; preserving entry (${e.javaClass.simpleName})",
+            )
+            LoadResult.UnreadableOnHost
         } catch (e: LinkageError) {
             AppLog.error("credential store native linkage failed on load", e)
             LoadResult.Missing
         } finally {
             plainBytes?.fill(0)
+        }
+    }
+
+    fun isUnreadableOnHost(gridKey: String, residentName: String): Boolean {
+        if (!hasCredential(gridKey, residentName)) return false
+        return when (val result = load(gridKey, residentName)) {
+            is LoadResult.Found -> {
+                result.password.fill('\u0000')
+                false
+            }
+            LoadResult.UnreadableOnHost -> true
+            LoadResult.Missing, LoadResult.Corrupted -> false
         }
     }
 

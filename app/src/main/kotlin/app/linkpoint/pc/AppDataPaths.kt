@@ -125,6 +125,17 @@ object AppDataPaths {
     /** Resolve a user-state file or subdirectory inside [dataDir]. Never throws. */
     fun file(name: String): File = File(dataDir(), name)
 
+    /** True when an explicit data directory override is active (test override, system property, or env var). */
+    internal fun hasExplicitDataDir(
+        env: Map<String, String> = safeEnv(),
+        props: Map<String, String> = safeProps(),
+    ): Boolean = runCatching {
+        if (overrideDataDir != null) return true
+        if (!props[DATA_DIR_PROP].isNullOrBlank()) return true
+        if (!env[DATA_DIR_ENV].isNullOrBlank()) return true
+        false
+    }.getOrDefault(false)
+
     /** Temporarily override [dataDir] for tests, restoring the previous value afterwards. */
     fun <T> withDataDirOverride(dir: File?, block: () -> T): T {
         val prevDir = overrideDataDir
@@ -188,6 +199,7 @@ object AppDataMigration {
 
     private val EXACT_USER_STATE_FILES: Set<String> = setOf(
         "linkpoint-pc.properties",
+        "linkpoint-pc.credentials",
         "linkpoint-layout.properties",
         "linkpoint-pc.log",
         "linkpoint-pc.log.1",
@@ -197,6 +209,7 @@ object AppDataMigration {
         "linkpoint-text-mode-settings.txt",
         "linkpoint-voice-processing-settings.txt",
         "automation.macro",
+        "mfa-tokens.dat",
     )
 
     private val PREFIXED_USER_STATE_FILES: List<Pair<String, String>> = listOf(
