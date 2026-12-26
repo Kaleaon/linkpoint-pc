@@ -235,8 +235,7 @@ class SnapshotPanel(
             }
         }
 
-        refreshUploadCapabilityState()
-        updateActionButtons()
+        applyUploadCapabilityState()
     }
 
     /** True when the session currently advertises texture upload capability. */
@@ -244,18 +243,26 @@ class SnapshotPanel(
 
     /** Re-evaluate Upload to Inventory enablement and status note from [uploadSession]. */
     fun refreshUploadCapabilityState() {
-        val supported = uploadSession.hasUploadCapability()
-        val note = if (supported) {
-            PcStrings.desktop("Inventory upload ready (L$10 texture upload via NewFileAgentInventory).")
-        } else {
-            PcStrings.desktop("Inventory upload disabled: session lacks NewFileAgentInventory capability.")
-        }
+        val note = buildUploadCapabilityNote()
         val applyUi = {
             uploadNoteLabel.text = note
             uploadInventoryButton.toolTipText = note
             updateActionButtons()
         }
         if (SwingUtilities.isEventDispatchThread()) applyUi() else SwingUtilities.invokeLater(applyUi)
+    }
+
+    private fun applyUploadCapabilityState() {
+        val note = buildUploadCapabilityNote()
+        uploadNoteLabel.text = note
+        uploadInventoryButton.toolTipText = note
+        updateActionButtons()
+    }
+
+    private fun buildUploadCapabilityNote(): String = if (uploadSession.hasUploadCapability()) {
+        PcStrings.desktop("Inventory upload ready (L$10 texture upload via NewFileAgentInventory).")
+    } else {
+        PcStrings.desktop("Inventory upload disabled: session lacks NewFileAgentInventory capability.")
     }
 
     /** Request a new 3D viewport capture using the current Show HUD setting. */
