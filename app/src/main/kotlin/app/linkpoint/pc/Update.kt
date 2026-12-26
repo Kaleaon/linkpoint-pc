@@ -391,6 +391,7 @@ object Updater {
         return segments.any {
             it in PROTECTED_STATE_FILE_NAMES ||
                 it.startsWith("linkpoint-pc.log.") ||
+                it.startsWith("update-apply.log.") ||
                 it.startsWith("chat-history-")
         }
     }
@@ -978,6 +979,7 @@ class PcUpdateController(
             ready.version,
             relaunch = false,
         )
+        rotateUpdateLog(ready.installDir)
         AppLog.info("update ${ready.version} staged; handing over to apply-update.bat on exit (no relaunch)")
         val launched = launchApplyScript(ready.installDir, scriptText)
         if (!launched) {
@@ -1004,6 +1006,7 @@ class PcUpdateController(
                 ready.version,
                 relaunch = true,
             )
+            rotateUpdateLog(ready.installDir)
             AppLog.info("update ${ready.version} staged; handing over to apply-update.bat")
             val launched = launchApplyScript(ready.installDir, scriptText)
             if (launched) {
@@ -1197,11 +1200,23 @@ class PcUpdateController(
      *   first launch (that launch is this code running AS the pending
      *   version, which is the VERIFY arm).
      */
+    private fun resetPendingUpdateConfig() {
+        runCatching {
+            val current = getConfig()
+            if (current.updatePendingVersion.isNotEmpty() || current.updateAttempts != 0) {
+                saveConfig(current.copy(updatePendingVersion = "", updateAttempts = 0))
+            }
+        }
+    }
+
     fun handleFirstRunAndRollback(owner: java.awt.Component?) {
         val dir = AppDataPaths.installDir()
+        rotateUpdateLog(dir)
         val pending = PcPendingUpdate.read(dir)
         if (pending == null) {
             PcFirstRunMarker.write(dir, LINKPOINT_PC_VERSION)
+            PcPendingUpdate.cleanupArtifacts(dir)
+            resetPendingUpdateConfig()
             return
         }
         val verifiedAtEntry = PcFirstRunMarker.isVerified(dir, pending)
@@ -1231,9 +1246,7 @@ class PcUpdateController(
                     AppLog.info("update $pending: rollback offered at attempt $attempts and declined; verifying this launch")
                 }
                 PcFirstRunMarker.write(dir, pending)
-                PcPendingUpdate.clear(dir)
-                File(dir, PcPendingUpdate.KEPT_ZIP_NAME).delete()
-                backupDir.deleteRecursively()
+                PcPendingUpdate.cleanupArtifacts(dir)
                 saveConfig(cfg.copy(updatePendingVersion = "", updateAttempts = 0))
                 AppLog.info("update $pending verified on first run; kept copy and rollback backup released")
             }
@@ -1242,9 +1255,10 @@ class PcUpdateController(
                 if (!backupDir.isDirectory) {
                     // No rollback source exists (the backup is the only
                     // faithful source - the kept zip IS the unverified
-                    // version). Clear the record rather than offer a
-                    // rollback that cannot restore anything.
-                    PcPendingUpdate.clear(dir)
+                    // version). Clear the record and any stray artifacts
+                    // rather than offer a rollback that cannot restore anything.
+                    PcPendingUpdate.cleanupArtifacts(dir)
+                    resetPendingUpdateConfig()
                     return
                 }
                 val choice = JOptionPane.showOptionDialog(
@@ -1257,8 +1271,9 @@ class PcUpdateController(
                 if (choice == JOptionPane.YES_OPTION) {
                     rollbackToBackup(owner, dir, backupDir)
                 } else {
-                    PcPendingUpdate.clear(dir)
-                    AppLog.info("rollback declined by the user; pending-update record cleared, backup left in place")
+                    PcPendingUpdate.cleanupArtifacts(dir)
+                    resetPendingUpdateConfig()
+                    AppLog.info("rollback declined by the user; pending-update record and rollback artifacts cleared")
                 }
             }
             PcRollbackDecision.NONE -> Unit
@@ -1267,6 +1282,7 @@ class PcUpdateController(
 
     /** Hand the restore of the update-rollback/ backup to its script and exit. */
     private fun rollbackToBackup(owner: java.awt.Component?, dir: File, backupDir: File) {
+        rotateUpdateLog(dir)
         val launched = launchRollbackScript(dir, backupDir)
         if (launched) {
             AppLog.info("rollback to the kept previous version launched; exiting so it can restore the files")
@@ -1463,6 +1479,7 @@ class PcUpdateController(
         appendLine(":copied")
         appendLine("echo [%DATE% %TIME%] rollback: restore complete on attempt %TRIES%; cleaning up and relaunching >> \"%LOG%\"")
         appendLine("del /F /Q \"${PcPendingUpdate.FILE_NAME}\" 2>nul")
+        appendLine("del /F /Q \"${PcPendingUpdate.KEPT_ZIP_NAME}\" 2>nul")
         appendLine("rmdir /S /Q \"$backupDirName\"")
         appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
         appendLine("echo [%DATE% %TIME%] rollback: previous version restored and relaunched >> \"%LOG%\"")
@@ -1501,11 +1518,34 @@ class PcUpdateController(
 // and in the apply script (which leaves the pending-update record and
 // keeps the previous zip instead of deleting it).
 
+const val UPDATE_APPLY_LOG_NAME: String = "update-apply.log"
+
+/**
+ * Rotate `update-apply.log` in [dir] when it exceeds [maxBytes], keeping a
+ * single backup as `update-apply.log.1` (mirroring [AppLog]). Never throws.
+ */
+fun rotateUpdateLog(dir: File, maxBytes: Long = 1024L * 1024L): Boolean {
+    return runCatching {
+        if (maxBytes <= 0L) return@runCatching false
+        val logFile = File(dir, UPDATE_APPLY_LOG_NAME)
+        if (!logFile.isFile || logFile.length() <= maxBytes) return@runCatching false
+        val backup = File(dir, "$UPDATE_APPLY_LOG_NAME.1")
+        runCatching { if (backup.exists()) backup.delete() }
+        if (!logFile.renameTo(backup)) {
+            logFile.writeText("")
+        }
+        true
+    }.getOrDefault(false)
+}
+
 /** The first-run marker: a version's claim "I launched far enough to show login". */
 object PcFirstRunMarker {
+    private const val PREFIX: String = "linkpoint-first-run-"
+    private const val SUFFIX: String = ".marker"
+
     fun fileName(version: String): String {
         require(isValidReleaseVersion(version)) { "Invalid release version: $version" }
-        return "linkpoint-first-run-$version.marker"
+        return "$PREFIX$version$SUFFIX"
     }
     fun markerFile(dir: File, version: String): File {
         require(isValidReleaseVersion(version)) { "Invalid release version: $version" }
@@ -1516,8 +1556,23 @@ object PcFirstRunMarker {
         return file
     }
     fun isVerified(dir: File, version: String): Boolean = markerFile(dir, version).isFile
-    fun write(dir: File, version: String): Boolean =
-        AtomicFiles.writeText(markerFile(dir, version), version + "\n")
+    fun write(dir: File, version: String): Boolean {
+        val target = markerFile(dir, version)
+        val written = AtomicFiles.writeText(target, version + "\n")
+        if (written) {
+            runCatching {
+                dir.listFiles { f ->
+                    f.isFile &&
+                        f.name.startsWith(PREFIX) &&
+                        f.name.endsWith(SUFFIX) &&
+                        f.name != target.name
+                }?.forEach { old ->
+                    runCatching { old.delete() }
+                }
+            }
+        }
+        return written
+    }
 }
 
 /** The pending-update record the apply script leaves for the new version. */
@@ -1539,6 +1594,16 @@ object PcPendingUpdate {
 
     fun clear(dir: File) {
         runCatching { File(dir, FILE_NAME).delete() }
+    }
+
+    /**
+     * Delete all resolved pending-update artifacts (`linkpoint-pending-update.txt`,
+     * `linkpoint-previous-update.zip`, and `update-rollback/` recursively). Never throws.
+     */
+    fun cleanupArtifacts(dir: File) {
+        clear(dir)
+        runCatching { File(dir, KEPT_ZIP_NAME).takeIf { it.exists() }?.delete() }
+        runCatching { File(dir, BACKUP_DIR_NAME).takeIf { it.exists() }?.deleteRecursively() }
     }
 }
 

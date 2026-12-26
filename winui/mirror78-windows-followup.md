@@ -150,9 +150,9 @@ re-derive them):
   for focus traversal. Shift+Tab always escapes the viewport,
   even when a Tab binding arrives in a hand-edited config.
 - Persistence: the same `v=1` line format as the bridge's
-  `PcControlsStore`, per account (the WinUI shell's own path —
-  `%LOCALAPPDATA%\Linkpoint\Controls\` — is the shell's pin, not
-  the bridge's next-to-app file).
+  `PcControlsStore`, per account, stored in the executable-relative
+  `Controls\` directory beside `LinkpointWinUI.exe` per
+  `docs/WINUI-TRANSITION-CONTRACT.md` and `PortableStoragePolicy.h`.
 
 ### The accessible world surface (S1–S7)
 

@@ -57,6 +57,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import java.awt.BorderLayout
 import java.awt.Color
@@ -443,8 +444,50 @@ private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
  * public web images) only.
  */
 private lateinit var cacheManager: PcAssetCacheManager
+private lateinit var backgroundCacheEngine: PcBackgroundAssetCacheEngine
 private val http: Http = PcBoundedHttp()
 internal lateinit var publicCachingHttp: Http
+
+internal const val BACKGROUND_CACHE_SHUTDOWN_FLUSH_TIMEOUT_MS: Long = 5_000L
+
+/**
+ * Flush queued background cache writes with a bounded timeout before stopping
+ * [engine], so JVM shutdown drains pending writes without hanging process exit
+ * even if the underlying IO dispatcher is stalled.
+ */
+internal fun shutdownBackgroundCacheEngine(
+    engine: PcBackgroundAssetCacheEngine,
+    flushTimeoutMs: Long = BACKGROUND_CACHE_SHUTDOWN_FLUSH_TIMEOUT_MS,
+) {
+    val timeoutMs = flushTimeoutMs.coerceAtLeast(0L)
+    val done = java.util.concurrent.CountDownLatch(1)
+    val flushThread = Thread(
+        {
+            try {
+                runCatching {
+                    runBlocking {
+                        withTimeoutOrNull(timeoutMs) {
+                            engine.flushPendingWrites()
+                        }
+                    }
+                }
+            } finally {
+                done.countDown()
+            }
+        },
+        "linkpoint-cache-shutdown-flush",
+    ).apply { isDaemon = true }
+    try {
+        flushThread.start()
+        runCatching {
+            if (!done.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                flushThread.interrupt()
+            }
+        }
+    } finally {
+        runCatching { engine.stop() }
+    }
+}
 
 /**
  * Install a voice media engine on the core's voice controller, the
@@ -567,18 +610,37 @@ fun main(args: Array<String>) {
     if ("--appcds-warmup" in args) {
         kotlin.system.exitProcess(runAppCdsWarmup())
     }
-    // User-state root & one-time legacy migration: resolve %LOCALAPPDATA%\Linkpoint
-    // (or portable override) and copy any pre-existing install-root state before
-    // AppLog, BugReports, or AppConfig open any files. Non-throwing by design.
+    // User-state root & one-time migration: default to app-relative <installDir>/data/
+    // (or explicit override / --os-profile / read-only fallback) and consolidate any
+    // flat install-root or prior OS-global PR-#60 state before AppLog, BugReports, or
+    // AppConfig open any files. Non-throwing by design.
     AppDataPaths.configure(args)
-    val migrationResult = AppDataMigration.migrateIfNeeded()
+    val storageResolution = AppDataPaths.activeResolution()
+    val osProfileForReverseImport = if (storageResolution.mode == AppDataPaths.StorageMode.APP_RELATIVE) {
+        AppDataPaths.resolveOsProfileDir()
+    } else {
+        null
+    }
+    val migrationResult = AppDataMigration.migrateIfNeeded(
+        legacyDir = AppDataPaths.installDir(),
+        targetDir = storageResolution.dataDir,
+        osProfileDir = osProfileForReverseImport,
+    )
     // Crash evidence first (M5.1): an uncaught-exception handler plus a
     // plain log file in the data folder, so a failure after the login
     // window closes is written down instead of vanishing with javaw.
     AppLog.install()
+    when (storageResolution.mode) {
+        AppDataPaths.StorageMode.OS_PROFILE_OPT_IN ->
+            AppLog.info("storage: using OS profile directory (explicit opt-in)")
+        AppDataPaths.StorageMode.OS_PROFILE_FALLBACK_READ_ONLY ->
+            AppLog.info("storage: install directory is not writable; falling back to OS profile directory")
+        else -> Unit
+    }
     if (migrationResult.migratedCount > 0 || migrationResult.failedCount > 0) {
         AppLog.info(
             "data migration: status=${migrationResult.status}, " +
+                "source=${migrationResult.sourceKind}, " +
                 "migrated=${migrationResult.migratedCount}, " +
                 "skipped=${migrationResult.skippedExistingCount}, " +
                 "failed=${migrationResult.failedCount}",
@@ -620,7 +682,7 @@ fun main(args: Array<String>) {
     }
     // Read startup configuration once and reuse the snapshot across
     // BugReports, update attempt tracking, appearance, and cache setup.
-    var startupConfig = AppConfig.load()
+    val startupConfig = AppConfig.load()
     // Bug reporting (mirror cycle 64, Joe's order Dec 1, 2026): the
     // uncaught handler that captures + queues a report (chaining to
     // AppLog's handler), reloads the on-disk queue, and flushes on a
@@ -642,11 +704,13 @@ fun main(args: Array<String>) {
     // First-run per-user HKCU protocol registration (Windows only): claim
     // unclaimed secondlife://, sl://, and hop:// handlers without admin
     // rights, never overwriting another viewer's existing registration.
-    if (RegExeRegistryBackend.isWindows && !startupConfig.protocolAutoRegisterDone) {
-        val regResult = runCatching { PcProtocolRegistrar.registerUnclaimed() }.getOrNull()
-        if (regResult != null) AppLog.info("protocol: first-run — ${regResult.message}")
-        startupConfig = startupConfig.copy(protocolAutoRegisterDone = true)
-        runCatching { startupConfig.save() }
+    // Dispatched off the main thread so LoginWindow opens immediately.
+    if (JnaWindowsRegistryBackend.isWindows && !startupConfig.protocolAutoRegisterDone) {
+        appScope.launch(Dispatchers.IO) {
+            val regResult = runCatching { PcProtocolRegistrar.registerUnclaimed() }.getOrNull()
+            if (regResult != null) AppLog.info("protocol: first-run — ${regResult.message}")
+            runCatching { AppConfig.load().copy(protocolAutoRegisterDone = true).save() }
+        }
     }
     val startupA11y = AccessibilityStore.loadSettings(startupConfig.gridKey, startupConfig.username)
     PcUiFontScale.currentScale = startupA11y.textScale
@@ -658,9 +722,24 @@ fun main(args: Array<String>) {
     // media playback, and bug reports never write to Cache/downloads/.
     cacheManager = PcAssetCacheManager.fromConfig(startupConfig, deferInitialScan = true)
     publicCachingHttp = PcCachingHttp(http, cacheManager.downloads)
+    backgroundCacheEngine = PcBackgroundAssetCacheEngine(
+        cacheManager = cacheManager,
+        scope = appScope,
+    )
+    backgroundCacheEngine.start()
+    runCatching {
+        Runtime.getRuntime().addShutdownHook(
+            Thread(
+                { shutdownBackgroundCacheEngine(backgroundCacheEngine) },
+                "linkpoint-cache-shutdown",
+            ),
+        )
+    }
     appScope.launch(Dispatchers.IO) {
-        runCatching { cacheManager.completeInitialScan() }
-            .onFailure { AppLog.error("cache startup index failed", it) }
+        runCatching {
+            cacheManager.completeInitialScan()
+            backgroundCacheEngine.runMaintenanceNow(forceSweep = false)
+        }.onFailure { AppLog.error("cache startup index failed", it) }
     }
     AppLog.info(startupLogLine())
     // Start the single-instance loopback IPC listener on 127.0.0.1 if no
@@ -3076,8 +3155,8 @@ class SessionWindow(
 
     // Per-user Windows HKCU protocol registration controls (Settings tab).
     private val protocolStatusLabel = JLabel(" ")
-    private val protocolRegisterButton = JButton("Register / Re-register")
-    private val protocolUnregisterButton = JButton("Unregister")
+    private val protocolRegisterButton = JButton("Register / Re-register").apply { isEnabled = false }
+    private val protocolUnregisterButton = JButton("Unregister").apply { isEnabled = false }
 
     // Text mode tab (U-60): the object/landmark/gesture verb UI —
     // created in show().
@@ -4147,8 +4226,10 @@ class SessionWindow(
         )
         layoutCombo.selectedIndex = PcLayoutPacks.ALL.indexOfFirst { it.key == appearanceAccount.layoutKey }.coerceAtLeast(0)
         var headerPackCombo: JComboBox<String>? = null
+        var suppressAppearanceComboSync = false
         val packSubtitleLabel = JLabel(PcLayoutPacks.byKey(appearanceAccount.layoutKey).subtitle)
         fun applyAppearanceFromUi() {
+            if (suppressAppearanceComboSync) return
             val pal = PcPalettes.ALL.getOrNull(paletteCombo.selectedIndex) ?: PcPalettes.ALL.first()
             val lay = PcLayoutPacks.ALL.getOrNull(layoutCombo.selectedIndex) ?: PcLayoutPacks.DEFAULT
             val updatedConfig = AppConfig.load().copy(paletteKey = pal.key, layoutKey = lay.key)
@@ -4956,16 +5037,44 @@ class SessionWindow(
         // ---- Advanced and Cache: SLurl protocol handlers (HKCU) ----
         refreshProtocolStatus()
         protocolRegisterButton.addActionListener {
-            val res = PcProtocolRegistrar.registerAll()
-            AppLog.info("protocol ui register: ${res.message}")
-            runCatching { AppConfig.load().copy(protocolAutoRegisterDone = true).save() }
-            refreshProtocolStatus(res.message)
+            protocolRegisterButton.isEnabled = false
+            protocolUnregisterButton.isEnabled = false
+            sessionScope.launch(Dispatchers.IO) {
+                val res = runCatching { PcProtocolRegistrar.registerAll() }.getOrElse { e ->
+                    AppLog.error("protocol ui register failed", e)
+                    PcProtocolOpResult(
+                        ok = false,
+                        affectedSchemes = emptyList(),
+                        message = "Failed to register protocol handlers.",
+                    )
+                }
+                AppLog.info("protocol ui register: ${res.message}")
+                runCatching { AppConfig.load().copy(protocolAutoRegisterDone = true).save() }
+                val report = runCatching { PcProtocolRegistrar.inspectStatus() }.getOrNull()
+                SwingUtilities.invokeLater {
+                    applyProtocolStatusOnEdt(report, res.message)
+                }
+            }
         }
         protocolUnregisterButton.addActionListener {
-            val res = PcProtocolRegistrar.unregisterOwned()
-            AppLog.info("protocol ui unregister: ${res.message}")
-            runCatching { AppConfig.load().copy(protocolAutoRegisterDone = true).save() }
-            refreshProtocolStatus(res.message)
+            protocolRegisterButton.isEnabled = false
+            protocolUnregisterButton.isEnabled = false
+            sessionScope.launch(Dispatchers.IO) {
+                val res = runCatching { PcProtocolRegistrar.unregisterOwned() }.getOrElse { e ->
+                    AppLog.error("protocol ui unregister failed", e)
+                    PcProtocolOpResult(
+                        ok = false,
+                        affectedSchemes = emptyList(),
+                        message = "Failed to unregister protocol handlers.",
+                    )
+                }
+                AppLog.info("protocol ui unregister: ${res.message}")
+                runCatching { AppConfig.load().copy(protocolAutoRegisterDone = true).save() }
+                val report = runCatching { PcProtocolRegistrar.inspectStatus() }.getOrNull()
+                SwingUtilities.invokeLater {
+                    applyProtocolStatusOnEdt(report, res.message)
+                }
+            }
         }
         val protocolButtonsRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
             add(protocolRegisterButton)
@@ -4980,6 +5089,160 @@ class SessionWindow(
             addRow(protocolStatusLabel)
             addRow(protocolButtonsRow)
             addNote("Registers secondlife://, sl://, and hop:// under your Windows user account (HKCU\\Software\\Classes) with no administrator rights required. Clicking a browser link forwards it to this window; in-session teleports always ask for confirmation first.")
+        }
+
+        // ---- Advanced and Cache: Backup, Restore & Reset (Android parity) ----
+        fun reloadPreferencesAfterBackup(updated: AppConfig, affected: Set<PcSettingsCategory>) {
+            val applyOnEdt = {
+                // Appearance & UI
+                if (PcSettingsCategory.APPEARANCE_UI in affected) {
+                    val pal = PcPalettes.byKey(updated.paletteKey)
+                    val lay = PcLayoutPacks.byKey(updated.layoutKey)
+                    suppressAppearanceComboSync = true
+                    try {
+                        val pIdx = PcPalettes.ALL.indexOfFirst { it.key == pal.key }.coerceAtLeast(0)
+                        val lIdx = PcLayoutPacks.ALL.indexOfFirst { it.key == lay.key }.coerceAtLeast(0)
+                        if (paletteCombo.selectedIndex != pIdx) paletteCombo.selectedIndex = pIdx
+                        if (layoutCombo.selectedIndex != lIdx) layoutCombo.selectedIndex = lIdx
+                    } finally {
+                        suppressAppearanceComboSync = false
+                    }
+                    packSubtitleLabel.text = lay.subtitle
+                    dockedLayoutBox.isSelected = updated.dockedLayoutEnabled
+                    confirmSessionExitBox.isSelected = updated.confirmSessionExit
+                    dockedWindow?.let { d ->
+                        if (lay.key != d.state.packKey) {
+                            dockedLayoutSaver?.flush()
+                            d.switchPack(lay.key, pal.key)
+                        }
+                        d.setCrtEffectsEnabled(updated.crtEffectsEnabled)
+                    }
+                    PcTheme.apply(pal.key, lay.key, updated.activeCustomTheme())
+                    PcTheme.applyTo(frame)
+                }
+
+                // Graphics & Phototools
+                if (PcSettingsCategory.GRAPHICS_PHOTOTOOLS in affected) {
+                    syncGraphicsSectionFromConfig(updated)
+                    disableCameraConstraintsBox.isSelected = updated.disableCameraConstraints
+                    adaptiveQualityBox.isSelected = updated.adaptiveQualityEnabled
+                    lodFactorSlider.value = (updated.renderVolumeLodFactor * 100).toInt().coerceIn(1, 400)
+                    lodFactorValueLabel.text = LodUi.formatLodFactor(updated.renderVolumeLodFactor)
+                    drawDistanceSlider.value = updated.drawDistance.coerceIn(16, 512)
+                    drawDistanceValueLabel.text = "${updated.drawDistance} m"
+                    showLodDebugBox.isSelected = updated.showLodDebug
+                    showRenderStatsBox.isSelected = updated.showRenderStats
+                    for ((i, entry) in SHADOW_DETAIL_LEVELS.withIndex()) {
+                        if (i < shadowDetailButtons.size) {
+                            shadowDetailButtons[i].isSelected = updated.shadowDetail == entry.first
+                        }
+                    }
+                    glowOnBox.isSelected = updated.glowOn
+                    showHudBox.isSelected = updated.showHudAttachments
+                    animeshLeftClickBox.isSelected = updated.animeshAllowLeftClick
+                    animeshOffsetSpinner.value = updated.animeshMaxLegalOffset.toDouble()
+                    animeshSizeSpinner.value = updated.animeshMaxLegalSize.toDouble()
+                    animeshDebugBox.isSelected = updated.animeshDebug
+                    view3d?.applyLodSettings(updated.toLodSettings())
+                    view3d?.applyShadowDetail(updated.shadowDetail)
+                    view3d?.applyGlowOn(updated.glowOn)
+                    view3d?.applyRenderSettings(updated.toRenderSettings())
+                    view3d?.applyShowHudAttachments(updated.showHudAttachments)
+                    view3d?.applyRenderStatsOverlay(updated.showRenderStats, updated.showRenderStats)
+                    session.setAnimeshSettings(updated.toAnimeshSettings())
+                }
+
+                // Controls & Audio
+                if (PcSettingsCategory.CONTROLS_AUDIO in affected) {
+                    applyAudioMixerState(updated.toAudioMixerState(), commitPersist = false)
+                    mediaAutoPlayBox.isSelected = updated.mediaAutoPlayEnable
+                    mediaTentativeBox.isSelected = updated.mediaTentativeAutoPlay
+                    parcelMusicEnabledBox.isSelected = updated.parcelMusicEnabled
+                    parcelMediaEnabledBox.isSelected = updated.parcelMediaEnabled
+                    sharedMediaEnabledBox.isSelected = updated.sharedMediaEnabled
+                    disableCameraConstraintsBox.isSelected = updated.disableCameraConstraints
+                    view3d?.applyDisableCameraConstraints(updated.disableCameraConstraints)
+                    val style = updated.toMovementControlStyle()
+                    val jMode = updated.toJoystickHorizontalMode()
+                    movementStyleBox.selectedIndex = if (style == PcMovementControlStyle.JOYSTICK) 1 else 0
+                    joystickModeBox.selectedIndex = if (jMode == PcJoystickHorizontalMode.STRAFE) 1 else 0
+                    joystickModeBox.isEnabled = movementStyleBox.selectedIndex == 1
+                    view3d?.applyMovementSettings(style, jMode)
+                    val gp = updated.toGameControlSettings()
+                    gamepadEnableBox.isSelected = gp.enabled
+                    gamepadSensitivitySlider.value = (gp.sensitivity * 10).toInt().coerceIn(5, 20)
+                    gamepadDeadZoneSlider.value = gp.deadZones.firstOrNull() ?: 2048
+                    gamepadInvertLeftYBox.isSelected = gp.invertMask and (1 shl 1) != 0
+                    gamepadInvertRightYBox.isSelected = gp.invertMask and (1 shl 3) != 0
+                    gamepadModeBox.selectedIndex = when (gp.mode) {
+                        app.linkpoint.core.input.GameControlMode.MOUSELOOK -> 1
+                        app.linkpoint.core.input.GameControlMode.FLYCAM -> 2
+                        app.linkpoint.core.input.GameControlMode.CURSOR -> 3
+                        else -> 0
+                    }
+                    gamepadSendBox.isSelected = gp.sendToServer
+                    gamepadRumbleTeleportBox.isSelected = gp.rumbleTeleport
+                    gamepadRumbleImBox.isSelected = gp.rumbleIm
+                    gamepadRumbleCollisionBox.isSelected = gp.rumbleCollision
+                    gameControlBridge?.applySettings(gp)
+                    gameControlBridge?.mappingConfig = updated.toGamepadMappingConfig()
+                    val cmdText = CmdLineStore.readText(gridKey, updated.username)
+                    if (cmdText != null) session.loadCmdLineSettings(cmdText)
+                    cmdLineBox.isSelected = CmdLineStore.loadSettings(gridKey, updated.username).enabled
+                }
+
+                // Social & AO
+                if (PcSettingsCategory.SOCIAL_AO in affected) {
+                    alertPrefs = PcAlertPrefs.fromConfig(updated)
+                    alertImBox.isSelected = updated.alertImEnabled
+                    alertGroupBox.isSelected = updated.alertGroupEnabled
+                    alertOfferBox.isSelected = updated.alertOfferEnabled
+                    alertFriendOnlineBox.isSelected = updated.alertFriendOnlineEnabled
+                    alertToastsBox.isSelected = updated.alertToastsEnabled
+                    alertSoundsBox.isSelected = updated.alertSoundsEnabled
+                    alertTaskbarFlashBox.isSelected = updated.alertTaskbarFlashEnabled
+                    val omniText = OmnifilterStore.readText(gridKey, updated.username)
+                    if (omniText != null) session.loadOmnifilterSettings(omniText)
+                    omnifilterBox.isSelected = OmnifilterStore.loadSettings(gridKey, updated.username).enabled
+                    AssetBlacklistStore.loadInto(session, gridKey, updated.username)
+                }
+
+                // Advanced & Storage
+                if (PcSettingsCategory.ADVANCED_STORAGE in affected) {
+                    val reloadedMacros = MacroStore.loadSettings()
+                    macroLslBox.isSelected = reloadedMacros.acceptLslCommands
+                    macroPrefixField.text = reloadedMacros.commandPrefix
+                    macroLslPrefixField.text = reloadedMacros.lslCommandPrefix
+                    macroScriptNameField.text = reloadedMacros.automationScriptName
+                    macroMaxStepsSpinner.value = reloadedMacros.maxStepsPerRun
+                    textModeBox.isSelected = updated.textMode
+                    noAssetFetchBox.isSelected = TextModeStore.loadSettings().noAssetFetch
+                    bugReportsBox.isSelected = updated.bugReportsOn
+                    bugReportEndpointField.text = updated.bugReportEndpoint
+                }
+            }
+            if (SwingUtilities.isEventDispatchThread()) {
+                applyOnEdt()
+            } else {
+                SwingUtilities.invokeLater(applyOnEdt)
+            }
+        }
+        val settingsBackupService = PcSettingsBackupService(
+            onReloadLiveState = { updated, affected -> reloadPreferencesAfterBackup(updated, affected) },
+        )
+        val settingsBackupPanel = PcSettingsBackupPanel(
+            service = settingsBackupService,
+            parentComponentProvider = { frame },
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+        preferenceSections += buildPreferenceSection(
+            id = "settings_backup_restore_reset",
+            category = PcPreferenceCategory.ADVANCED_CACHE,
+            title = PcStrings.desktop("Backup, Restore & Reset"),
+            keywords = PcSettingsBackupPanel.SECTION_KEYWORDS,
+        ) {
+            addNote(PcStrings.desktop("Export preferences to JSON, migrate settings between Linkpoint Android and Linkpoint PC, or reset selected categories with one-click Undo."))
+            addRow(settingsBackupPanel)
         }
 
         val settingsTab = PcPreferencesPanel(preferenceSections)
@@ -6671,10 +6934,7 @@ class SessionWindow(
         musicToggleButton.addActionListener {
             if (syncingAudioControls) return@addActionListener
             val snap = parcelMusicPlayer?.currentSnapshot ?: ParcelMusicSnapshot()
-            val active = snap.state == ParcelMusicState.PLAYING ||
-                snap.state == ParcelMusicState.CONNECTING ||
-                snap.state == ParcelMusicState.BUFFERING ||
-                snap.state == ParcelMusicState.RECONNECTING
+            val active = snap.state.isActive
             if (!active) {
                 if (audioMixerState.musicMuted) {
                     applyAudioMixerState(audioMixerState.withMuted(AudioChannel.MUSIC, false), commitPersist = true)
@@ -6704,14 +6964,34 @@ class SessionWindow(
     }
 
     private fun refreshProtocolStatus(overrideMessage: String? = null) {
-        val report = PcProtocolRegistrar.inspectStatus()
-        protocolStatusLabel.text = if (overrideMessage != null) {
-            "Status: ${report.summaryLine()} ($overrideMessage)"
-        } else {
-            "Status: ${report.summaryLine()}"
+        sessionScope.launch(Dispatchers.IO) {
+            val report = runCatching { PcProtocolRegistrar.inspectStatus() }.getOrNull()
+            SwingUtilities.invokeLater {
+                applyProtocolStatusOnEdt(report, overrideMessage)
+            }
         }
-        protocolRegisterButton.isEnabled = report.supportedOnOs
-        protocolUnregisterButton.isEnabled = report.supportedOnOs
+    }
+
+    private fun applyProtocolStatusOnEdt(
+        report: PcProtocolStatusReport?,
+        overrideMessage: String? = null,
+    ) {
+        if (report != null) {
+            protocolStatusLabel.text = if (overrideMessage != null) {
+                "Status: ${report.summaryLine()} ($overrideMessage)"
+            } else {
+                "Status: ${report.summaryLine()}"
+            }
+            protocolRegisterButton.isEnabled = report.supportedOnOs
+            protocolUnregisterButton.isEnabled = report.supportedOnOs
+        } else {
+            if (overrideMessage != null) {
+                protocolStatusLabel.text = "Status: $overrideMessage"
+            }
+            val supported = JnaWindowsRegistryBackend.isWindows
+            protocolRegisterButton.isEnabled = supported
+            protocolUnregisterButton.isEnabled = supported
+        }
     }
 
     /**
@@ -6783,13 +7063,9 @@ class SessionWindow(
         }
     }
 
-    /** Route any [PcMoreScreen] (including [PcMoreScreen.GESTURES]) to its desktop panel. */
+    /** Route any [PcMoreScreen] to its canonical desktop panel. */
     fun selectMoreScreen(screen: PcMoreScreen) {
-        val targetPanelId = when (screen) {
-            PcMoreScreen.GESTURES -> "gestures"
-            else -> PcMoreScreenRoute.panelIdFor(screen)
-        }
-        selectSessionPanel(targetPanelId)
+        selectSessionPanel(screen.panelId)
     }
 
     private fun selectSessionPanel(id: String) {
@@ -7030,10 +7306,7 @@ class SessionWindow(
     }
 
     private fun updateMusicUi(snap: ParcelMusicSnapshot) {
-        val active = snap.state == ParcelMusicState.PLAYING ||
-            snap.state == ParcelMusicState.CONNECTING ||
-            snap.state == ParcelMusicState.BUFFERING ||
-            snap.state == ParcelMusicState.RECONNECTING
+        val active = snap.state.isActive
         val hasUrl = snap.url.isNotBlank() || StreamUrlValidator.isValid(session.parcel.value?.musicUrl)
         syncingAudioControls = true
         try {
