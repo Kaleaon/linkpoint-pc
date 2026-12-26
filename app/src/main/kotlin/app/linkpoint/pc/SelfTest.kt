@@ -11194,6 +11194,7 @@ object SelfTest {
                 "Visible labels update immediately when you click Apply." &&
                 !LANGUAGE_HONEST_LINE.contains("stays in English"))
         runI18nCatalogAndLiveBindingChecks()
+        runRenderOptimizationChecks()
         runSettingsBackupServiceChecks()
         runJnaDpapiAndRegistryChecks()
 
@@ -36817,6 +36818,262 @@ object SelfTest {
             PcLocale.removeListener(listener)
             PcStrings.setLanguage(prevLang, "en-US")
         }
+    }
+
+    private fun runRenderOptimizationChecks() {
+        // 1. GpuTextureStore records, returns, and evicts hasAlpha alongside width;
+        //    resident GPU textures stay usable with 0 fetcher calls after pixel release.
+        val texIdAlpha = Uuid.parse("00000000-0000-0000-0000-00000000a101")!!
+        val texIdOpaque = Uuid.parse("00000000-0000-0000-0000-00000000a102")!!
+        val texIdEvictor = Uuid.parse("00000000-0000-0000-0000-00000000a103")!!
+        val texIdMissing = Uuid.parse("00000000-0000-0000-0000-00000000a104")!!
+        val store = GpuTextureStore(budgetBytes = 1000L)
+        store.beginFrame()
+        store.record(texIdAlpha, glId = 101, dataBytes = 600L, width = 256, hasAlpha = true)
+        store.record(texIdOpaque, glId = 102, dataBytes = 300L, width = 128, hasAlpha = false)
+        check(
+            "render-opt: GpuTextureStore records and returns hasAlpha alongside width",
+            store.width(texIdAlpha) == 256 && store.hasAlpha(texIdAlpha) == true &&
+                store.width(texIdOpaque) == 128 && store.hasAlpha(texIdOpaque) == false &&
+                store.hasAlpha(texIdMissing) == null,
+        )
+        store.beginFrame()
+        // Touch only texIdOpaque via hasAlpha so texIdAlpha becomes LRU eviction victim.
+        check("render-opt: GpuTextureStore.hasAlpha marks entry used this frame", store.hasAlpha(texIdOpaque) == false)
+        val evicted = store.evictFor(incomingBytes = 500L)
+        store.record(texIdEvictor, glId = 103, dataBytes = 500L, width = 64, hasAlpha = true)
+        check(
+            "render-opt: GpuTextureStore.evictFor evicts hasAlpha alongside width",
+            evicted == listOf(texIdAlpha) &&
+                store.get(texIdAlpha) == null &&
+                store.width(texIdAlpha) == null &&
+                store.hasAlpha(texIdAlpha) == null &&
+                store.hasAlpha(texIdOpaque) == false &&
+                store.hasAlpha(texIdEvictor) == true,
+        )
+        store.clear()
+        check(
+            "render-opt: GpuTextureStore.clear drops hasAlpha metadata",
+            store.hasAlpha(texIdOpaque) == null && store.hasAlpha(texIdEvictor) == null,
+        )
+
+        var reqCalls = 0
+        var peekCalls = 0
+        val texRenderer = SceneRenderer(
+            textureRequest = { reqCalls++ },
+            texturePeek = {
+                peekCalls++
+                null
+            },
+            textureUploaded = {},
+            meshRequest = { _, _ -> },
+            meshPeek = { _, _ -> null },
+            sculptRequest = { _, _ -> },
+            sculptPeek = { _, _ -> null },
+            onError = {},
+        )
+        texRenderer.recordResidentTextureForTest(texIdAlpha, glId = 77, dataBytes = 4096L, width = 64, hasAlpha = true)
+        val (resolvedGlId, resolvedAlpha) = texRenderer.resolveFaceTextureForTest(texIdAlpha)
+        val directGlId = texRenderer.resolveOrRequestGlTexture(texIdAlpha)
+        check(
+            "render-opt: resident GPU texture incurs zero textureRequest/texturePeek calls after pixel release",
+            resolvedGlId == 77 && resolvedAlpha && directGlId == 77 && reqCalls == 0 && peekCalls == 0,
+        )
+        val (missingGlId, missingAlpha) = texRenderer.resolveFaceTextureForTest(texIdMissing)
+        check(
+            "render-opt: non-resident texture still invokes textureRequest and texturePeek",
+            missingGlId == 0 && !missingAlpha && reqCalls == 1 && peekCalls == 1,
+        )
+
+        // 2. FaceGlStateCache skips duplicate VAO binds and unchanged face uniforms while tracking transitions.
+        val cache = FaceGlStateCache()
+        check(
+            "render-opt: FaceGlStateCache skips duplicate VAO binds and binds on transitions",
+            cache.needsVaoBind(10) &&
+                !cache.needsVaoBind(10) &&
+                cache.needsVaoBind(11) &&
+                !cache.needsVaoBind(11) &&
+                cache.needsVaoBind(0) &&
+                !cache.needsVaoBind(0),
+        )
+        val uniformsFirst = cache.needsColor(1f, 0.5f, 0.25f, 1f) &&
+            cache.needsFullbright(0f) &&
+            cache.needsPbrParams(0.85f, 0f, 1f) &&
+            cache.needsEmissive(0f, 0f, 0f) &&
+            cache.needsUseTex(1f) &&
+            cache.needsUvT(1f, 1f, 0f, 0f) &&
+            cache.needsUvRot(1f, 0f) &&
+            cache.needsTexUnit0(77)
+        val uniformsRepeat = !cache.needsColor(1f, 0.5f, 0.25f, 1f) &&
+            !cache.needsFullbright(0f) &&
+            !cache.needsPbrParams(0.85f, 0f, 1f) &&
+            !cache.needsEmissive(0f, 0f, 0f) &&
+            !cache.needsUseTex(1f) &&
+            !cache.needsUvT(1f, 1f, 0f, 0f) &&
+            !cache.needsUvRot(1f, 0f) &&
+            !cache.needsTexUnit0(77)
+        val uniformsChanged = cache.needsColor(0.2f, 0.5f, 0.25f, 1f) &&
+            cache.needsFullbright(1f) &&
+            cache.needsPbrParams(0.4f, 0f, 1f) &&
+            cache.needsEmissive(0.1f, 0.2f, 0.3f) &&
+            cache.needsUseTex(0f) &&
+            cache.needsUvT(2f, 1f, 0.5f, 0f) &&
+            cache.needsUvRot(0f, 1f) &&
+            cache.needsTexUnit0(88)
+        cache.invalidateUniforms()
+        val uniformsAfterInvalidate = cache.needsColor(0.2f, 0.5f, 0.25f, 1f) &&
+            cache.needsFullbright(1f) &&
+            cache.needsEmissive(0.1f, 0.2f, 0.3f) &&
+            cache.needsUseTex(0f) &&
+            cache.needsUvT(2f, 1f, 0.5f, 0f) &&
+            cache.needsUvRot(0f, 1f) &&
+            cache.needsTexUnit0(88)
+        check(
+            "render-opt: FaceGlStateCache skips unchanged face uniforms and updates on transitions/invalidation",
+            uniformsFirst && uniformsRepeat && uniformsChanged && uniformsAfterInvalidate,
+        )
+
+        // 3. Interleaved vertex packing produces exact byte strides/offsets for lit and terrain meshes,
+        //    and reusable staging buffers stay bounded by MAX_REUSABLE_UPLOAD_BUFFER_BYTES.
+        val litPos = floatArrayOf(1f, 2f, 3f, 4f, 5f, 6f)
+        val litNorm = floatArrayOf(0f, 0f, 1f, 0f, 1f, 0f)
+        val litUv = floatArrayOf(0.25f, 0.75f, 0.5f, 1f)
+        val litBuf = texRenderer.acquireMeshVertexBuffer(16)
+        val litLayout = InterleavedVertexLayout.packInto(litPos, litNorm, litUv, null, litBuf)
+        val litPackedOk = litLayout.strideBytes == 32 &&
+            litLayout.posOffsetBytes == 0 &&
+            litLayout.normOffsetBytes == 12 &&
+            litLayout.uvOffsetBytes == 24 &&
+            litLayout.compOffsetBytes == -1 &&
+            litBuf.limit() == 16 &&
+            litBuf.get(0) == 1f && litBuf.get(3) == 0f && litBuf.get(5) == 1f &&
+            litBuf.get(6) == 0.25f && litBuf.get(7) == 0.75f &&
+            litBuf.get(8) == 4f && litBuf.get(12) == 1f && litBuf.get(14) == 0.5f && litBuf.get(15) == 1f
+        check("render-opt: interleaved lit mesh layout has 32-byte stride and exact pos/norm/uv offsets", litPackedOk)
+
+        val terComp = floatArrayOf(1.5f, 2.5f)
+        val terBuf = texRenderer.acquireMeshVertexBuffer(14)
+        val terLayout = InterleavedVertexLayout.packInto(litPos, litNorm, FloatArray(0), terComp, terBuf)
+        val terPackedOk = terLayout.strideBytes == 28 &&
+            terLayout.posOffsetBytes == 0 &&
+            terLayout.normOffsetBytes == 12 &&
+            terLayout.uvOffsetBytes == -1 &&
+            terLayout.compOffsetBytes == 24 &&
+            terBuf.limit() == 14 &&
+            terBuf.get(0) == 1f && terBuf.get(5) == 1f && terBuf.get(6) == 1.5f &&
+            terBuf.get(7) == 4f && terBuf.get(11) == 1f && terBuf.get(13) == 2.5f
+        check(
+            "render-opt: interleaved terrain mesh layout has 28-byte stride and reuses FloatBuffer staging buffer",
+            terPackedOk && terBuf === litBuf,
+        )
+
+        val idxBuf1 = texRenderer.acquireMeshIndexBuffer(64)
+        val idxBuf2 = texRenderer.acquireMeshIndexBuffer(32)
+        check("render-opt: mesh index staging IntBuffer is reused across uploads", idxBuf1 === idxBuf2)
+        texRenderer.acquireMeshVertexBuffer((16 * 1024 * 1024) / 4 + 1)
+        texRenderer.acquireMeshIndexBuffer((16 * 1024 * 1024) / 4 + 1)
+        texRenderer.releaseOversizedMeshStagingBuffers()
+        check(
+            "render-opt: oversized staging buffers above 16 MiB are released after upload",
+            texRenderer.meshVertexBufferRefForTest() == null && texRenderer.meshIndexBufferRefForTest() == null,
+        )
+
+        // 4. AsyncTerrainBuilder coalesces rapid heightmap versions, builds off-thread, and stops cleanly.
+        val firstStarted = java.util.concurrent.CountDownLatch(1)
+        val releaseFirst = java.util.concurrent.CountDownLatch(1)
+        val builtVersions = java.util.Collections.synchronizedList(ArrayList<Int>())
+        val workerThreads = java.util.Collections.synchronizedSet(HashSet<String>())
+        val coalescingBuilder = AsyncTerrainBuilder { req ->
+            workerThreads += Thread.currentThread().name
+            builtVersions += req.version
+            if (req.version == 1) {
+                firstStarted.countDown()
+                releaseFirst.await(2, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            TerrainBuildResult(
+                version = req.version,
+                mesh = TerrainMeshBuilder.Mesh(FloatArray(0), FloatArray(0), FloatArray(0), IntArray(0)),
+                compositionBytes = null,
+                detailTextureIds = req.detailTextureIds,
+            )
+        }
+        try {
+            fun fakeReq(ver: Int) = TerrainBuildRequest(
+                version = ver,
+                heights = FloatArray(16),
+                size = 4,
+                stride = 2,
+                startHeights = null,
+                heightRanges = null,
+                detailTextureIds = emptyList(),
+            )
+            coalescingBuilder.submit(fakeReq(1))
+            val startedOk = firstStarted.await(2, java.util.concurrent.TimeUnit.SECONDS)
+            // Submit versions 2, 3, and 4 while version 1 is blocked; 2 and 3 must coalesce into 4.
+            coalescingBuilder.submit(fakeReq(2))
+            coalescingBuilder.submit(fakeReq(3))
+            coalescingBuilder.submit(fakeReq(4))
+            releaseFirst.countDown()
+            var latest: TerrainBuildResult? = null
+            val deadline = System.currentTimeMillis() + 3000L
+            while (System.currentTimeMillis() < deadline) {
+                val polled = coalescingBuilder.pollCompleted()
+                if (polled != null) {
+                    latest = polled
+                    if (polled.version == 4) break
+                }
+                Thread.sleep(5)
+            }
+            check(
+                "render-opt: AsyncTerrainBuilder coalesces rapid heightmap versions off the caller thread",
+                startedOk &&
+                    latest?.version == 4 &&
+                    builtVersions.contains(1) &&
+                    builtVersions.contains(4) &&
+                    !builtVersions.contains(2) &&
+                    !builtVersions.contains(3) &&
+                    workerThreads.all { it == "linkpoint-terrain-builder" },
+            )
+        } finally {
+            coalescingBuilder.shutdown()
+        }
+        check(
+            "render-opt: AsyncTerrainBuilder.shutdown stops worker cleanly and ignores post-shutdown submits",
+            coalescingBuilder.isShutdown && coalescingBuilder.pollCompleted() == null,
+        )
+
+        // 5. itemsByLocalId cache, reusable sun DoubleArray, and 500 ms lastStats throttle.
+        val o1 = SimObject(localId = 1001L, fullId = null, pcode = PCode.PRIM)
+        val o2 = SimObject(localId = 1002L, fullId = null, pcode = PCode.PRIM)
+        texRenderer.setItemsForTest(version = 10L, objs = listOf(o1, o2))
+        val mapA = texRenderer.itemsByLocalIdForTest()
+        val mapB = texRenderer.itemsByLocalIdForTest()
+        texRenderer.setItemsForTest(version = 11L, objs = listOf(o1))
+        val mapC = texRenderer.itemsByLocalIdForTest()
+        check(
+            "render-opt: itemsByLocalId map is reused when itemsVersion is unchanged and rebuilt on version bump",
+            mapA === mapB && mapA.size == 2 && mapC !== mapA && mapC.size == 1,
+        )
+
+        val sunA = texRenderer.copySunDirDouble(floatArrayOf(0.25f, 0.5f, 0.75f))
+        val sunB = texRenderer.copySunDirDouble(floatArrayOf(-0.5f, 0.25f, 0.8f))
+        check(
+            "render-opt: copySunDirDouble reuses the same 3-element DoubleArray scratch buffer",
+            sunA === sunB && sunB.size == 3 &&
+                kotlin.math.abs(sunB[0] + 0.5) < 1e-6 &&
+                kotlin.math.abs(sunB[1] - 0.25) < 1e-6 &&
+                kotlin.math.abs(sunB[2] - 0.8) < 1e-5,
+        )
+
+        val initialRefresh = texRenderer.shouldRefreshStats(1000L)
+        texRenderer.markStatsRefreshedForTest(1000L, "Region Test — 1 objects in view set")
+        check(
+            "render-opt: lastStats formatting is throttled to 500 ms intervals",
+            initialRefresh &&
+                !texRenderer.shouldRefreshStats(1016L) &&
+                !texRenderer.shouldRefreshStats(1499L) &&
+                texRenderer.shouldRefreshStats(1500L),
+        )
     }
 
     /**
