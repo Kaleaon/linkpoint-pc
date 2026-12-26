@@ -565,6 +565,9 @@ fun main(args: Array<String>) {
     if ("--appcds-warmup" in args) {
         kotlin.system.exitProcess(runAppCdsWarmup())
     }
+    // Pin native library & app-local temp paths before any native loader runs
+    // (JNA DPAPI, LWJGL OpenGL/OpenAL/STB, WebRTC, XInput). Non-throwing by design.
+    val nativeBootstrap = NativeLibraryBootstrap.initialize()
     // User-state root & one-time legacy migration: resolve %LOCALAPPDATA%\Linkpoint
     // (or portable override) and copy any pre-existing install-root state before
     // AppLog, BugReports, or AppConfig open any files. Non-throwing by design.
@@ -574,6 +577,9 @@ fun main(args: Array<String>) {
     // plain log file in the data folder, so a failure after the login
     // window closes is written down instead of vanishing with javaw.
     AppLog.install()
+    if (nativeBootstrap.prunedStaleCount > 0) {
+        AppLog.info("native bootstrap: pruned ${nativeBootstrap.prunedStaleCount} stale native temp item(s)")
+    }
     if (migrationResult.migratedCount > 0 || migrationResult.failedCount > 0) {
         AppLog.info(
             "data migration: status=${migrationResult.status}, " +

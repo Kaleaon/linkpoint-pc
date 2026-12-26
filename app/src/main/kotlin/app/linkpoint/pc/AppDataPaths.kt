@@ -237,6 +237,7 @@ object AppDataMigration {
         "readme.txt",
         "app",
         "runtime",
+        "tmp",
         "apply-update.bat",
         "update-apply.log",
         "update-staging",
