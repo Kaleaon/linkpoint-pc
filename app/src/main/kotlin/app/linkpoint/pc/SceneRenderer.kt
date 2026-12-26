@@ -240,6 +240,7 @@ class SceneRenderer(
     private val scratchNormal = FloatArray(9)
     private val scratchHudItemModel = FloatArray(16)
     private val scratchHudCombined = FloatArray(16)
+    private val scratchSunScreen = FloatArray(3)
 
     // ---- scene snapshot ----
     private class Item(val obj: SimObject, val pos: Vec3, val rot: Quat)
@@ -2335,7 +2336,7 @@ class SceneRenderer(
         linearOutputActive = false
 
         if (compositePostFbo) {
-            val sunScreen = PcPostProcessPipeline.projectSunToScreen(eye, sun, view, proj)
+            val sunScreen = PcPostProcessPipeline.projectSunToScreenInto(eye, sun, view, proj, scratchSunScreen)
             postProcess.endSceneAndComposite(
                 settings = photoSettings,
                 width = width,
@@ -2347,6 +2348,7 @@ class SceneRenderer(
                 sunVisibility = sunScreen[2],
                 sunColor = sunColor,
             )
+            if (vaoId != 0) GL30.glBindVertexArray(vaoId)
         }
         // HUD overlay pass (contract §4): after the whole world frame,
         // depth cleared (never colour), orthographic screen space.
