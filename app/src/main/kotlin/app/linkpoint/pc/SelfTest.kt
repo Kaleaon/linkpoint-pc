@@ -33895,6 +33895,7 @@ object SelfTest {
         runPcParityInventoryChecks()
         runPcParityOutfitsAndBomChecks()
         runPcParityMediaAndSwingChecks()
+        runPcParityLiveAdapterChecks()
     }
 
     private fun runPcParityInventoryChecks() {
@@ -34213,6 +34214,380 @@ object SelfTest {
         check("parity swing: PcOutfitsPanel constructs with wearable-load-gated sliders initially disabled",
             !outfitsPanel.isAppearanceSlidersEnabled())
         outfitsPanel.stop()
+    }
+
+    /** Non-network checks for all five live parity adapters in PcParityAdapters.kt:
+     *  disconnected guards, wearables-loaded ordering, CancellationException rethrow,
+     *  COF commit & wearable removal, Messages.RezAttachment unsigned mask conversion,
+     *  and notecard upload/fetch handling. */
+    private fun runPcParityLiveAdapterChecks() {
+        val agentId = Uuid(0x1111L, 0x2222L)
+        val sessionId = Uuid(0x3333L, 0x4444L)
+        val folderId = Uuid.parse("11111111-2222-3333-4444-555555555555")!!
+        val shirtId = Uuid.parse("aaaaaaaa-1111-2222-3333-444444444444")!!
+        val shirtAssetId = Uuid.parse("aaaaaaaa-9999-2222-3333-444444444444")!!
+        val tattooId = Uuid.parse("bbbbbbbb-1111-2222-3333-444444444444")!!
+        val tattooAssetId = Uuid.parse("bbbbbbbb-9999-2222-3333-444444444444")!!
+        val attachId = Uuid.parse("cccccccc-1111-2222-3333-444444444444")!!
+        val notecardId = Uuid.parse("dddddddd-1111-2222-3333-444444444444")!!
+        val notecardAssetId = Uuid.parse("dddddddd-9999-2222-3333-444444444444")!!
+        val uploadedUuid = java.util.UUID.fromString("eeeeeeee-1111-2222-3333-444444444444")
+
+        val shirtItem = InventoryItem(
+            id = shirtId,
+            parentId = folderId,
+            name = "Test Shirt",
+            assetType = 5,
+            invType = 18,
+            description = "Shirt",
+            assetId = shirtAssetId,
+            flags = 4, // WT_SHIRT (UPPER_BODY)
+        )
+        val tattooItem = InventoryItem(
+            id = tattooId,
+            parentId = folderId,
+            name = "Test Tattoo",
+            assetType = 5,
+            invType = 18,
+            description = "Tattoo",
+            assetId = tattooAssetId,
+            flags = 14, // WT_TATTOO (UPPER_BODY)
+        )
+        val attachItem = InventoryItem(
+            id = attachId,
+            parentId = folderId,
+            name = "Test Sword",
+            assetType = PcInventoryActionLogic.ASSET_OBJECT,
+            invType = 6,
+            description = "Sharp",
+            assetId = null,
+            groupMask = 0x80000001.toInt(),
+            everyoneMask = 0x80000002.toInt(),
+            nextOwnerMask = 0x8008E000.toInt(),
+            flags = 0x80000012.toInt(),
+        )
+        val notecardItem = InventoryItem(
+            id = notecardId,
+            parentId = folderId,
+            name = "  " + "N".repeat(70),
+            assetType = 7,
+            invType = 7,
+            description = "Note",
+            assetId = notecardAssetId,
+        )
+        val sampleFolder = InventoryFolder(folderId, null, "Test Folder", -1, 1)
+        val sampleAttachment = PcNotecardAttachment(0, "Embedded", 6, notecardId, null)
+
+        var uploadCapAvailable = true
+        var lastUploadName: String? = null
+        var lastUploadBytes: ByteArray? = null
+        var lastUploadFolder: java.util.UUID? = null
+        var uploadCalls = 0
+        var uploadBehavior: () -> java.util.UUID = { uploadedUuid }
+
+        val fakeUploadSession = object : PcAssetUploadSession {
+            override fun hasUploadCapability(): Boolean = uploadCapAvailable
+            override suspend fun uploadTexture(name: String, imageBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = uploadedUuid
+            override suspend fun uploadMeshModel(name: String, llMeshBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = uploadedUuid
+            override suspend fun uploadSoundAsset(name: String, wavBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = uploadedUuid
+            override suspend fun uploadAnimationAsset(name: String, animBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = uploadedUuid
+            override suspend fun uploadMaterialAsset(name: String, gltfMaterialBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = uploadedUuid
+            override suspend fun uploadScriptAsset(name: String, scriptBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = uploadedUuid
+            override suspend fun uploadNotecardAsset(
+                name: String,
+                notecardBytes: ByteArray,
+                description: String,
+                targetFolderId: java.util.UUID?,
+                nextOwnerMask: Int,
+            ): java.util.UUID {
+                uploadCalls++
+                lastUploadName = name
+                lastUploadBytes = notecardBytes
+                lastUploadFolder = targetFolderId
+                return uploadBehavior()
+            }
+        }
+
+        var notecardGetBehavior: (String) -> HttpResponse = {
+            HttpResponse(200, PcNotecardEncoder.encodeLindenTextV2("Fetched body"))
+        }
+        val fakeHttp = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                notecardGetBehavior(url)
+
+            override suspend fun post(
+                url: String,
+                body: ByteArray,
+                contentType: String,
+                headers: Map<String, String>,
+                timeoutMs: Int,
+            ): HttpResponse = if (url.endsWith("/seed")) {
+                HttpResponse(
+                    200,
+                    "<llsd><map><key>ViewerAsset</key><string>https://cap.invalid/asset</string></map></llsd>"
+                        .toByteArray(java.nio.charset.StandardCharsets.UTF_8),
+                )
+            } else {
+                HttpResponse(200, ByteArray(0))
+            }
+        }
+
+        fun isNotConnectedFailure(result: Result<*>): Boolean {
+            val ex = result.exceptionOrNull()
+            return ex is IllegalStateException && ex.message == "Not connected to a region."
+        }
+
+        // 1. Disconnected guards across all 5 live adapters + wearablesLoaded ordering
+        val discScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val discSession = ViewerSession(fakeHttp, discScope)
+            val discOutfits = PcOutfitsSessionAdapter(discSession)
+            val discBom = PcBomSessionAdapter(discSession)
+            val discAppearance = PcAppearanceSessionAdapter(discSession)
+            val discActions = PcInventoryActionsSessionAdapter(discSession, discOutfits, fakeHttp, fakeUploadSession)
+            val discShare = PcShareSessionAdapter(discSession)
+
+            kotlinx.coroutines.runBlocking {
+                val outfitsGuardsOk = listOf(
+                    discOutfits.wearOutfit(folderId, replace = true),
+                    discOutfits.wearItem(shirtItem, replace = false),
+                    discOutfits.takeOffWearable(shirtId),
+                    discOutfits.attachItem(attachItem, point = 6),
+                    discOutfits.detachItem(attachId),
+                    discOutfits.removeFromOutfit(folderId, listOf(shirtId)),
+                ).all(::isNotConnectedFailure)
+
+                val bomGuardsOk = listOf(
+                    discBom.moveLayer(app.linkpoint.core.scene.BakedTexture.BAKED_UPPER, shirtId, -1),
+                    discBom.removeLayer(shirtId),
+                    discBom.addWardrobeLayer(shirtItem),
+                ).all(::isNotConnectedFailure)
+
+                // saveVisualParams must check !wearablesLoaded BEFORE connected state.
+                val unloadedRes = discAppearance.saveVisualParams(emptyMap(), 0f)
+                val unloadedFirstOk = unloadedRes.exceptionOrNull() is IllegalStateException &&
+                    unloadedRes.exceptionOrNull()?.message == "Active wearables have not finished loading yet."
+                discSession.ownAppearance.setWearables(listOf(app.linkpoint.core.net.WearableEntry(shirtId, shirtAssetId, 4)))
+                val loadedDiscOk = isNotConnectedFailure(discAppearance.saveVisualParams(emptyMap(), 0f))
+
+                uploadCapAvailable = false
+                val actionsGuardsOk = listOf(
+                    discActions.teleportToLandmark(shirtItem),
+                    discActions.playGesture(shirtItem),
+                    discActions.startAnimation(shirtAssetId),
+                    discActions.stopAnimation(shirtAssetId),
+                    discActions.createNotecard(folderId, "Note", "Body"),
+                    discActions.saveNotecard(notecardItem, "Body"),
+                    discActions.copyEmbeddedAttachment(sampleAttachment, folderId),
+                ).all(::isNotConnectedFailure)
+                uploadCapAvailable = true
+
+                // fetchNotecard has no connected guard; validates assetId and ViewerAsset cap first.
+                val noAssetRes = discActions.fetchNotecard(notecardItem.copy(assetId = null))
+                val noCapRes = discActions.fetchNotecard(notecardItem)
+                val fetchGuardOrderOk = noAssetRes.exceptionOrNull()?.message?.contains("has no asset UUID") == true &&
+                    noCapRes.exceptionOrNull() is PcBaseSurfaceMissing
+
+                val shareGuardsOk = listOf(
+                    discShare.giveInventory(shirtItem, Uuid(1L, 2L)),
+                    discShare.giveFolder(sampleFolder, Uuid(1L, 2L)),
+                ).all(::isNotConnectedFailure)
+
+                check("parity live adapters: disconnected guards cover all 5 adapters and preserve pre-check ordering",
+                    outfitsGuardsOk && bomGuardsOk && unloadedFirstOk && loadedDiscOk &&
+                        actionsGuardsOk && fetchGuardOrderOk && shareGuardsOk)
+            }
+        } finally {
+            discScope.cancel()
+        }
+
+        // 2. Connected live adapter checks over an in-memory scripted UdpSocket (zero network)
+        class ParityScriptedSocket : app.linkpoint.core.net.UdpSocket {
+            override val localPort = 54321
+            override val remoteHost = "127.0.0.1"
+            override val remotePort = 9000
+            val sent = java.util.concurrent.CopyOnWriteArrayList<ByteArray>()
+            private val queue = java.util.concurrent.ConcurrentLinkedQueue<ByteArray>()
+            @Volatile private var closed = false
+            fun enqueue(bytes: ByteArray) = queue.add(bytes)
+            override fun connect(host: String, port: Int) = Unit
+            override fun send(bytes: ByteArray): Boolean {
+                if (closed) return false
+                sent.add(bytes.copyOf())
+                return true
+            }
+            override fun receive(buffer: ByteArray): app.linkpoint.core.net.ReceivedDatagram? {
+                if (closed) return null
+                val next = queue.poll() ?: run {
+                    Thread.sleep(2)
+                    return null
+                }
+                next.copyInto(buffer, endIndex = minOf(next.size, buffer.size))
+                return app.linkpoint.core.net.ReceivedDatagram(minOf(next.size, buffer.size), remoteHost, remotePort)
+            }
+            override fun close() {
+                closed = true
+            }
+        }
+
+        val connScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val socket = ParityScriptedSocket()
+        try {
+            val circuit = app.linkpoint.core.net.Circuit(
+                connScope,
+                app.linkpoint.core.net.Endpoint("127.0.0.1", 9000),
+                socket,
+            )
+            val session = ViewerSession(fakeHttp, connScope, circuitFactory = { _, _, _ -> circuit })
+            val outfitsAdapter = PcOutfitsSessionAdapter(session)
+            val bomAdapter = PcBomSessionAdapter(session)
+            val actionsAdapter = PcInventoryActionsSessionAdapter(session, outfitsAdapter, fakeHttp, fakeUploadSession)
+            val shareAdapter = PcShareSessionAdapter(session)
+
+            kotlinx.coroutines.runBlocking {
+                val movementBody = app.linkpoint.core.net.WireWriter()
+                    .uuid(agentId).uuid(sessionId)
+                    .vec3(128f, 128f, 30f).vec3(0f, 1f, 0f).u64(0L).toByteArray()
+                socket.enqueue(
+                    app.linkpoint.core.net.PacketCodec.encode(
+                        app.linkpoint.core.net.PacketFlags.RELIABLE,
+                        1,
+                        app.linkpoint.core.net.Msg.AgentMovementComplete,
+                        movementBody,
+                    ),
+                )
+                session.connect(
+                    app.linkpoint.core.login.LoginResult(
+                        agentId = agentId.toString(),
+                        sessionId = sessionId.toString(),
+                        secureSessionId = sessionId.toString(),
+                        circuitCode = 4242,
+                        simIp = "127.0.0.1",
+                        simPort = 9000,
+                        seedCapability = "https://cap.invalid/seed",
+                        firstName = "Linkpoint",
+                        lastName = "Tester",
+                        regionX = 0,
+                        regionY = 0,
+                        message = "",
+                        buddies = emptyList(),
+                        inventoryRootId = null,
+                        mfaHash = null,
+                        raw = emptyMap(),
+                    ),
+                )
+
+                // A. COF commits and shared wearable removal across PcOutfitsSessionAdapter and PcBomSessionAdapter
+                val wearRes = outfitsAdapter.wearItem(shirtItem, replace = false)
+                val cofAfterWear = outfitsAdapter.cofVersion
+                val addLayerRes = bomAdapter.addWardrobeLayer(tattooItem)
+                val cofAfterAdd = outfitsAdapter.cofVersion
+                val moveRes = bomAdapter.moveLayer(app.linkpoint.core.scene.BakedTexture.BAKED_UPPER, tattooId, -1)
+                val cofAfterMove = outfitsAdapter.cofVersion
+                val takeOffRes = outfitsAdapter.takeOffWearable(shirtId)
+                val cofAfterTakeOff = outfitsAdapter.cofVersion
+                val removeLayerRes = bomAdapter.removeLayer(tattooId)
+                val cofAfterRemove = outfitsAdapter.cofVersion
+                check("parity live adapters: COF commits increment cofVersion and update wearables across outfits and BoM",
+                    wearRes.isSuccess && cofAfterWear == 1 &&
+                        addLayerRes.isSuccess && cofAfterAdd == 2 &&
+                        moveRes.isSuccess && cofAfterMove == 3 &&
+                        takeOffRes.isSuccess && cofAfterTakeOff == 4 &&
+                        removeLayerRes.isSuccess && cofAfterRemove == 5 &&
+                        bomAdapter.wearables.isEmpty())
+
+                // B. Messages.RezAttachment unsigned 32-bit mask conversion on the wire
+                socket.sent.clear()
+                val attachRes = outfitsAdapter.attachItem(attachItem, point = 6)
+                var decodedRezOk = false
+                for (raw in socket.sent) {
+                    val pkt = app.linkpoint.core.net.PacketCodec.decode(raw)
+                    if (pkt.messageId != app.linkpoint.core.net.Msg.RezSingleAttachmentFromInv) continue
+                    val r = app.linkpoint.core.net.WireReader(pkt.body)
+                    r.uuid() // agentId
+                    r.uuid() // sessionId
+                    val wireItemId = r.uuid()
+                    val wireOwnerId = r.uuid()
+                    val wirePoint = r.u8()
+                    val wireFlags = r.u32()
+                    val wireGroup = r.u32()
+                    val wireEveryone = r.u32()
+                    val wireNextOwner = r.u32()
+                    val wireName = r.str1()
+                    val wireDesc = r.str1()
+                    decodedRezOk = wireItemId == attachId &&
+                        wireOwnerId == agentId &&
+                        wirePoint == 6 &&
+                        wireFlags == 0x80000012L &&
+                        wireGroup == 0x80000001L &&
+                        wireEveryone == 0x80000002L &&
+                        wireNextOwner == 0x8008E000L &&
+                        wireName == "Test Sword" &&
+                        wireDesc == "Sharp"
+                }
+                check("parity live adapters: attachItem builds Messages.RezAttachment with unsigned 32-bit masks",
+                    attachRes.isSuccess && decodedRezOk)
+
+                // C. Notecard upload helper: createNotecard blank default, saveNotecard capability gate & truncation
+                uploadCalls = 0
+                uploadCapAvailable = true
+                val createBlankRes = actionsAdapter.createNotecard(folderId, "   ", "Hello world")
+                val createBlankOk = createBlankRes.getOrNull()?.toString() == uploadedUuid.toString() &&
+                    lastUploadName == "New Notecard" &&
+                    lastUploadFolder?.toString() == folderId.toString() &&
+                    lastUploadBytes?.decodeToString()?.contains("Linden text version 2") == true
+
+                uploadCapAvailable = false
+                val callsBeforeNoCap = uploadCalls
+                val saveNoCapRes = actionsAdapter.saveNotecard(notecardItem, "Updated")
+                val saveNoCapOk = saveNoCapRes.exceptionOrNull() is PcBaseSurfaceMissing && uploadCalls == callsBeforeNoCap
+
+                uploadCapAvailable = true
+                val saveRes = actionsAdapter.saveNotecard(notecardItem, "Updated")
+                val saveOk = saveRes.getOrNull()?.toString() == uploadedUuid.toString() &&
+                    lastUploadName == notecardItem.name.take(63) &&
+                    lastUploadName.startsWith("  ") &&
+                    lastUploadFolder?.toString() == folderId.toString()
+
+                check("parity live adapters: createNotecard and saveNotecard preserve naming, capability gate, and encoding",
+                    createBlankOk && saveNoCapOk && saveOk)
+
+                // D. Exception wrapping vs CancellationException rethrow in runConnectedResult and runSafeResult
+                uploadBehavior = { throw IllegalArgumentException("simulated upload error") }
+                val wrappedFailure = actionsAdapter.createNotecard(folderId, "Fail", "Body")
+                val wrappedFailureOk = wrappedFailure.exceptionOrNull() is IllegalArgumentException
+
+                uploadBehavior = { throw kotlinx.coroutines.CancellationException("cancelled upload") }
+                var uploadCancelRethrown = false
+                try {
+                    actionsAdapter.createNotecard(folderId, "Cancel", "Body")
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    uploadCancelRethrown = true
+                }
+                uploadBehavior = { uploadedUuid }
+
+                notecardGetBehavior = { throw IllegalStateException("simulated fetch error") }
+                val fetchWrappedFailure = actionsAdapter.fetchNotecard(notecardItem)
+                val fetchWrappedOk = fetchWrappedFailure.exceptionOrNull() is IllegalStateException
+
+                notecardGetBehavior = { throw kotlinx.coroutines.CancellationException("cancelled fetch") }
+                var fetchCancelRethrown = false
+                try {
+                    actionsAdapter.fetchNotecard(notecardItem)
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    fetchCancelRethrown = true
+                }
+
+                // Connected share adapter passes guard and reaches validation
+                val shareInvalidRes = shareAdapter.giveFolder(sampleFolder, Uuid.ZERO)
+                val shareConnectedOk = shareInvalidRes.exceptionOrNull()?.message == "Invalid recipient for folder share."
+
+                check("parity live adapters: runSafeResult and runConnectedResult wrap Exception and rethrow CancellationException",
+                    wrappedFailureOk && uploadCancelRethrown && fetchWrappedOk && fetchCancelRethrown && shareConnectedOk)
+            }
+        } finally {
+            connScope.cancel()
+        }
     }
 
     /** Non-network checks for AudioMixerState, AppConfig 7-channel persistence,
