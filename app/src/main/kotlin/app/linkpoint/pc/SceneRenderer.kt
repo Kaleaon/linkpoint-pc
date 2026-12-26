@@ -246,6 +246,7 @@ class SceneRenderer(
     private val scratchHudItemModel = FloatArray(16)
     private val scratchHudCombined = FloatArray(16)
     private val scratchSunDirDouble = DoubleArray(3)
+    private val scratchSunScreen = FloatArray(3)
     private class FaceTextureLookup(var texId: Int = 0, var hasAlpha: Boolean = false)
     private val scratchFaceTexLookup = FaceTextureLookup()
 
@@ -2214,7 +2215,15 @@ class SceneRenderer(
         // the same sky either way, no pop). `destroyRetired` runs after
         // the binds: the retired id is only deleted once the new id is
         // recorded in every consumer's state, and the draws read that state.
-        reflectionsManager.update(env, System.nanoTime(), LwjglCubemapGl)
+        val activeReflectionsConsumer = hasActiveReflectionsConsumer(
+            hasRegionWater = waterGpu != null || session.heightmap.patchCount > 0,
+        )
+        reflectionsManager.update(
+            env,
+            System.nanoTime(),
+            LwjglCubemapGl,
+            hasActiveConsumer = activeReflectionsConsumer,
+        )
         syncWaterPrimEnvironmentMap(reflectionsManager.reflections)
         syncRegionWaterEnvironmentMap(reflectionsManager.reflections)
         // Screen-space refraction (mirror cycle 118): the trunk's
@@ -2366,7 +2375,7 @@ class SceneRenderer(
         linearOutputActive = false
 
         if (compositePostFbo) {
-            val sunScreen = PcPostProcessPipeline.projectSunToScreen(eye, sun, view, proj)
+            val sunScreen = PcPostProcessPipeline.projectSunToScreenInto(eye, sun, view, proj, scratchSunScreen)
             postProcess.endSceneAndComposite(
                 settings = photoSettings,
                 width = width,
@@ -2378,6 +2387,7 @@ class SceneRenderer(
                 sunVisibility = sunScreen[2],
                 sunColor = sunColor,
             )
+            if (vaoId != 0) GL30.glBindVertexArray(vaoId)
         }
         // HUD overlay pass (contract §4): after the whole world frame,
         // depth cleared (never colour), orthographic screen space.
@@ -2917,6 +2927,17 @@ class SceneRenderer(
      * consumes [waterPrimEnvMap] is F91-2; until it lands this records
      * the decision without touching any program state.
      */
+    /**
+     * True when at least one active shader consumer binds the reflections
+     * cubemap sampler (F91-2: `uEnvironmentMap` / `uUseEnvironmentMap`).
+     * While F91-2 is not yet wired into [syncWaterPrimEnvironmentMap] or
+     * [syncRegionWaterEnvironmentMap], [litU] has no `uEnvironmentMap`
+     * uniform, so cubemap rebuilds are skipped until a live sampler binds it.
+     */
+    internal fun hasActiveReflectionsConsumer(hasRegionWater: Boolean = waterGpu != null): Boolean =
+        (litU["uEnvironmentMap"] ?: -1) >= 0 &&
+            (waterPrimFootprints.isNotEmpty() || hasRegionWater)
+
     private fun syncWaterPrimEnvironmentMap(textureId: Int?) {
         val bind = primWaterEnvBind.bind(textureId)
         if (bind.changed) {

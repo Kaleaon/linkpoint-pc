@@ -166,6 +166,10 @@ enum class ParcelMusicState {
     PAUSED,
     RECONNECTING,
     ERROR,
+    ;
+
+    val isActive: Boolean
+        get() = this == PLAYING || this == CONNECTING || this == BUFFERING || this == RECONNECTING
 }
 
 data class ParcelMusicSnapshot(
@@ -572,6 +576,57 @@ class ParcelMusicPlayer(
         return lowerPath.endsWith(".ogg") || lowerPath.endsWith(".oga")
     }
 
+    private inner class StreamOutput(
+        private val gen: Long,
+        private val url: String,
+        private val station: String,
+        initialBufferBytes: Int,
+    ) {
+        private var line: PcmLine? = null
+        private var currentSampleRate: Int = -1
+        private var pcmBytes = ByteArray(initialBufferBytes)
+
+        fun ensureLine(sampleRate: Int): Boolean {
+            val current = line
+            if (current != null && sampleRate == currentSampleRate) return true
+            runCatching {
+                current?.stop()
+                current?.close()
+            }
+            val fmt = AudioFormat(sampleRate.toFloat(), 16, 2, true, false)
+            val openedLine = lineFactory.create(fmt, outputDevice())
+            synchronized(lock) {
+                if (!isCurrent(gen)) {
+                    runCatching { openedLine.close() }
+                    return false
+                }
+                activeLine = openedLine
+            }
+            line = openedLine
+            currentSampleRate = sampleRate
+            updateSnapshot(
+                snapshot.copy(
+                    state = ParcelMusicState.PLAYING,
+                    url = url,
+                    stationName = station,
+                    errorMessage = "",
+                    retryAttempt = 0,
+                ),
+            )
+            return true
+        }
+
+        fun writeStereoPcm(stereo: ShortArray) {
+            val active = line ?: return
+            val g = if (enabled) gain else 0f
+            PcmMath.applyStereoGain(stereo, g, g)
+            val byteCount = stereo.size * 2
+            if (pcmBytes.size < byteCount) pcmBytes = ByteArray(byteCount)
+            PcmMath.toBytes(stereo, 0, stereo.size, pcmBytes)
+            writeAll(active, pcmBytes, byteCount, gen)
+        }
+    }
+
     private fun decodeMp3Stream(
         gen: Long,
         url: String,
@@ -580,9 +635,7 @@ class ParcelMusicPlayer(
     ) {
         val bitstream = Bitstream(stream)
         val decoder = Decoder()
-        var line: PcmLine? = null
-        var currentSampleRate = -1
-        var pcmBytes = ByteArray(8192)
+        val out = StreamOutput(gen, url, station, initialBufferBytes = 8192)
         try {
             while (isCurrent(gen)) {
                 val header = bitstream.readFrame() ?: break
@@ -592,29 +645,7 @@ class ParcelMusicPlayer(
 
                 val sampleRate = decoder.outputFrequency.takeIf { it > 0 } ?: 44100
                 val channels = decoder.outputChannels.coerceIn(1, 2)
-                if (line == null || sampleRate != currentSampleRate) {
-                    runCatching { line?.stop(); line?.close() }
-                    val fmt = AudioFormat(sampleRate.toFloat(), 16, 2, true, false)
-                    val openedLine = lineFactory.create(fmt, outputDevice())
-                    synchronized(lock) {
-                        if (!isCurrent(gen)) {
-                            runCatching { openedLine.close() }
-                            return
-                        }
-                        activeLine = openedLine
-                    }
-                    line = openedLine
-                    currentSampleRate = sampleRate
-                    updateSnapshot(
-                        snapshot.copy(
-                            state = ParcelMusicState.PLAYING,
-                            url = url,
-                            stationName = station,
-                            errorMessage = "",
-                            retryAttempt = 0,
-                        ),
-                    )
-                }
+                if (!out.ensureLine(sampleRate)) return
 
                 val rawBuf = output.buffer
                 val len = output.bufferLength
@@ -630,12 +661,7 @@ class ParcelMusicPlayer(
                     rawBuf.copyOf(len)
                 }
 
-                val g = if (enabled) gain else 0f
-                PcmMath.applyStereoGain(stereo, g, g)
-                val byteCount = stereo.size * 2
-                if (pcmBytes.size < byteCount) pcmBytes = ByteArray(byteCount)
-                PcmMath.toBytes(stereo, 0, stereo.size, pcmBytes)
-                writeAll(line, pcmBytes, byteCount, gen)
+                out.writeStereoPcm(stereo)
             }
         } finally {
             runCatching { bitstream.close() }
@@ -652,9 +678,7 @@ class ParcelMusicPlayer(
         val page = Page()
         val os = StreamState()
         val packet = Packet()
-        var line: PcmLine? = null
-        var currentSampleRate = -1
-        var pcmBytes = ByteArray(16_384)
+        val out = StreamOutput(gen, url, station, initialBufferBytes = 16_384)
         var streamInitialized = false
 
         fun feed(): Boolean {
@@ -665,15 +689,22 @@ class ParcelMusicPlayer(
             return true
         }
 
+        // Returns 1 when a page is ready, -1 on resync/corrupt page, or 0 on EOF/cancel.
+        fun readNextOggPage(): Int {
+            var r = oy.pageout(page)
+            while (r == 0 && isCurrent(gen)) {
+                if (!feed()) return 0
+                r = oy.pageout(page)
+            }
+            if (!isCurrent(gen)) return 0
+            return if (r < 0) -1 else 1
+        }
+
         try {
             while (isCurrent(gen)) {
-                var pageRes = oy.pageout(page)
-                while (pageRes == 0 && isCurrent(gen)) {
-                    if (!feed()) return
-                    pageRes = oy.pageout(page)
-                }
-                if (!isCurrent(gen)) return
-                if (pageRes < 0) continue
+                val initialPage = readNextOggPage()
+                if (initialPage == 0) return
+                if (initialPage < 0) continue
 
                 if (streamInitialized) {
                     runCatching { os.clear() }
@@ -689,13 +720,9 @@ class ParcelMusicPlayer(
 
                 while (headers < 3 && isCurrent(gen)) {
                     if (!firstPage) {
-                        var r = oy.pageout(page)
-                        while (r == 0 && isCurrent(gen)) {
-                            if (!feed()) return
-                            r = oy.pageout(page)
-                        }
-                        if (!isCurrent(gen)) return
-                        if (r < 0) continue
+                        val headerPage = readNextOggPage()
+                        if (headerPage == 0) return
+                        if (headerPage < 0) continue
                     }
                     firstPage = false
                     os.pagein(page)
@@ -729,39 +756,13 @@ class ParcelMusicPlayer(
                 val pcmOut = arrayOfNulls<Array<FloatArray>>(1)
                 val index = IntArray(channels)
 
-                if (line == null || info.rate != currentSampleRate) {
-                    runCatching { line?.stop(); line?.close() }
-                    val fmt = AudioFormat(info.rate.toFloat(), 16, 2, true, false)
-                    val openedLine = lineFactory.create(fmt, outputDevice())
-                    synchronized(lock) {
-                        if (!isCurrent(gen)) {
-                            runCatching { openedLine.close() }
-                            return
-                        }
-                        activeLine = openedLine
-                    }
-                    line = openedLine
-                    currentSampleRate = info.rate
-                    updateSnapshot(
-                        snapshot.copy(
-                            state = ParcelMusicState.PLAYING,
-                            url = url,
-                            stationName = station,
-                            errorMessage = "",
-                            retryAttempt = 0,
-                        ),
-                    )
-                }
+                if (!out.ensureLine(info.rate)) return
 
                 var eos = false
                 while (!eos && isCurrent(gen)) {
-                    var r = oy.pageout(page)
-                    while (r == 0 && isCurrent(gen)) {
-                        if (!feed()) return
-                        r = oy.pageout(page)
-                    }
-                    if (!isCurrent(gen)) return
-                    if (r < 0) continue
+                    val audioPage = readNextOggPage()
+                    if (audioPage == 0) return
+                    if (audioPage < 0) continue
                     os.pagein(page)
                     while (isCurrent(gen)) {
                         val pr = os.packetout(packet)
@@ -781,12 +782,7 @@ class ParcelMusicPlayer(
                                     )
                                 }
                                 dsp.synthesis_read(samples)
-                                val g = if (enabled) gain else 0f
-                                PcmMath.applyStereoGain(stereo, g, g)
-                                val byteCount = stereo.size * 2
-                                if (pcmBytes.size < byteCount) pcmBytes = ByteArray(byteCount)
-                                PcmMath.toBytes(stereo, 0, stereo.size, pcmBytes)
-                                writeAll(line, pcmBytes, byteCount, gen)
+                                out.writeStereoPcm(stereo)
                             }
                         }
                     }
