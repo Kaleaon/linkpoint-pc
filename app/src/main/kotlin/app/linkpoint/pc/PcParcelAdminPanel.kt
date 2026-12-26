@@ -225,8 +225,8 @@ class PcParcelAdminPanel(
     private val musicSnapshotProvider: () -> ParcelMusicSnapshot = { ParcelMusicSnapshot() },
     private val onPlayMusic: (String) -> Unit = {},
     private val onStopMusic: () -> Unit = {},
-    private val onOpenMediaUrl: (java.net.URI) -> Unit = { uri -> openExternalBrowser(uri) },
-    private val onCopyText: (String) -> Unit = { text -> copyToClipboard(text) },
+    private val onOpenMediaUrl: (java.net.URI) -> Unit = { uri -> openExternalBrowserAsync(uri, "parcel admin panel") },
+    private val onCopyText: (String) -> Unit = { text -> BugReports.copyToClipboard(text) },
     private val liveAudioComponent: java.awt.Component? = null,
 ) : JPanel(BorderLayout(8, 8)) {
 
@@ -239,8 +239,8 @@ class PcParcelAdminPanel(
         musicSnapshotProvider: () -> ParcelMusicSnapshot = { ParcelMusicSnapshot() },
         onPlayMusic: (String) -> Unit = {},
         onStopMusic: () -> Unit = {},
-        onOpenMediaUrl: (java.net.URI) -> Unit = { uri -> openExternalBrowser(uri) },
-        onCopyText: (String) -> Unit = { text -> copyToClipboard(text) },
+        onOpenMediaUrl: (java.net.URI) -> Unit = { uri -> openExternalBrowserAsync(uri, "parcel admin panel") },
+        onCopyText: (String) -> Unit = { text -> BugReports.copyToClipboard(text) },
         liveAudioComponent: java.awt.Component? = null,
     ) : this(
         owner = owner,
@@ -297,6 +297,22 @@ class PcParcelAdminPanel(
     private val copyMusicUrlButton = JButton(PcStrings.desktop("Copy Music URL"))
     private val openMediaButton = JButton(PcStrings.desktop("Open Media in Browser"))
     private val copyMediaUrlButton = JButton(PcStrings.desktop("Copy Media URL"))
+    private val musicMediaController = ParcelMusicMediaController(
+        musicPlayStopButton = musicPlayStopButton,
+        copyMusicUrlButton = copyMusicUrlButton,
+        openMediaButton = openMediaButton,
+        copyMediaUrlButton = copyMediaUrlButton,
+        streamStatusLabel = streamStatusLabel,
+        musicUrlProvider = { currentMusicUrl() },
+        mediaUrlProvider = { currentMediaUrl() },
+        musicSnapshotProvider = musicSnapshotProvider,
+        onPlayMusic = onPlayMusic,
+        onStopMusic = onStopMusic,
+        onOpenMediaUrl = onOpenMediaUrl,
+        onCopyText = onCopyText,
+        onStatus = onStatus,
+        onAfterMusicToggle = { refreshMusicControls() },
+    )
 
     // Options tab
     private val cbFly = JCheckBox(PcStrings.desktop("Allow Fly"))
@@ -909,53 +925,7 @@ class PcParcelAdminPanel(
         expBlockButton.addActionListener { applyExperienceAction(PcAgentExperienceAction.BLOCK) }
         expForgetButton.addActionListener { applyExperienceAction(PcAgentExperienceAction.FORGET) }
 
-        musicPlayStopButton.addActionListener {
-            val snap = musicSnapshotProvider()
-            val active = snap.state == ParcelMusicState.PLAYING ||
-                snap.state == ParcelMusicState.CONNECTING ||
-                snap.state == ParcelMusicState.BUFFERING ||
-                snap.state == ParcelMusicState.RECONNECTING
-            if (active) {
-                onStopMusic()
-            } else {
-                val url = currentMusicUrl()
-                if (StreamUrlValidator.isValid(url)) {
-                    onPlayMusic(url)
-                } else {
-                    onStatus(PcStrings.desktop("Parcel music URL is missing or not an HTTP/HTTPS stream."))
-                }
-            }
-            refreshMusicControls()
-        }
-        copyMusicUrlButton.addActionListener {
-            val url = currentMusicUrl()
-            if (url.isNotEmpty()) {
-                onCopyText(url)
-                onStatus(PcStrings.desktop("Copied parcel music URL to clipboard."))
-            }
-        }
-        openMediaButton.addActionListener {
-            val url = currentMediaUrl()
-            val validated = StreamUrlValidator.validate(url)
-            if (validated.isSuccess) {
-                onOpenMediaUrl(validated.getOrThrow())
-                onStatus(PcStrings.desktop("Opening parcel media URL in browser…"))
-            } else {
-                onStatus(
-                    PcStrings.desktopFmt(
-                        "Blocked parcel media URL: {0}",
-                        validated.exceptionOrNull()?.message ?: "invalid URL",
-                    ),
-                )
-            }
-        }
-        copyMediaUrlButton.addActionListener {
-            val url = currentMediaUrl()
-            if (url.isNotEmpty()) {
-                onCopyText(url)
-                onStatus(PcStrings.desktop("Copied parcel media URL to clipboard."))
-            }
-        }
+        musicMediaController.bind()
     }
 
     /** Refresh both live parcel state and parcel music playback controls. */
@@ -970,24 +940,7 @@ class PcParcelAdminPanel(
         (parcelProvider()?.mediaUrl ?: draft?.mediaUrl).orEmpty().trim()
 
     private fun refreshMusicControls() {
-        val snap = musicSnapshotProvider()
-        val musicUrl = currentMusicUrl()
-        val validMusic = StreamUrlValidator.isValid(musicUrl)
-        val active = snap.state == ParcelMusicState.PLAYING ||
-            snap.state == ParcelMusicState.CONNECTING ||
-            snap.state == ParcelMusicState.BUFFERING ||
-            snap.state == ParcelMusicState.RECONNECTING
-        musicPlayStopButton.text = if (active) PcStrings.desktop("Stop Music") else PcStrings.desktop("Play Music")
-        musicPlayStopButton.isEnabled = active || validMusic
-        copyMusicUrlButton.isEnabled = musicUrl.isNotEmpty()
-
-        val mediaUrl = currentMediaUrl()
-        openMediaButton.isEnabled = StreamUrlValidator.isValid(mediaUrl)
-        copyMediaUrlButton.isEnabled = mediaUrl.isNotEmpty()
-
-        streamStatusLabel.text = PcParcelPanel.formatStreamStatus(snap)
-        streamStatusLabel.toolTipText =
-            snap.displayTitle.takeIf { it.isNotBlank() } ?: snap.errorMessage.takeIf { it.isNotBlank() }
+        musicMediaController.refresh()
     }
 
     private fun currentSnappedBounds(): PcParcelSelectionBounds {
@@ -1213,27 +1166,10 @@ class PcParcelAdminPanel(
         refreshExperiencesTable()
     }
 
-    companion object {
-        private fun copyToClipboard(text: String) {
-            runCatching {
-                val sel = java.awt.datatransfer.StringSelection(text)
-                Toolkit.getDefaultToolkit().systemClipboard.setContents(sel, null)
-            }
-        }
-
-        private fun openExternalBrowser(uri: java.net.URI) {
-            Thread({
-                runCatching {
-                    if (java.awt.Desktop.isDesktopSupported()) {
-                        val desktop = java.awt.Desktop.getDesktop()
-                        if (desktop.isSupported(java.awt.Desktop.Action.BROWSE)) {
-                            desktop.browse(uri)
-                        }
-                    }
-                }.onFailure { e ->
-                    AppLog.error("parcel admin panel: failed to open media URL in browser", e)
-                }
-            }, "linkpoint-open-media-browser").apply { isDaemon = true }.start()
-        }
-    }
+    /** Exposed for headless selftest assertions. */
+    internal val playStopButtonForTest: JButton get() = musicPlayStopButton
+    internal val copyMusicButtonForTest: JButton get() = copyMusicUrlButton
+    internal val openMediaButtonForTest: JButton get() = openMediaButton
+    internal val copyMediaButtonForTest: JButton get() = copyMediaUrlButton
+    internal val streamStatusLabelForTest: JLabel get() = streamStatusLabel
 }
