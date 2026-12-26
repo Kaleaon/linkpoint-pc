@@ -15,14 +15,19 @@ git config core.hooksPath .githooks
 `.githooks/pre-commit` uses only `bash`, `git`, and standard-library `python3`. On every commit it:
 
 1. Runs `python3 tools/check-release-consistency.py` to verify that `LINKPOINT_PC_VERSION` in `Update.kt`, `update.json`, `README.md`, `SelfTest.kt`, and `winui/LinkpointWinUI/app.manifest` all agree.
-2. Validates every staged `*.json` file (such as `update.json`) with `python3 -m json.tool`.
-3. Detects staged changes under `winui/Strings/`, `winui/app-shell-catalog-manifest.json`, or `winui/generate_resw.py` and runs:
+2. Runs `python3 tools/generate-design-tokens.py --check-only` to verify generated canonical design tokens match `canonical-tokens.json`.
+3. Runs `python3 tools/check-swing-localization-coverage.py` to enforce Swing UI localization coverage (`>= 95%`).
+4. Runs `python3 tools/check-module-reachability.py` to verify bridge module reachability from `Main.kt`.
+5. Runs `python3 tools/check-winui-policy-headers.py` (without `--base-ref`) to verify WinUI policy headers are included, triaged, and gated without requiring a fetched remote base SHA.
+6. Runs `python3 tools/audit-unverified-windows.py` to audit unverified-on-Windows marker counts.
+7. Validates every staged `*.json` file (such as `update.json`) with `python3 -m json.tool`.
+8. Detects staged changes under `winui/Strings/`, `winui/app-shell-catalog-manifest.json`, or `winui/generate_resw.py` and runs:
    ```bash
    python3 winui/generate_resw.py --check-only --base-seed "$BASE_SEED"
    ```
    When `BASE_SEED` is unset, the hook defaults to the sibling `../base-seed` directory (matching `winui/generate_resw.py`). If localization files are staged and neither path contains a valid `linkpoint-base` checkout, the hook aborts with instructions to set `BASE_SEED`.
 
-> **Note:** `app/build.sh` is intentionally **not** run in `.githooks/pre-commit` because Kotlin compilation and selftests take minutes and require JDK 21 and standalone `kotlinc`.
+> **Note:** `app/build.sh` and `winui/test_verify_winui.py` are intentionally **not** run in `.githooks/pre-commit` because Kotlin compilation/selftests take minutes (requiring JDK 21 and standalone `kotlinc`) and the WinUI verifier tests require a local C++ compiler (`g++` or `clang++`).
 
 ---
 
@@ -180,7 +185,9 @@ python3 tools/evaluate-benchmarks.py \
 
 ## 5. Full Bridge Build & Selftest (Windows PowerShell)
 
-Matches the `build-and-selftest-windows` job in `.github/workflows/ci.yml` (including the scoped Kotlin warning-as-error gate for `app/src/main/kotlin/`):
+Matches the `build-and-selftest-windows` job in `.github/workflows/ci.yml` (including the scoped Kotlin warning-as-error gate for `app/src/main/kotlin/`).
+
+**Prerequisites:** JDK 21 (with `JAVA_HOME` set for JNI headers), standalone `kotlinc 2.4.21`, and the **x64 MSVC toolchain** (`cl.exe` on `PATH` via a Visual Studio x64 Developer PowerShell or `vcvars64.bat`, matching `ilammy/msvc-dev-cmd@v1` in `.github/workflows/ci.yml`; if `cl.exe` is not already on `PATH`, `app/build-windows.ps1` attempts to locate Visual Studio / MSVC x64 Build Tools via `vswhere.exe` and `vcvars64.bat`) to compile `app/src/main/native/xinput-bridge.c` into `linkpoint-xinput.dll`:
 
 ```powershell
 # Build, run the full selftest, and collect JVM benchmarks on Windows (JDK 21 + kotlinc 2.4.21)
