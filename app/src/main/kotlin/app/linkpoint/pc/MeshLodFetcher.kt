@@ -14,6 +14,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.io.IOException
 
 /**
  * LOD-aware mesh fetcher for the bridge app — mirror of the Android trunk's
@@ -47,6 +49,8 @@ class MeshLodFetcher(
     maxDownloadBytes: Long = DEFAULT_MAX_DOWNLOAD_BYTES,
     maxDecodedBytes: Long = DEFAULT_MAX_DECODED_BYTES,
     private val decodeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val diskCache: PcDiskByteCache? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private class DownloadEntry(
         val deferred: Deferred<Result<ByteArray>>,
@@ -176,10 +180,29 @@ class MeshLodFetcher(
         }
         val cap = capability() ?: return null
         lateinit var entry: DownloadEntry
+        val cacheKey = meshCacheKey(id)
         val job = scope.async(start = CoroutineStart.LAZY) {
             try {
-                gate.withPermit {
-                    val result = runCatching {
+                val cachedResult = if (diskCache != null) {
+                    val cached = withContext(ioDispatcher) { diskCache.get(cacheKey) }
+                    if (cached != null && cached.isNotEmpty()) {
+                        val hitCheck = PcBoundedHttp.checkCachedHit(
+                            cached.size.toLong(),
+                            PcBoundedHttp.MAX_MESH_RESPONSE_BYTES.toLong(),
+                        )
+                        if (!hitCheck.ok) {
+                            Result.failure(IOException(hitCheck.message))
+                        } else {
+                            Result.success(cached)
+                        }
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+                val result = cachedResult ?: gate.withPermit {
+                    runCatching {
                         val sep = if (cap.contains('?')) '&' else '?'
                         val r = http.get(
                             "$cap${sep}mesh_id=$id",
@@ -188,32 +211,43 @@ class MeshLodFetcher(
                             PcBoundedHttp.MAX_MESH_RESPONSE_BYTES,
                         )
                         if (!r.ok) throw HttpException("Mesh $id: HTTP ${r.status}", r.status)
+                        if (diskCache != null &&
+                            r.status != HTTP_PARTIAL_CONTENT &&
+                            PcBoundedHttp.shouldStoreInCache(
+                                cacheable = true,
+                                status = r.status,
+                                bodySize = r.body.size.toLong(),
+                                maxCacheableEntryBytes = PcAssetCacheManager.MAX_CACHEABLE_ENTRY_BYTES.toLong(),
+                            )
+                        ) {
+                            withContext(ioDispatcher) { diskCache.put(cacheKey, r.body) }
+                        }
                         r.body
                     }
-                    val err = result.exceptionOrNull()
-                    if (err is CancellationException) throw err
-                    val body = result.getOrNull()
-                    if (body != null) {
-                        val size = body.size.toLong()
-                        synchronized(downloadLock) {
-                            lastDownloadFailures.remove(id)
-                            if (downloads[id] === entry) {
-                                downloadBytesUsed += size - entry.bytes
-                                entry.bytes = size
-                                entry.accounted = true
-                                evictDownloadsLocked(protectKey = id)
-                            }
-                        }
-                    } else if (err != null) {
-                        synchronized(downloadLock) {
-                            if (downloads[id] === entry) {
-                                downloads.remove(id)
-                            }
-                            recordFailureLocked(lastDownloadFailures, id, err)
+                }
+                val err = result.exceptionOrNull()
+                if (err is CancellationException) throw err
+                val body = result.getOrNull()
+                if (body != null) {
+                    val size = body.size.toLong()
+                    synchronized(downloadLock) {
+                        lastDownloadFailures.remove(id)
+                        if (downloads[id] === entry) {
+                            downloadBytesUsed += size - entry.bytes
+                            entry.bytes = size
+                            entry.accounted = true
+                            evictDownloadsLocked(protectKey = id)
                         }
                     }
-                    result
+                } else if (err != null) {
+                    synchronized(downloadLock) {
+                        if (downloads[id] === entry) {
+                            downloads.remove(id)
+                        }
+                        recordFailureLocked(lastDownloadFailures, id, err)
+                    }
                 }
+                result
             } catch (ce: CancellationException) {
                 synchronized(downloadLock) {
                     if (downloads[id] === entry) {
@@ -327,5 +361,10 @@ class MeshLodFetcher(
 
         /** Maximum number of recent download/decode failures retained for [failure] diagnostics. */
         const val MAX_RECORDED_FAILURES: Int = 256
+
+        private const val HTTP_PARTIAL_CONTENT: Int = 206
+
+        /** Content-addressed disk cache key for a mesh asset (`mesh_<uuid>`). */
+        fun meshCacheKey(id: Uuid): String = "mesh_${id.toString().lowercase()}"
     }
 }
