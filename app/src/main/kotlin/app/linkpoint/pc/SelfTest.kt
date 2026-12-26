@@ -9075,6 +9075,7 @@ object SelfTest {
         runAlertEngineChecks()
         runAppConfigAsyncCacheChecks()
         runAvatarPanelsAndCameraConstraintsChecks()
+        runProfileEditingRecentPeopleCalendarChecks()
         runParcelAudioAndSharedMediaChecks()
         runPcParityDesktopAdapterChecks()
         runWave2ParityChecks()
@@ -24616,7 +24617,7 @@ object SelfTest {
                     "3010", "3020", "3030", "3040",
                     "4020", "4030", "5010", "5020", "5030", "5040",
                 )
-                model.REGISTRY.size == 40 &&
+                model.REGISTRY.size == 42 &&
                     model.REGISTRY.filter { it.code != null }
                         .map { it.code!! }.sorted() == codes.sorted() &&
                     model.REGISTRY.filter { it.bridgeExtra }.all { it.code == null } &&
@@ -26075,11 +26076,11 @@ object SelfTest {
                 noticesPanelLines(listOf("Group A — Hello")).let {
                     it.first() == "NOTICES · 2040" && it.any { s -> s.contains("Hello") }
                 })
-        o4("registry resolution: asset_upload/chat_logs/ao_client/quick_prefs/snapshot/body_shape/animation_explorer/gestures are registered (40 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
+        o4("registry resolution: asset_upload/chat_logs/ao_client/quick_prefs/snapshot/body_shape/animation_explorer/gestures/recent_people/calendar are registered (42 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
             run {
                 val m = app.linkpoint.pc.layout.LpLayoutModel
-                m.REGISTRY.size == 40 && m.def("asset_upload") != null &&
-                    listOf("chat_logs", "ao_client", "quick_prefs", "snapshot", "body_shape", "animation_explorer", "gestures").all { id ->
+                m.REGISTRY.size == 42 && m.def("asset_upload") != null &&
+                    listOf("chat_logs", "ao_client", "quick_prefs", "snapshot", "body_shape", "animation_explorer", "gestures", "recent_people", "calendar").all { id ->
                         val d = m.def(id)
                         d != null && d.bridgeExtra && d.code == null &&
                             d.defaultSlot == app.linkpoint.pc.layout.LpDockSlot.FLOATING &&
@@ -30617,20 +30618,22 @@ object SelfTest {
             "parcel", "outfits", "offline_grid", "grid_console",
         )
         sc("shared panel catalog completeness, AO placement under Avatar, and viewer-mode gating",
-            allCatalog.size == 41 &&
+            allCatalog.size == 43 &&
                 allCatalog.map { it.id }.distinct().size == allCatalog.size &&
                 LpLayoutModel.catalogEntry("animation_override")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("ao_client")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("body_shape")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("animation_explorer")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("gestures")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                LpLayoutModel.catalogEntry("recent_people")?.category == app.linkpoint.pc.layout.LpPanelCategory.PEOPLE &&
+                LpLayoutModel.catalogEntry("calendar")?.category == app.linkpoint.pc.layout.LpPanelCategory.WORLD &&
                 LpLayoutModel.catalogEntry("chat_logs")?.category == app.linkpoint.pc.layout.LpPanelCategory.COMMUNICATION &&
                 LpLayoutModel.catalogEntry("snapshot")?.category == app.linkpoint.pc.layout.LpPanelCategory.WORLD &&
                 o4Ids.all { LpLayoutModel.catalogEntry(it) != null } &&
-                extCatalog.size == 41 &&
-                listOf("chat.im", "friends", "groups", "snapshot").all { id -> simplifiedCatalog.any { it.id == id } } &&
+                extCatalog.size == 43 &&
+                listOf("chat.im", "friends", "groups", "snapshot", "recent_people", "calendar").all { id -> simplifiedCatalog.any { it.id == id } } &&
                 simplifiedCatalog.none { it.id in SIMPLIFIED_HIDDEN_PANEL_IDS } &&
-                simplifiedCatalog.size == 41 - SIMPLIFIED_HIDDEN_PANEL_IDS.size)
+                simplifiedCatalog.size == 43 - SIMPLIFIED_HIDDEN_PANEL_IDS.size)
 
         // S-2: PcCategorizedTabs enforces SCROLL_TAB_LAYOUT on outer tabs and all 6 sub-panes,
         // and selects panels/categories cleanly.
@@ -30653,7 +30656,7 @@ object SelfTest {
                     }
                 val selectedAo = catTabs.selectPanel("ao_client") &&
                     outer.getTitleAt(outer.selectedIndex) == "Avatar"
-                outerScroll && sixCats && allSubScroll && selectedTp && selectedAo && catTabs.panelCount() == 41
+                outerScroll && sixCats && allSubScroll && selectedTp && selectedAo && catTabs.panelCount() == 43
             })
 
         // S-3: Docked window supports Chat Logs (open/dock/float/close), SCROLL_TAB_LAYOUT on
@@ -34670,5 +34673,232 @@ object SelfTest {
             PcLocale.removeListener(listener)
             PcStrings.setLanguage(prevLang, "en-US")
         }
+    }
+
+    /**
+     * Headless verification for inline profile editing (5-tab ProfilePanel + SL UDP
+     * mutation codecs), dockable Recent People tracker/codec/store/panel, and dockable
+     * Calendar panel (.ics export, reminders, grid-scope guard, and More hub routing).
+     */
+    private fun runProfileEditingRecentPeopleCalendarChecks() {
+        val agentId = Uuid.random()
+        val sessionId = Uuid.random()
+        val pickId = Uuid.random()
+        val classifiedId = Uuid.random()
+        val snapId = Uuid.random()
+        val bomSentinel = PcProfileWire.BOM_SENTINEL_UUIDS.first()
+
+        // 1. Profile/Pick/Classified wire codecs, BoM sentinel masking, and form validators
+        val propPacket = PcProfileWire.buildAvatarPropertiesUpdate(
+            agentId = agentId,
+            sessionId = sessionId,
+            imageId = bomSentinel,
+            flImageId = snapId,
+            aboutText = "Hello SL!",
+            flAboutText = "First life",
+            allowPublish = true,
+            maturePublish = false,
+            profileUrl = "https://example.org",
+        )
+        val pickPacket = PcProfileWire.buildPickInfoUpdate(
+            agentId = agentId,
+            sessionId = sessionId,
+            pickId = pickId,
+            topPick = false,
+            parcelId = Uuid.ZERO,
+            name = "My Favorite Sim",
+            desc = "Great hangout",
+            snapshotId = snapId,
+            posGlobal = app.linkpoint.core.profile.Vec3d(256000.0, 256000.0, 25.0),
+            sortOrder = 0,
+            enabled = true,
+        )
+        val pickDelPacket = PcProfileWire.buildPickDelete(agentId, sessionId, pickId)
+        val clsPacket = PcProfileWire.buildClassifiedInfoUpdate(
+            agentId = agentId,
+            sessionId = sessionId,
+            classifiedId = classifiedId,
+            category = PcClassifiedCategory.SHOPPING.code,
+            name = "Mainstore",
+            desc = "Open daily",
+            parcelId = Uuid.ZERO,
+            parentEstate = 1L,
+            snapshotId = snapId,
+            posGlobal = app.linkpoint.core.profile.Vec3d(256100.0, 256200.0, 30.0),
+            classifiedFlags = PcClassifiedFlags.ENABLED or PcClassifiedFlags.AUTO_RENEW,
+            priceForListing = 50,
+        )
+        val clsDelPacket = PcProfileWire.buildClassifiedDelete(agentId, sessionId, classifiedId)
+        val truncOk = PcProfileWire.truncateUtf8("é".repeat(200), 254).encodeToByteArray().size <= 254
+        check("profile mutations: wire packets, BoM masking, UTF-8 truncation, and form validation",
+            propPacket.id == PcProfileWire.MSG_AVATAR_PROPERTIES_UPDATE && propPacket.body.isNotEmpty() &&
+                pickPacket.id == PcProfileWire.MSG_PICK_INFO_UPDATE && pickPacket.body.isNotEmpty() &&
+                pickDelPacket.id == PcProfileWire.MSG_PICK_DELETE && pickDelPacket.body.size == 64 &&
+                clsPacket.id == PcProfileWire.MSG_CLASSIFIED_INFO_UPDATE && clsPacket.body.isNotEmpty() &&
+                clsDelPacket.id == PcProfileWire.MSG_CLASSIFIED_DELETE && clsDelPacket.body.size == 48 &&
+                PcProfileWire.maskPortraitUuid(bomSentinel) == null &&
+                PcProfileWire.maskPortraitUuid(Uuid.ZERO) == null &&
+                PcProfileWire.maskPortraitUuid(snapId) == snapId &&
+                PcProfileFormValidator.parseOptionalUuid("") == Uuid.ZERO &&
+                PcProfileFormValidator.parseOptionalUuid("not-a-uuid") == null &&
+                PcProfileFormValidator.parseOptionalUuid(bomSentinel.toString()) == Uuid.ZERO &&
+                PcProfileFormValidator.parseOptionalUuid(snapId.toString()) == snapId &&
+                PcProfileFormValidator.parseListingFee("") == 0 &&
+                PcProfileFormValidator.parseListingFee("250") == 250 &&
+                PcProfileFormValidator.parseListingFee("-5") == null &&
+                PcProfileFormValidator.parseListingFee("abc") == null &&
+                truncOk)
+
+        // 2. ProfilePanel five-tab structure
+        val stubHttp = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                throw UnsupportedOperationException("selftest stub — no network")
+            override suspend fun post(
+                url: String,
+                body: ByteArray,
+                contentType: String,
+                headers: Map<String, String>,
+                timeoutMs: Int,
+            ): HttpResponse = throw UnsupportedOperationException("selftest stub — no network")
+        }
+        val profScope = CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        val dummySession = ViewerSession(stubHttp, profScope)
+        val profPanel = ProfilePanel(dummySession)
+        val tabTitles = profPanel.tabTitles()
+        profPanel.stop()
+        profScope.cancel()
+        check("ProfilePanel: exposes 5 tabs (About, Groups, Picks, Classifieds, Notes)",
+            tabTitles == listOf("About", "Groups", "Picks", "Classifieds", "Notes") &&
+                !profPanel.isOwnProfileLoaded() && !profPanel.hasUnsavedChanges())
+
+        // 3. RecentPeopleTracker (200-entry cap, chat/IM/nearby/leave streams, filter/sort, codec & AtomicFiles)
+        val selfId = Uuid.random()
+        val alice = Uuid.random()
+        val bob = Uuid.random()
+        val carol = Uuid.random()
+        val tracker = RecentPeopleTracker(maxEntries = 200)
+        tracker.onChatSnapshot(
+            chatEntries = listOf(
+                ChatEntry(1L, ChatKind.LOCAL, alice, "Alice Resident", "hi", timestampMs = 1_000L),
+                ChatEntry(2L, ChatKind.IM, bob, "Bob Resident", "ping", timestampMs = 2_000L),
+                ChatEntry(3L, ChatKind.LOCAL, selfId, "Self", "ignored", timestampMs = 3_000L),
+            ),
+            selfId = selfId,
+            regionName = "Sandbox",
+        )
+        tracker.onNearbySnapshot(
+            nearby = listOf(
+                NearbyAvatar(carol, "Carol Resident", 128, 128, 25, 10.0),
+                NearbyAvatar(selfId, "Self", 128, 128, 25, 0.0),
+            ),
+            selfId = selfId,
+            regionName = "Sandbox",
+            nowMs = 4_000L,
+        )
+        // Carol leaves radar -> recorded as REGION_LEAVE
+        tracker.onNearbySnapshot(
+            nearby = emptyList(),
+            selfId = selfId,
+            regionName = "Sandbox",
+            nowMs = 5_000L,
+        )
+        val allRecent = tracker.snapshot()
+        val onlyChat = tracker.filterAndSort(RecentPeopleFilter.CHAT, "", RecentPeopleSort.RECENCY)
+        val onlyIm = tracker.filterAndSort(RecentPeopleFilter.IM, "", RecentPeopleSort.RECENCY)
+        val onlyNearby = tracker.filterAndSort(RecentPeopleFilter.NEARBY, "", RecentPeopleSort.RECENCY)
+        val byName = tracker.filterAndSort(RecentPeopleFilter.ALL, "", RecentPeopleSort.NAME)
+        val encoded = RecentPeopleCodec.encode(allRecent)
+        val decoded = RecentPeopleCodec.decode(encoded)
+        val capTracker = RecentPeopleTracker(maxEntries = 200)
+        for (i in 1..250) {
+            capTracker.record(Uuid.random(), "User $i", RecentSource.NEARBY, "Region", i.toLong() * 1000L)
+        }
+        val tmpDir = java.nio.file.Files.createTempDirectory("lp-recent-cal-").toFile()
+        try {
+            val savedOk = RecentPeopleStore.save("secondlife", "tester", allRecent, tmpDir)
+            val loadedSame = RecentPeopleStore.load("secondlife", "tester", tmpDir)
+            val loadedOtherGrid = RecentPeopleStore.load("osgrid", "tester", tmpDir)
+            check("RecentPeople: tracks chat/IM/nearby/leave, enforces 200-entry cap, filters/sorts, persists per grid",
+                allRecent.size == 3 &&
+                    allRecent.none { it.id == selfId } &&
+                    onlyChat.map { it.id } == listOf(alice) &&
+                    onlyIm.map { it.id } == listOf(bob) &&
+                    onlyNearby.map { it.id } == listOf(carol) &&
+                    onlyNearby.first().source == RecentSource.REGION_LEAVE &&
+                    byName.map { it.name } == listOf("Alice Resident", "Bob Resident", "Carol Resident") &&
+                    decoded.size == 3 &&
+                    capTracker.snapshot().size == 200 &&
+                    savedOk && loadedSame.size == 3 && loadedOtherGrid.isEmpty())
+
+            // 4. Calendar .ics export, reminder persistence, trigger firing, and grid-scope guard
+            val draft = PcCalendarIcs.validateDraft(
+                titleRaw = "Live Jazz Night",
+                slurlRaw = "secondlife://Ahern/128/128/25",
+                dateRaw = "2026-12-27",
+                timeRaw = "19:30",
+                timeZoneMode = CalendarTimeZoneMode.SLT,
+                durationMinutes = 90,
+                descriptionRaw = "Bring friends!",
+                leadMinutes = ReminderLeadMinutes.M30.minutes,
+            )
+            val validDraft = draft as? CalendarEventValidation.Valid
+            val icsText = validDraft?.let {
+                PcCalendarIcs.buildIcs(
+                    uid = "evt-1@linkpoint",
+                    title = it.title,
+                    slurl = it.slurl,
+                    description = it.description,
+                    startEpochMs = it.startEpochMs,
+                    durationMinutes = it.durationMinutes,
+                    leadMinutes = it.leadMinutes,
+                    nowMs = it.startEpochMs - 3_600_000L,
+                )
+            }.orEmpty()
+            val reminder = ScheduledEventReminder(
+                id = "rem-1",
+                title = "Live Jazz Night",
+                slurl = "secondlife://Ahern/128/128/25",
+                description = "Bring friends!",
+                startEpochMs = 1_800_000_000_000L,
+                durationMinutes = 60,
+                leadMinutes = 15,
+                gridKey = "secondlife",
+                accountScope = accountSlug("secondlife", "tester"),
+            )
+            val calSaved = CalendarReminderStore.save("secondlife", "tester", listOf(reminder), tmpDir)
+            val calLoaded = CalendarReminderStore.load("secondlife", "tester", tmpDir)
+            val sched = CalendarReminderScheduler(calLoaded)
+            val dueWrongGrid = sched.pollDue(reminder.triggerEpochMs + 1000L, "osgrid")
+            val dueBefore = sched.pollDue(reminder.triggerEpochMs - 1000L, "secondlife")
+            val dueNow = sched.pollDue(reminder.triggerEpochMs + 1000L, "secondlife")
+            val dueAgain = sched.pollDue(reminder.triggerEpochMs + 2000L, "secondlife")
+            val calPanel = CalendarPanel(sched, "secondlife", accountSlug("secondlife", "tester"))
+            val rpPanel = RecentPeoplePanel(tracker, {}, {}, { _, _ -> }, { _, _ -> })
+            check("Calendar: manual .ics export, reminder persistence, trigger firing once, and cross-grid teleport guard",
+                validDraft != null &&
+                    icsText.contains("BEGIN:VCALENDAR") &&
+                    icsText.contains("SUMMARY:Live Jazz Night") &&
+                    icsText.contains("LOCATION:secondlife://Ahern/128/128/25") &&
+                    icsText.contains("TRIGGER:-PT30M") &&
+                    PcCalendarIcs.suggestedFileName("Live Jazz Night") == "Live-Jazz-Night.ics" &&
+                    calSaved && calLoaded == listOf(reminder) &&
+                    CalendarReminderStore.isGridScopeMatch(reminder, "secondlife") &&
+                    !CalendarReminderStore.isGridScopeMatch(reminder, "osgrid") &&
+                    dueWrongGrid.isEmpty() &&
+                    dueBefore.isEmpty() &&
+                    dueNow.size == 1 && dueNow[0].fired &&
+                    dueAgain.isEmpty() &&
+                    calPanel.name == "calendar_panel" &&
+                    rpPanel.name == "recent_people_panel")
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+
+        // 5. PcMoreScreen.CALENDAR routing across PcMoreHubRouting and PcMoreScreenRoute
+        check("More hub routing: PcMoreScreen.CALENDAR routes to calendar and tabTitleFor maps calendar & recent_people",
+            PcMoreHubRouting.panelIdFor(PcMoreScreen.CALENDAR) == "calendar" &&
+                PcMoreHubRouting.tabTitleFor("calendar") == "Calendar" &&
+                PcMoreHubRouting.tabTitleFor("recent_people") == "Recent People" &&
+                PcMoreScreenRoute.panelIdFor(PcMoreScreen.CALENDAR) == "calendar")
     }
 }

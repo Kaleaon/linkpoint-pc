@@ -205,7 +205,7 @@ object PcMoreScreenRoute {
         PcMoreScreen.SOUND -> "voice"
         PcMoreScreen.CONTACTS -> "friends"
         PcMoreScreen.BLOCKED -> "mute_list"
-        PcMoreScreen.CALENDAR -> "notices"
+        PcMoreScreen.CALENDAR -> "calendar"
         PcMoreScreen.SETTINGS -> "settings"
         PcMoreScreen.DIAGNOSTICS -> "diagnostics"
         PcMoreScreen.DEVELOPER_SETTINGS -> "diagnostics"
