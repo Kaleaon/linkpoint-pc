@@ -178,8 +178,19 @@ class SceneRenderer(
      * faces the water plan triangulates, so the plan never waits on a GL
      * upload.
      */
-    private val waterPrimSculptCache = object : LinkedHashMap<String, List<MeshFace>>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MeshFace>>): Boolean = size > 64
+    private val waterPrimSculptCacheLock = Any()
+    private val waterPrimSculptCache = object : LinkedHashMap<String, List<MeshFace>>(WATER_PRIM_SCULPT_CACHE_MAX_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MeshFace>>): Boolean =
+            size > WATER_PRIM_SCULPT_CACHE_MAX_ENTRIES
+    }
+    /**
+     * Synchronized bounded LRU cache of CPU parametric prim faces keyed by [PrimParams]
+     * for [cpuFacesForPick], avoiding per-click `PrimVolume.build` rebuilds on the EDT.
+     */
+    private val cpuPrimFacesCacheLock = Any()
+    private val cpuPrimFacesCache = object : LinkedHashMap<PrimParams, List<MeshFace>>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<PrimParams, List<MeshFace>>): Boolean =
+            size > CPU_PRIM_FACES_CACHE_MAX_ENTRIES
     }
     /**
      * Uploaded fetched textures (design §6, mirror cycle 8; upgraded to
@@ -463,17 +474,48 @@ class SceneRenderer(
      * [frame] runs no overlay pass and [handleHudPress] never
      * hit-tests — taps pass to the world untouched.
      */
-    var showHudAttachments: Boolean = true
+    @Volatile var showHudAttachments: Boolean = true
     /** The one displayed HUD's pan/zoom state (contract §3). */
     val hudDisplay = HudDisplayState()
-    /** Own-agent HUD linkset members, split out of the world draw list by [refreshItems]. */
+    /** Own-agent HUD linkset members, split out of the world draw list by [refreshItems] on `renderThread`. */
     private var hudItems: List<Item> = emptyList()
     /** Own-agent HUD linkset root local ids currently worn. */
     private var hudRootIds: Set<Long> = emptySet()
-    /** Attach point per HUD root local id — feeds anchor placement and §6 touch conversion. */
+    /** Attach point per HUD root local id — feeds anchor placement and §6 touch conversion on `renderThread`. */
     private var hudPointByRoot: Map<Long, app.linkpoint.core.scene.AttachmentPoint> = emptyMap()
     /** Ordered selectable (non-'#') worn HUD candidates for UI switcher controls. */
     @Volatile private var hudCandidatesSnapshot: List<Hud.HudCandidate> = emptyList()
+
+    /**
+     * Immutable compiled HUD layout snapshot built on `renderThread` and
+     * published atomically via [hudLayoutSnapshot] for lock-free reads from
+     * `drawHudOverlay`, `handleHudPress`, `hudA11yNodes`, and `activateHudA11yPrim`.
+     */
+    private data class HudLayoutSnapshot(
+        val itemsVersion: Long,
+        val stateRevision: Long,
+        val viewportW: Int,
+        val viewportH: Int,
+        val showHudAttachments: Boolean,
+        val layers: List<HudPicker.HudPickLayer>,
+        val itemById: Map<Long, Item>,
+    ) {
+        companion object {
+            val EMPTY = HudLayoutSnapshot(
+                itemsVersion = -1L,
+                stateRevision = -1L,
+                viewportW = 0,
+                viewportH = 0,
+                showHudAttachments = false,
+                layers = emptyList(),
+                itemById = emptyMap(),
+            )
+        }
+    }
+
+    @Volatile private var hudLayoutSnapshot: HudLayoutSnapshot = HudLayoutSnapshot.EMPTY
+    internal var hudLayoutBuildCount: Int = 0
+        private set
 
     /** Currently worn selectable (non-'#') HUDs in deterministic attachment order. */
     fun wornHudCandidates(): List<Hud.HudCandidate> = hudCandidatesSnapshot
@@ -2612,34 +2654,120 @@ class SceneRenderer(
     }
 
     /**
-     * Build the ordered back-to-front list of visible HUD layers with
-     * anchor + root-offset fits, shared across overlay rendering, CPU
-     * ray picking, and accessibility projection so geometry never diverges.
+     * Compile the ordered back-to-front list of visible HUD layers with
+     * resolved linkset transforms, bounds, anchor + root-offset fits,
+     * model matrices, screen rectangles, and per-prim AABBs on `renderThread`.
      */
-    private fun buildVisibleHudLayers(
+    private fun compileHudLayoutSnapshot(
         viewportW: Int,
         viewportH: Int,
-        includeHudOverride: Boolean? = null,
-    ): List<HudPicker.HudPickLayer> {
-        if (!(includeHudOverride ?: showHudAttachments) || viewportW <= 0 || viewportH <= 0) return emptyList()
+        show: Boolean,
+        stateRevision: Long,
+    ): HudLayoutSnapshot {
+        if (!show || viewportW <= 0 || viewportH <= 0) {
+            return HudLayoutSnapshot(
+                itemsVersion = itemsVersion,
+                stateRevision = stateRevision,
+                viewportW = viewportW,
+                viewportH = viewportH,
+                showHudAttachments = show,
+                layers = emptyList(),
+                itemById = emptyMap(),
+            )
+        }
         val visibleIds = hudDisplay.visibleHudIds
-        if (visibleIds.isEmpty()) return emptyList()
-        val allHudObjs = hudItems.map { it.obj }
-        if (allHudObjs.isEmpty()) return emptyList()
+        if (visibleIds.isEmpty() || hudItems.isEmpty()) {
+            return HudLayoutSnapshot(
+                itemsVersion = itemsVersion,
+                stateRevision = stateRevision,
+                viewportW = viewportW,
+                viewportH = viewportH,
+                showHudAttachments = show,
+                layers = emptyList(),
+                itemById = emptyMap(),
+            )
+        }
+        val allHudObjs = ArrayList<SimObject>(hudItems.size)
+        val itemById = HashMap<Long, Item>(hudItems.size * 2)
+        for (item in hudItems) {
+            allHudObjs += item.obj
+            itemById[item.obj.localId] = item
+        }
         val aspect = (viewportW.toFloat() / viewportH.toFloat()).coerceAtLeast(0.1f)
         val out = ArrayList<HudPicker.HudPickLayer>(visibleIds.size)
         for (rootId in visibleIds) {
             val memberObjs = Hud.linksetMembers(allHudObjs, rootId)
             if (memberObjs.isEmpty()) continue
-            val bounds = Hud.linksetBounds(memberObjs) ?: continue
+            val transforms = Hud.linksetTransforms(memberObjs)
+            val bounds = Hud.linksetBounds(memberObjs, transforms) ?: continue
             val point = hudPointByRoot[rootId] ?: app.linkpoint.core.scene.AttachmentPoint.HudCenter
             val rootOffset = memberObjs.firstOrNull { it.localId == rootId }?.position ?: Vec3.ZERO
             val transform = hudDisplay.transformFor(rootId)
             val fit = Hud.fit(bounds, transform, point, aspect, rootOffset)
-            out += HudPicker.HudPickLayer(rootId, point, memberObjs, bounds, fit)
+            val hudModel = fit.modelMatrix()
+            val screenRect = Hud.layerScreenRect(bounds, fit, viewportW, viewportH)
+            val primAabbs = Hud.linksetPrimAabbs(memberObjs, transforms)
+            out += HudPicker.HudPickLayer(
+                rootLocalId = rootId,
+                point = point,
+                members = memberObjs,
+                bounds = bounds,
+                fit = fit,
+                transforms = transforms,
+                hudModel = hudModel,
+                screenRect = screenRect,
+                primAabbs = primAabbs,
+            )
         }
-        return out
+        return HudLayoutSnapshot(
+            itemsVersion = itemsVersion,
+            stateRevision = stateRevision,
+            viewportW = viewportW,
+            viewportH = viewportH,
+            showHudAttachments = show,
+            layers = out,
+            itemById = itemById,
+        )
     }
+
+    /**
+     * Reuse the cached [HudLayoutSnapshot] on `renderThread` whenever
+     * `itemsVersion`, `hudDisplay.stateRevision`, viewport dimensions, and
+     * `showHudAttachments` are unchanged; otherwise rebuild and atomically
+     * publish the new immutable snapshot via [hudLayoutSnapshot].
+     */
+    private fun ensureHudLayoutSnapshot(viewportW: Int, viewportH: Int): HudLayoutSnapshot {
+        val show = showHudAttachments
+        val rev = hudDisplay.stateRevision
+        val cur = hudLayoutSnapshot
+        if (cur.itemsVersion == itemsVersion &&
+            cur.stateRevision == rev &&
+            cur.viewportW == viewportW &&
+            cur.viewportH == viewportH &&
+            cur.showHudAttachments == show
+        ) {
+            return cur
+        }
+        val next = compileHudLayoutSnapshot(viewportW, viewportH, show, rev)
+        hudLayoutBuildCount++
+        hudLayoutSnapshot = next
+        return next
+    }
+
+    /** Test hook: seed render-thread HUD state without an OpenGL context. */
+    internal fun seedHudStateForTest(
+        version: Long,
+        objs: List<SimObject>,
+        pointByRoot: Map<Long, app.linkpoint.core.scene.AttachmentPoint>,
+    ) {
+        itemsVersion = version
+        hudItems = objs.map { Item(it, it.position, it.rotation) }
+        hudPointByRoot = pointByRoot
+    }
+
+    /** Test hook: run the render-thread HUD layout cache check/publish path without GL. */
+    internal fun syncHudLayoutForTest(viewportW: Int, viewportH: Int): List<HudPicker.HudPickLayer> =
+        ensureHudLayoutSnapshot(viewportW, viewportH).layers
 
     /**
      * The multi-HUD overlay pass: drawn after the world frame,
@@ -2654,9 +2782,18 @@ class SceneRenderer(
         sun: FloatArray, sunColor: DoubleArray, ambient: DoubleArray, horizon: DoubleArray,
         includeHudOverride: Boolean? = null,
     ) {
-        val layers = buildVisibleHudLayers(width, height, includeHudOverride)
+        val snap = when (includeHudOverride) {
+            false -> return
+            true -> if (showHudAttachments) {
+                ensureHudLayoutSnapshot(width, height)
+            } else {
+                compileHudLayoutSnapshot(width, height, show = true, stateRevision = hudDisplay.stateRevision)
+            }
+            null -> ensureHudLayoutSnapshot(width, height)
+        }
+        val layers = snap.layers
         if (layers.isEmpty()) return
-        val itemById = hudItems.associateBy { it.obj.localId }
+        val itemById = snap.itemById
         val aspect = (width.toFloat() / height.toFloat()).coerceAtLeast(0.1f)
 
         GL20.glUseProgram(litProg)
@@ -2668,13 +2805,15 @@ class SceneRenderer(
         GL20.glUniform1f(litU["uUseWaterFog"] ?: -1, 0f)
         GL20.glUniform1i(litU["uTex"] ?: -1, 0)
         for (layer in layers) {
-            val transforms = Hud.linksetTransforms(layer.members)
-            val hudModel = layer.fit.modelMatrix()
+            val transforms = layer.transforms ?: Hud.linksetTransforms(layer.members)
+            val hudModel = layer.hudModel ?: layer.fit.modelMatrix()
 
             // Clear depth before each HUD layer so world geometry never occludes
             // HUDs and front HUDs cleanly occlude back HUDs.
             GL11.glClear(GL11.GL_DEPTH_BUFFER_BIT)
-            for (transparentPass in listOf(false, true)) {
+            var pass = 0
+            while (pass < 2) {
+                val transparentPass = pass == 1
                 if (transparentPass) {
                     GL11.glEnable(GL11.GL_BLEND)
                     GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA)
@@ -2691,6 +2830,7 @@ class SceneRenderer(
                     GL11.glDepthMask(true)
                     GL11.glDisable(GL11.GL_BLEND)
                 }
+                pass++
             }
         }
         GL20.glUseProgram(0)
@@ -2698,16 +2838,20 @@ class SceneRenderer(
 
     /**
      * HUD hit-test-before-drag entry point (contract §6), called on demand
-     * by View3DPanel's mousePressed BEFORE any drag bookkeeping. Tests all
-     * visible HUDs in front-to-back order using CPU ray-triangle picking
-     * against [cpuFacesForPick] at distance 0f (parametric, sculpt, and
-     * mesh prims). Returns true when the press hit a visible HUD face and
+     * by View3DPanel's mousePressed BEFORE any drag bookkeeping. Reads the
+     * `@Volatile` immutable [hudLayoutSnapshot] published on `renderThread`
+     * and tests all visible HUDs in front-to-back order using CPU ray-triangle
+     * picking against [cpuFacesForPick] at distance 0f (parametric, sculpt,
+     * and mesh prims). Returns true when the press hit a visible HUD face and
      * dispatches [Hud.sendHudTouch] with real normal/binormal vectors;
      * returns false on miss or while a mesh/sculpt asset is still loading.
      */
     fun handleHudPress(session: ViewerSession, touchX: Int, touchY: Int, viewportW: Int, viewportH: Int): Boolean {
-        val layers = buildVisibleHudLayers(viewportW, viewportH)
+        if (!showHudAttachments || viewportW <= 0 || viewportH <= 0) return false
+        val snap = hudLayoutSnapshot
+        val layers = snap.layers
         if (layers.isEmpty()) return false
+        val useScreenRect = snap.viewportW == viewportW && snap.viewportH == viewportH
         val hit = HudPicker.pickMulti(
             layersBackToFront = layers,
             viewportW = viewportW,
@@ -2715,14 +2859,16 @@ class SceneRenderer(
             touchX = touchX,
             touchY = touchY,
             facesFor = { o -> cpuFacesForPick(o, 0f) },
+            useScreenRect = useScreenRect,
         ) ?: return false
         Hud.sendHudTouch(session, hudDisplay, hit.pick, hit.point, viewportW, touchX, touchY)
         return true
     }
 
-    /** Project accessibility nodes for all currently visible HUDs. */
+    /** Project accessibility nodes for all currently visible HUDs from the immutable layout snapshot. */
     fun hudA11yNodes(session: ViewerSession, viewportW: Int, viewportH: Int): List<PcHudA11yNode> {
-        val layers = buildVisibleHudLayers(viewportW, viewportH)
+        if (!showHudAttachments || viewportW <= 0 || viewportH <= 0) return emptyList()
+        val layers = hudLayoutSnapshot.layers
         if (layers.isEmpty()) return emptyList()
         return PcWorldSurfaceA11y.hudA11yNodes(
             layersBackToFront = layers,
@@ -2741,7 +2887,8 @@ class SceneRenderer(
         viewportW: Int,
         viewportH: Int,
     ): Boolean {
-        val layers = buildVisibleHudLayers(viewportW, viewportH)
+        if (!showHudAttachments || viewportW <= 0 || viewportH <= 0) return false
+        val layers = hudLayoutSnapshot.layers
         if (layers.isEmpty()) return false
         val activation = PcWorldSurfaceA11y.resolveHudActivation(
             localId = localId,
@@ -4044,11 +4191,11 @@ class SceneRenderer(
         if (s != null) {
             if (s.kind != app.linkpoint.core.scene.SculptKind.MESH) {
                 val key = "${s.assetId}:${s.type}"
-                waterPrimSculptCache[key]?.let { return it }
+                synchronized(waterPrimSculptCacheLock) { waterPrimSculptCache[key] }?.let { return it }
                 sculptRequest(s.assetId, s.type)
                 val face = sculptPeek(s.assetId, s.type) ?: return null
                 val built = listOf(face)
-                waterPrimSculptCache[key] = built
+                synchronized(waterPrimSculptCacheLock) { waterPrimSculptCache[key] = built }
                 return built
             }
             val detail = meshLodDetailFor(distance, o.scale, lodFactor)
@@ -4056,7 +4203,11 @@ class SceneRenderer(
             meshRequest(s.assetId, lod)
             return meshPeek(s.assetId, lod)?.faces
         }
-        return PrimVolume.build(o.params, WATER_PRIM_PLAN_MESH_DETAIL).faces
+        val params = o.params
+        synchronized(cpuPrimFacesCacheLock) { cpuPrimFacesCache[params] }?.let { return it }
+        val built = PrimVolume.build(params, WATER_PRIM_PLAN_MESH_DETAIL).faces
+        synchronized(cpuPrimFacesCacheLock) { cpuPrimFacesCache[params] = built }
+        return built
     }
 
     /**
@@ -4722,6 +4873,8 @@ class SceneRenderer(
          * renderer draws. Vectors verify the V5 goldens at 24, 8 and 16.
          */
         const val WATER_PRIM_PLAN_MESH_DETAIL = 16
+        const val WATER_PRIM_SCULPT_CACHE_MAX_ENTRIES = 64
+        const val CPU_PRIM_FACES_CACHE_MAX_ENTRIES = 256
 
         /** Hard-coded sky/water/light used when environment sampling fails; see [sampleEnvironment]. */
         val FALLBACK_ENV: EnvSample = EnvSample(Env.DEFAULT_SKY, Env.DEFAULT_WATER, Env.skyState(Env.DEFAULT_SKY), estimated = true)
