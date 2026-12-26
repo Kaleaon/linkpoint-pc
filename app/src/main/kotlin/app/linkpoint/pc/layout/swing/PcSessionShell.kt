@@ -169,6 +169,30 @@ class PcCategorizedTabs(
     }
 }
 
+/** Custom executable command item exposed inside [PcCommandPaletteDialog] (e.g. Quick Routines). */
+data class PcCommandPaletteAction(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val onInvoke: () -> Unit,
+)
+
+/** Unified row inside [PcCommandPaletteDialog]: either a catalog panel or an executable action. */
+sealed class PcCommandPaletteItem {
+    abstract val title: String
+    abstract val subtitle: String
+
+    data class Panel(val entry: LpPanelCatalogEntry) : PcCommandPaletteItem() {
+        override val title: String get() = entry.title
+        override val subtitle: String get() = entry.category.displayName
+    }
+
+    data class Action(val action: PcCommandPaletteAction) : PcCommandPaletteItem() {
+        override val title: String get() = action.title
+        override val subtitle: String get() = action.subtitle
+    }
+}
+
 /**
  * Pure filtering and ranking model for the Ctrl+K session command palette.
  * Respects viewer-mode gating via [LpLayoutModel.catalogForMode].
@@ -192,20 +216,48 @@ object PcCommandPaletteModel {
         }.sortedWith(compareBy<Pair<Int, LpPanelCatalogEntry>> { it.first })
             .map { it.second }
     }
+
+    fun filterItems(
+        query: String,
+        extendedMode: Boolean,
+        extraActions: List<PcCommandPaletteAction>,
+    ): List<PcCommandPaletteItem> {
+        val panelItems = filter(query, extendedMode).map { PcCommandPaletteItem.Panel(it) }
+        val q = query.trim().lowercase()
+        val actionItems = if (q.isEmpty()) {
+            extraActions.map { PcCommandPaletteItem.Action(it) }
+        } else {
+            extraActions.mapNotNull { action ->
+                val titleLower = action.title.lowercase()
+                val subLower = action.subtitle.lowercase()
+                val idLower = action.id.lowercase()
+                val rank = when {
+                    titleLower.startsWith(q) -> 0
+                    titleLower.contains(q) -> 1
+                    subLower.contains(q) || idLower.contains(q) -> 2
+                    else -> return@mapNotNull null
+                }
+                rank to PcCommandPaletteItem.Action(action)
+            }.sortedBy { it.first }.map { it.second }
+        }
+        return panelItems + actionItems
+    }
 }
 
 /**
  * Modal searchable command palette (bound to Ctrl+K) that filters mode-visible
- * panels by title/category and focuses or raises the chosen panel on Enter.
+ * panels and optional executable actions (such as Quick Routines) by title/category
+ * and focuses or invokes the chosen item on Enter.
  */
 class PcCommandPaletteDialog(
     owner: Window?,
     private val extendedMode: Boolean,
+    private val extraActions: List<PcCommandPaletteAction> = emptyList(),
     private val onSelect: (LpPanelCatalogEntry) -> Unit,
 ) : JDialog(owner as? Frame, "Command Palette", true) {
 
     val searchField = PcAccessibleControls.accessibleTextField("Command palette search", columns = 32)
-    val listModel = DefaultListModel<LpPanelCatalogEntry>()
+    val listModel = DefaultListModel<PcCommandPaletteItem>()
     val resultList = JList(listModel)
 
     init {
@@ -215,7 +267,7 @@ class PcCommandPaletteDialog(
 
         val header = JPanel(BorderLayout(4, 4))
         val hint = PcAccessibleControls.accessibleLabel(
-            PcStrings.desktop("Jump to panel — Enter to open, Esc to close"),
+            PcStrings.desktop("Jump to panel or run Quick Routine — Enter to open, Esc to close"),
             searchField,
             accessibleName = "Command palette search",
         )
@@ -234,9 +286,9 @@ class PcCommandPaletteDialog(
                 cellHasFocus: Boolean,
             ): Component {
                 val c = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
-                val entry = value as? LpPanelCatalogEntry
-                if (entry != null) {
-                    text = "${entry.title}  —  ${entry.category.displayName}"
+                val item = value as? PcCommandPaletteItem
+                if (item != null) {
+                    text = "${item.title}  —  ${item.subtitle}"
                 }
                 return c
             }
@@ -247,7 +299,7 @@ class PcCommandPaletteDialog(
         preferredSize = Dimension(460, 340)
 
         fun refreshResults() {
-            val matches = PcCommandPaletteModel.filter(searchField.text, extendedMode)
+            val matches = PcCommandPaletteModel.filterItems(searchField.text, extendedMode, extraActions)
             listModel.clear()
             for (m in matches) listModel.addElement(m)
             if (listModel.size() > 0) {
@@ -261,7 +313,10 @@ class PcCommandPaletteDialog(
                 ?: if (listModel.size() > 0) listModel.getElementAt(0) else null
             if (chosen != null) {
                 dispose()
-                onSelect(chosen)
+                when (chosen) {
+                    is PcCommandPaletteItem.Panel -> onSelect(chosen.entry)
+                    is PcCommandPaletteItem.Action -> chosen.action.onInvoke()
+                }
             }
         }
 

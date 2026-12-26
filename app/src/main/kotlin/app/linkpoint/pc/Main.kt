@@ -42,6 +42,7 @@ import app.linkpoint.pc.layout.LpLayoutModel
 import app.linkpoint.pc.layout.LpPanelCategory
 import app.linkpoint.pc.layout.LpViewport
 import app.linkpoint.pc.layout.swing.PcCategorizedTabs
+import app.linkpoint.pc.layout.swing.PcCommandPaletteAction
 import app.linkpoint.pc.layout.swing.PcCommandPaletteDialog
 import app.linkpoint.pc.layout.swing.PcDockedLayoutSaver
 import app.linkpoint.pc.layout.swing.PcDockedSessionWindow
@@ -2741,7 +2742,17 @@ class SessionWindow(
     // coordinator + Swing drawer + debit caution deduplication.
     private val notificationCenter = PcNotificationCenterCoordinator()
     private var notificationCenterPanel: PcNotificationCenterPanel? = null
+    private var regionRestartBanner: PcRegionRestartBanner? = null
     private val promptedCautionOfferIds = HashSet<Uuid>()
+
+    // Desktop Automation Hub (Quick Routines, Automation Rules, Macro Console)
+    private val automationPolicy = PcAutomationPolicyController()
+    private var quickRoutineRunner: QuickRoutineRunner? = null
+    private var automationRuleEngine: AutomationRuleEngine? = null
+    private var automationHubPanel: PcAutomationHubPanel? = null
+    private var quickPrefsHostRef: PcQuickPrefsHost? = null
+    @Volatile private var windowFocused: Boolean = true
+    private var publishAutomationSnapshot: () -> Unit = {}
 
     // Macro settings (U-59): the core's MacroSettings, persisted per
     // account in MacroStore and applied to the session at login. The
@@ -3391,10 +3402,51 @@ class SessionWindow(
 
         // ---- Offers & Persistent Notification Center tab ------------------------
         notificationCenter.restoreForAgent(loginResult.agentId)
+        val restartEvacuationHost = object : PcRegionRestartEvacuationHost {
+            override fun evacuationDestinations(): List<PcRestartEvacuationDestination> {
+                val favorites = TeleportFavoritesStore.load(mapAccount.gridKey, mapAccount.username)
+                val landmarks = runCatching { session.landmarks() }.getOrDefault(emptyList())
+                return buildPcRestartEvacuationOptions(favorites, landmarks)
+            }
+
+            override fun evacuateTo(destination: PcRestartEvacuationDestination) {
+                when (destination) {
+                    is PcRestartEvacuationDestination.FavoriteLocation -> {
+                        if (navCoordinator.teleportTo(destination.location)) {
+                            statusLabel.text = PcStrings.desktopFmt(
+                                "Evacuating to {0}...",
+                                destination.label,
+                            )
+                        }
+                    }
+                    is PcRestartEvacuationDestination.SavedLandmark -> {
+                        if (navCoordinator.teleportToLandmark(destination.itemId, destination.label)) {
+                            statusLabel.text = PcStrings.desktopFmt(
+                                "Evacuating to landmark {0}...",
+                                destination.label,
+                            )
+                        }
+                    }
+                }
+            }
+
+            override fun teleportHome() {
+                if (navCoordinator.teleportHome()) {
+                    statusLabel.text = PcStrings.desktop("Evacuating to Home...")
+                }
+            }
+        }
+        val restartBanner = PcRegionRestartBanner(
+            coordinator = notificationCenter,
+            evacuationHost = restartEvacuationHost,
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+        regionRestartBanner = restartBanner
         val notifPanel = PcNotificationCenterPanel(
             coordinator = notificationCenter,
             parentFrame = frame,
             onStatus = { msg -> statusLabel.text = msg },
+            evacuationHost = restartEvacuationHost,
         )
         notificationCenterPanel = notifPanel
         offersList.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -4938,13 +4990,80 @@ class SessionWindow(
 
         val settingsTab = PcPreferencesPanel(preferenceSections)
 
-        // ---- Automation tab: the /lua console (U-59) --------------------------------
-        // The bridge app's console home. The WinUI 3 shell has no console
-        // home yet — its session-window spec lists no Automation tab — so
-        // this panel is the parity reference the WinUI tab translates
-        // later; no second console is built here.
+        // ---- Automation Hub tab: Quick Routines, Automation Rules & /lua console ---
         val macroConsole = MacroConsolePanel(session, appScope) { msg -> statusLabel.text = msg }
         macroConsolePanel = macroConsole
+        val automationAccount = AppConfig.load()
+        val automationExecutor = PcSessionAutomationExecutor(
+            session = session,
+            quickPrefsHostProvider = { quickPrefsHostRef },
+            teleportNavProvider = { teleportNav },
+            aoHostProvider = { pcAoHost },
+            outfitsSessionProvider = { outfitsAdapter },
+            rlvaStatusSummaryProvider = {
+                if (rlvaAdapter.enabled) "RLVa active" else "RLVa inactive"
+            },
+        )
+        val routineRunner = QuickRoutineRunner(
+            policy = automationPolicy,
+            executor = automationExecutor,
+        )
+        quickRoutineRunner = routineRunner
+        val initialCustomRoutines = PcAutomationStore.loadCustomRoutines(
+            automationAccount.gridKey,
+            automationAccount.username,
+        )
+        val initialRules = PcAutomationStore.loadRules(
+            automationAccount.gridKey,
+            automationAccount.username,
+        )
+        val ruleEngine = AutomationRuleEngine(
+            runner = routineRunner,
+            policy = automationPolicy,
+            scope = sessionScope,
+            rulesProvider = { automationHubPanel?.currentRules() ?: initialRules },
+            routinesProvider = { automationHubPanel?.allRoutines() ?: BuiltInRoutines.ALL },
+        )
+        automationRuleEngine = ruleEngine
+        val automationHub = PcAutomationHubPanel(
+            runner = routineRunner,
+            policy = automationPolicy,
+            ruleEngine = ruleEngine,
+            macroConsole = macroConsole,
+            scope = sessionScope,
+            initialCustomRoutines = initialCustomRoutines,
+            initialRules = initialRules,
+            onSaveCustomRoutines = { routines ->
+                PcAutomationStore.saveCustomRoutines(
+                    routines,
+                    automationAccount.gridKey,
+                    automationAccount.username,
+                )
+            },
+            onSaveRules = { rules ->
+                PcAutomationStore.saveRules(
+                    rules,
+                    automationAccount.gridKey,
+                    automationAccount.username,
+                )
+            },
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+        automationHubPanel = automationHub
+        publishAutomationSnapshot = {
+            val cfg = AppConfig.load()
+            ruleEngine.onContextChanged(
+                AutomationContextSnapshot(
+                    regionName = session.region.value?.name,
+                    parcelName = session.parcel.value?.name,
+                    gridScope = cfg.gridKey,
+                    batterySaverActive = cfg.batterySaverEnabled,
+                    thermalThrottlingActive = false,
+                    appInForeground = windowFocused,
+                ),
+            )
+        }
+        publishAutomationSnapshot()
 
         // ---- Text mode tab: the U-60 verb UI ------------------------------------
         // The bridge app's text-mode panel (touch/grab, landmarks,
@@ -5104,6 +5223,7 @@ class SessionWindow(
                 override fun setBatterySaverEnabled(on: Boolean) {
                     AppConfig.load().copy(batterySaverEnabled = on).save()
                     view3d?.applyRenderSettings(AppConfig.load().toRenderSettings())
+                    publishAutomationSnapshot()
                 }
                 override val disableCameraConstraints: Boolean
                     get() = AppConfig.load().disableCameraConstraints
@@ -5111,7 +5231,12 @@ class SessionWindow(
                     applyDisableCameraConstraintsSetting(disabled)
                 }
             }
-            val quickPrefs = PcQuickPrefsPanel(quickPrefsHost) { msg -> statusLabel.text = msg }
+            quickPrefsHostRef = quickPrefsHost
+            val quickPrefs = PcQuickPrefsPanel(
+                host = quickPrefsHost,
+                onStatus = { msg -> statusLabel.text = msg },
+                quickRoutinesHost = automationHub,
+            )
             pcQuickPrefsPanel = quickPrefs
             panel3d.onQuickPrefsChipClick = { selectSessionPanel("quick_prefs") }
             // Mirror cycle 347, W5/W8 (WorldScreen chrome): the
@@ -5535,7 +5660,7 @@ class SessionWindow(
                 "material_editor" to { materialEditor },
                 "asset_upload" to { assetUpload },
                 "settings" to { settingsTab },
-                "automation" to { macroConsole },
+                "automation" to { automationHub },
                 "text_mode" to { textMode },
                 "camera" to { cameraPanel },
                 "voice" to { voice },
@@ -5617,7 +5742,7 @@ class SessionWindow(
                 "material_editor" to materialEditor,
                 "asset_upload" to assetUpload,
                 "blacklist" to assetBlacklist,
-                "automation" to macroConsole,
+                "automation" to automationHub,
                 "settings" to settingsTab,
                 "cache" to cachePanelComp,
                 "diagnostics" to diagnosticsPanel,
@@ -5777,13 +5902,29 @@ class SessionWindow(
         north.add(JLabel("<html>${TpvCompliance.NOT_AFFILIATED_DISCLOSURE}</html>"), BorderLayout.CENTER)
         val northSouth = JPanel(BorderLayout())
         northSouth.add(soundStrip, BorderLayout.NORTH)
-        northSouth.add(connectionBanner, BorderLayout.SOUTH)
+        val bannerStack = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            add(connectionBanner)
+            add(restartBanner)
+        }
+        northSouth.add(bannerStack, BorderLayout.SOUTH)
         north.add(northSouth, BorderLayout.SOUTH)
 
         frame.defaultCloseOperation = JFrame.DO_NOTHING_ON_CLOSE
         frame.addWindowListener(object : java.awt.event.WindowAdapter() {
             override fun windowClosing(e: java.awt.event.WindowEvent) {
                 requestCloseWindow()
+            }
+        })
+        frame.addWindowFocusListener(object : java.awt.event.WindowAdapter() {
+            override fun windowGainedFocus(e: java.awt.event.WindowEvent) {
+                windowFocused = true
+                publishAutomationSnapshot()
+            }
+
+            override fun windowLostFocus(e: java.awt.event.WindowEvent) {
+                windowFocused = false
+                publishAutomationSnapshot()
             }
         })
         frame.contentPane.layout = BorderLayout()
@@ -6738,7 +6879,36 @@ class SessionWindow(
     }
 
     private fun openCommandPalette(extendedMode: Boolean) {
-        PcCommandPaletteDialog(frame, extendedMode) { entry ->
+        val hub = automationHubPanel
+        val routineActions = if (hub != null) {
+            hub.allRoutines().map { routine ->
+                PcCommandPaletteAction(
+                    id = "routine:${routine.id}",
+                    title = PcStrings.desktopFmt("Run Routine: {0}", routine.name),
+                    subtitle = routine.summary.ifBlank {
+                        PcStrings.desktopFmt("{0} step(s)", routine.steps.size)
+                    },
+                    onInvoke = {
+                        val result = hub.startRoutine(routine)
+                        statusLabel.text = when (result) {
+                            QuickRoutineStartResult.STARTED ->
+                                PcStrings.desktopFmt("Running routine '{0}'...", routine.name)
+                            QuickRoutineStartResult.ALREADY_RUNNING ->
+                                PcStrings.desktop("Another routine is already running.")
+                            QuickRoutineStartResult.BLOCKED_BY_KILL_SWITCH ->
+                                PcStrings.desktop("Blocked by Emergency Kill Switch.")
+                        }
+                    },
+                )
+            }
+        } else {
+            emptyList()
+        }
+        PcCommandPaletteDialog(
+            owner = frame,
+            extendedMode = extendedMode,
+            extraActions = routineActions,
+        ) { entry ->
             selectSessionPanel(entry.id)
         }.isVisible = true
     }
@@ -6783,6 +6953,10 @@ class SessionWindow(
         areaSearchPanel?.stop()
         teleportPanel?.stop()
         worldMapPanel?.stop()
+        automationRuleEngine?.onKillSwitchTriggered()
+        automationHubPanel?.stop()
+        pcQuickPrefsPanel?.stop()
+        regionRestartBanner?.stop()
         notificationCenterPanel?.stop()
         notificationCenter.expireAndClearOnLogout()
         chatAnnouncer.stop()
@@ -7162,6 +7336,8 @@ class SessionWindow(
             // emits null and clears too.
             mediaTracker.clearOnRegionChange()
             mediaPlayback.clear()
+            notificationCenter.onRegionChanged(region?.name)
+            publishAutomationSnapshot()
             BugReports.setContext("region", region?.name ?: "")
             if (region != null && !region.name.isNullOrBlank()) {
                 val pos = region.position
@@ -7199,6 +7375,7 @@ class SessionWindow(
         sessionScope.launch {
             session.parcel.collect { parcel ->
                 parcelMusicPlayer?.onParcelChanged(parcel?.musicUrl)
+                publishAutomationSnapshot()
                 SwingUtilities.invokeLater {
                     parcelPanelComp?.refresh()
                     updateMusicUi(parcelMusicPlayer?.currentSnapshot ?: ParcelMusicSnapshot())
@@ -7470,6 +7647,15 @@ class SessionWindow(
         shownLocalIds.addAll(fresh.map { it.id })
         val canShowNames = rlvaAdapter.canShowNames()
         for (entry in fresh) {
+            if (entry.kind == ChatKind.SYSTEM &&
+                (RegionRestartAlertParser.isRestartMessage(body = entry.text) ||
+                    RegionRestartAlertParser.isCancellationMessage(body = entry.text))
+            ) {
+                notificationCenter.recordSimulatorAlert(
+                    message = entry.text,
+                    currentRegionName = session.region.value?.name,
+                )
+            }
             if (entry.id in suppressedIds) continue
             val displayEntry = if (!canShowNames && entry.kind == ChatKind.LOCAL && !entry.outgoing) {
                 entry.copy(fromName = PcRlvaUiGates.displayResidentName(entry.fromName, canShowNames = false))
