@@ -40,7 +40,7 @@ git config core.hooksPath .githooks
 - `.clang-format` — C/C++ formatting rules (4-space LLVM/Attach, C++20)
 - `ruff.toml` — Python lint & format rules (`py312`)
 - `PSScriptAnalyzerSettings.psd1` — PowerShell analyzer rules (`Error` + `Warning`)
-- `.yamllint.yml` — GitHub Actions workflow YAML lint rules
+- `.yamllint.yml` — YAML lint rules for GitHub Actions workflows and root YAML configs
 
 ### Kotlin (`ktlint 1.5.0` + `detekt 1.23.8`)
 
@@ -84,29 +84,46 @@ ruff format --config ruff.toml tools/ winui/
 ### Shell (`shellcheck`)
 
 ```bash
-shellcheck app/build.sh
+shellcheck app/build.sh .githooks/pre-commit
 ```
 
 ### PowerShell (`pwsh` + `PSScriptAnalyzer 1.23.0`)
 
 ```powershell
 Import-Module PSScriptAnalyzer
-$results = @(
-  'app/build-windows.ps1',
-  'app/package-windows.ps1',
-  'tools/verify-windows-bridge.ps1'
-) | ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Settings PSScriptAnalyzerSettings.psd1 }
+$scripts = @(git ls-files '*.ps1' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+if ($LASTEXITCODE -ne 0) { throw "git ls-files '*.ps1' failed ($LASTEXITCODE)." }
+if ($scripts.Count -eq 0) { throw "No tracked PowerShell scripts (*.ps1) found." }
+$results = $scripts | ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Settings PSScriptAnalyzerSettings.psd1 }
 if ($results.Count -gt 0) {
   $results | Format-Table -AutoSize ScriptName, Line, Severity, RuleName, Message
   exit 1
 }
 ```
 
-### GitHub Actions YAML (`actionlint 1.7.7` + `yamllint 1.37.0`)
+### GitHub Actions & Root YAML (`actionlint 1.7.7` + `yamllint 1.37.0`)
 
 ```bash
 actionlint -shellcheck=shellcheck .github/workflows/*.yml
-yamllint -c .yamllint.yml .github/workflows/*.yml
+yamllint -c .yamllint.yml .github/workflows/*.yml detekt.yml .yamllint.yml
+```
+
+### Java (`javac -Xlint:all -Werror`, JDK 21)
+
+```bash
+# LinkpointDiagnostics.java (requires the 4 pinned LWJGL API JARs from app/deps.sha256,
+# e.g. already downloaded into app/.deps by app/build.sh):
+javac -Xlint:all -Werror \
+  -cp "app/.deps/lwjgl-3.3.6.jar:app/.deps/lwjgl-opengl-3.3.6.jar:app/.deps/lwjgl-jawt-3.3.6.jar:app/.deps/lwjgl3-awt-0.2.1.jar" \
+  -d "$(mktemp -d)" \
+  diagnostics/src/main/java/app/linkpoint/diag/LinkpointDiagnostics.java
+
+# tools/VerifyWindowsNtfs.java (run after app/build.sh produces app/build/linkpoint-pc.jar and app/.deps/*;
+# checked in .github/workflows/ci.yml):
+javac -Xlint:all -Werror \
+  -cp "app/build/linkpoint-pc.jar:app/.deps/*" \
+  -d "$(mktemp -d)" \
+  tools/VerifyWindowsNtfs.java
 ```
 
 ---
