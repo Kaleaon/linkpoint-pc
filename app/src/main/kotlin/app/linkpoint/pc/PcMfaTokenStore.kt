@@ -1,6 +1,7 @@
 package app.linkpoint.pc
 
 import com.sun.jna.platform.win32.Crypt32Util
+import com.sun.jna.platform.win32.WinCrypt
 import java.io.File
 import java.io.FileOutputStream
 import java.net.URI
@@ -31,18 +32,23 @@ interface PcMfaSecretProtector {
 }
 
 /**
- * Windows DPAPI protector backed by in-process JNA
- * `Crypt32Util.cryptProtectData` / `cryptUnprotectData` scoped to
- * `CurrentUser`, bound to the canonical scope key as optional entropy.
+ * Windows DPAPI protector backed by in-process JNA `Crypt32Util.cryptProtectData`
+ * and `Crypt32Util.cryptUnprotectData` scoped to `CurrentUser` with optional
+ * UTF-8 scope-key entropy (binary-compatible with `.NET ProtectedData` blobs).
+ *
+ * Fails closed by returning `null` on non-Windows hosts or on any exception
+ * or `LinkageError`.
  */
 object WindowsDpapiMfaProtector : PcMfaSecretProtector {
+    private const val DPAPI_FLAGS = WinCrypt.CRYPTPROTECT_UI_FORBIDDEN
+
     override fun protect(plaintext: ByteArray, entropy: ByteArray): ByteArray? {
-        if (!PcMfaTokenStore.isWindowsOs()) return null
+        if (!PcMfaTokenStore.isWindowsOs() || plaintext.isEmpty()) return null
         return try {
             Crypt32Util.cryptProtectData(
                 plaintext,
                 entropy.takeIf { it.isNotEmpty() },
-                0,
+                DPAPI_FLAGS,
                 null,
                 null,
             )
@@ -54,12 +60,12 @@ object WindowsDpapiMfaProtector : PcMfaSecretProtector {
     }
 
     override fun unprotect(ciphertext: ByteArray, entropy: ByteArray): ByteArray? {
-        if (!PcMfaTokenStore.isWindowsOs()) return null
+        if (!PcMfaTokenStore.isWindowsOs() || ciphertext.isEmpty()) return null
         return try {
             Crypt32Util.cryptUnprotectData(
                 ciphertext,
                 entropy.takeIf { it.isNotEmpty() },
-                0,
+                DPAPI_FLAGS,
                 null,
             )
         } catch (_: Exception) {
@@ -120,16 +126,28 @@ class PcMfaTokenStore(
             val ciphertext = runCatching {
                 Base64.getDecoder().decode(rawValue.removePrefix(PREFIX_DPAPI))
             }.getOrNull() ?: return ""
-            val plaintext = activeProtector.unprotect(
-                ciphertext = ciphertext,
-                entropy = canonical.toByteArray(Charsets.UTF_8),
-            ) ?: return ""
-            String(plaintext, Charsets.UTF_8).trim()
+            val entropy = canonical.toByteArray(Charsets.UTF_8)
+            var plaintext: ByteArray? = null
+            try {
+                plaintext = activeProtector.unprotect(
+                    ciphertext = ciphertext,
+                    entropy = entropy,
+                ) ?: return ""
+                String(plaintext, Charsets.UTF_8).trim()
+            } finally {
+                plaintext?.fill(0)
+                entropy.fill(0)
+            }
         } else {
             if (!rawValue.startsWith(PREFIX_FILE)) return ""
-            runCatching {
-                String(Base64.getDecoder().decode(rawValue.removePrefix(PREFIX_FILE)), Charsets.UTF_8).trim()
-            }.getOrDefault("")
+            val decoded = runCatching {
+                Base64.getDecoder().decode(rawValue.removePrefix(PREFIX_FILE))
+            }.getOrNull() ?: return ""
+            try {
+                String(decoded, Charsets.UTF_8).trim()
+            } finally {
+                decoded.fill(0)
+            }
         }
     }
 
@@ -144,16 +162,26 @@ class PcMfaTokenStore(
         val canonical = canonicalScopeKey(gridKey, loginUrl, username) ?: return false
         val entryKey = scopeHashHex(canonical)
 
-        val encodedValue = if (requireEncryption) {
-            val activeProtector = protector ?: return false
-            val protectedBytes = activeProtector.protect(
-                plaintext = trimmedToken.toByteArray(Charsets.UTF_8),
-                entropy = canonical.toByteArray(Charsets.UTF_8),
-            ) ?: return false
-            if (protectedBytes.isEmpty()) return false
-            PREFIX_DPAPI + Base64.getEncoder().encodeToString(protectedBytes)
-        } else {
-            PREFIX_FILE + Base64.getEncoder().encodeToString(trimmedToken.toByteArray(Charsets.UTF_8))
+        val plainBytes = trimmedToken.toByteArray(Charsets.UTF_8)
+        val encodedValue = try {
+            if (requireEncryption) {
+                val activeProtector = protector ?: return false
+                val entropy = canonical.toByteArray(Charsets.UTF_8)
+                val protectedBytes = try {
+                    activeProtector.protect(
+                        plaintext = plainBytes,
+                        entropy = entropy,
+                    ) ?: return false
+                } finally {
+                    entropy.fill(0)
+                }
+                if (protectedBytes.isEmpty()) return false
+                PREFIX_DPAPI + Base64.getEncoder().encodeToString(protectedBytes)
+            } else {
+                PREFIX_FILE + Base64.getEncoder().encodeToString(plainBytes)
+            }
+        } finally {
+            plainBytes.fill(0)
         }
 
         return synchronized(lock) {
