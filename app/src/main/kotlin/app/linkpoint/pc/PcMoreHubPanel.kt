@@ -29,27 +29,6 @@ object PcMoreHubRouting {
     /** Read-only unwired O4 panels hidden until developer preview is toggled ON. */
     val DEV_PREVIEW_PANEL_IDS: Set<String> = setOf("outfits", "offline_grid", "grid_console")
 
-    /** Canonical docked-panel id for each [PcMoreScreen] destination. */
-    fun panelIdFor(screen: PcMoreScreen): String = when (screen) {
-        PcMoreScreen.INVENTORY -> "inventory"
-        PcMoreScreen.OUTFITS -> "outfits"
-        PcMoreScreen.GROUPS -> "groups"
-        PcMoreScreen.GRID_SEARCH -> "search"
-        PcMoreScreen.GESTURES -> "gestures"
-        PcMoreScreen.ASSET_UPLOAD -> "asset_upload"
-        PcMoreScreen.CONTROLS -> "settings"
-        PcMoreScreen.AREA_SEARCH -> "area_search"
-        PcMoreScreen.OBJECTS -> "objects"
-        PcMoreScreen.PARCEL -> "parcel"
-        PcMoreScreen.SOUND -> "voice"
-        PcMoreScreen.CONTACTS -> "friends"
-        PcMoreScreen.BLOCKED -> "mute_list"
-        PcMoreScreen.CALENDAR -> "calendar"
-        PcMoreScreen.SETTINGS -> "settings"
-        PcMoreScreen.DIAGNOSTICS -> "diagnostics"
-        PcMoreScreen.DEVELOPER_SETTINGS -> "settings"
-    }
-
     /** Canonical tabbed-mode tab title for a docked panel id, or null when hosted as a dialog/info view. */
     fun tabTitleFor(panelId: String): String? = when (panelId) {
         "world_3d" -> "3D view"
@@ -198,7 +177,7 @@ class PcMoreHubPanel(
     private fun quickTileEntries(): List<PcMoreHubEntry> {
         val tiles = mutableListOf<PcMoreHubEntry>()
         for (screen in PcMoreScreen.QUICK_TILES) {
-            val id = PcMoreHubRouting.panelIdFor(screen)
+            val id = screen.panelId
             if (PcMoreHubRouting.isDeveloperPreviewPanel(id) && !showDeveloperPreviewPanels) {
                 continue
             }
@@ -319,7 +298,7 @@ class PcMoreHubPanel(
     private fun sectionEntriesFor(section: PcMoreSection): List<PcMoreHubEntry> {
         val entries = mutableListOf<PcMoreHubEntry>()
         for (screen in PcMoreScreen.itemsFor(section)) {
-            val id = PcMoreHubRouting.panelIdFor(screen)
+            val id = screen.panelId
             if (PcMoreHubRouting.isDeveloperPreviewPanel(id) && !showDeveloperPreviewPanels) continue
             if (!isPanelAvailable(id)) continue
             entries += PcMoreHubEntry(

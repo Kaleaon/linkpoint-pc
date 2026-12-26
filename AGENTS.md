@@ -145,6 +145,10 @@ python3 tools/generate-design-tokens.py --check-only
 
 # 9. Benchmark budget evaluator unit tests
 python3 -m unittest tools/test_evaluate_benchmarks.py
+
+# 10. GitHub Actions SHA pinning and checkout credential hardening (+ unit tests)
+python3 tools/check-workflow-pinning.py
+python3 -m unittest tools/test_check_workflow_pinning.py
 ```
 
 ---

@@ -186,28 +186,3 @@ object PcGestureStore {
     fun saveDraft(gridKey: String, username: String, name: String, gesture: Gesture, dir: File = AtomicFiles.appDir()): Boolean =
         AtomicFiles.writeText(draftFile(gridKey, username, name, dir), PcGestureCodec.serialize(gesture).decodeToString())
 }
-
-/**
- * Canonical routing from [PcMoreScreen] entries to desktop panel IDs in `LpLayoutModel.PANEL_CATALOG`.
- */
-object PcMoreScreenRoute {
-    fun panelIdFor(screen: PcMoreScreen): String = when (screen) {
-        PcMoreScreen.INVENTORY -> "inventory"
-        PcMoreScreen.OUTFITS -> "outfits"
-        PcMoreScreen.GROUPS -> "groups"
-        PcMoreScreen.GRID_SEARCH -> "search"
-        PcMoreScreen.GESTURES -> "gestures"
-        PcMoreScreen.ASSET_UPLOAD -> "asset_upload"
-        PcMoreScreen.CONTROLS -> "camera"
-        PcMoreScreen.AREA_SEARCH -> "area_search"
-        PcMoreScreen.OBJECTS -> "objects"
-        PcMoreScreen.PARCEL -> "parcel"
-        PcMoreScreen.SOUND -> "voice"
-        PcMoreScreen.CONTACTS -> "friends"
-        PcMoreScreen.BLOCKED -> "mute_list"
-        PcMoreScreen.CALENDAR -> "calendar"
-        PcMoreScreen.SETTINGS -> "settings"
-        PcMoreScreen.DIAGNOSTICS -> "diagnostics"
-        PcMoreScreen.DEVELOPER_SETTINGS -> "diagnostics"
-    }
-}
