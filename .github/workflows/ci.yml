@@ -21,9 +21,6 @@ on:
 permissions:
   contents: read
 
-env:
-  LINKPOINT_BASE_SHA: f9daa79233e24170bab1e42f5ded162a552152f5
-
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -40,54 +37,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check out linkpoint-base (the core the app compiles against)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: Kaleaon/linkpoint-base
-          ref: ${{ env.LINKPOINT_BASE_SHA }}
-          path: linkpoint-base
-          persist-credentials: false
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: Cache the Kotlin compiler
-        id: kotlinc-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/kotlinc
-          key: ${{ runner.os }}-kotlin-compiler-2.4.21-sha256-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
-
-      - name: Install Kotlin compiler 2.4.21
-        if: steps.kotlinc-cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          manifest="linkpoint-pc/app/deps.sha256"
-          read -r expected_sha _ url < <(awk '$1 !~ /^#/ && $2 == "kotlin-compiler-2.4.21.zip" { print tolower($1), $2, $3; exit }' "$manifest")
-          if [ -z "${expected_sha:-}" ] || [ -z "${url:-}" ]; then
-            echo "ERROR: kotlin-compiler-2.4.21.zip entry not found in $manifest" >&2
-            exit 1
-          fi
-          curl -fsSL -o "$RUNNER_TEMP/kotlin.zip" "$url"
-          actual_sha="$(sha256sum "$RUNNER_TEMP/kotlin.zip" | awk '{print tolower($1)}')"
-          if [ "$actual_sha" != "$expected_sha" ]; then
-            rm -f "$RUNNER_TEMP/kotlin.zip"
-            echo "ERROR: SHA-256 mismatch for kotlin-compiler-2.4.21.zip: expected $expected_sha, got $actual_sha" >&2
-            exit 1
-          fi
-          unzip -q "$RUNNER_TEMP/kotlin.zip" -d "$RUNNER_TEMP"
-
-      - name: Cache Maven dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: linkpoint-pc/app/.deps
-          key: ${{ runner.os }}-maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
-          restore-keys: |
-            ${{ runner.os }}-maven-deps-
+      - name: Set up Kotlin toolchain and linkpoint-base
+        uses: ./linkpoint-pc/.github/actions/setup-kotlin-toolchain
 
       - name: Build, run the full selftest, and collect JVM benchmarks
         shell: bash
@@ -246,64 +197,8 @@ jobs:
           path: linkpoint-pc
           persist-credentials: false
 
-      - name: Check out linkpoint-base (the core the app compiles against)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: Kaleaon/linkpoint-base
-          ref: ${{ env.LINKPOINT_BASE_SHA }}
-          path: linkpoint-base
-          persist-credentials: false
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: Cache the Kotlin compiler
-        id: kotlinc-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/kotlinc
-          key: ${{ runner.os }}-kotlin-compiler-2.4.21-sha256-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
-
-      - name: Install Kotlin compiler 2.4.21
-        if: steps.kotlinc-cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          $manifest = "linkpoint-pc\app\deps.sha256"
-          if (-not (Test-Path $manifest)) {
-            throw "Checksum manifest not found: $manifest"
-          }
-          $entry = Get-Content $manifest | Where-Object { $_ -match '^\s*[^#\s]+\s+kotlin-compiler-2\.4\.21\.zip(?:\s|$)' } | Select-Object -First 1
-          if (-not $entry) {
-            throw "kotlin-compiler-2.4.21.zip entry not found in $manifest"
-          }
-          $parts = $entry.Trim() -split '\s+'
-          if ($parts.Count -lt 3 -or $parts[0] -notmatch '^[0-9a-fA-F]{64}$' -or $parts[2] -notmatch '^https://') {
-            throw "Invalid kotlin-compiler-2.4.21.zip entry in ${manifest}: '$entry'"
-          }
-          $expectedSha = $parts[0].ToLowerInvariant()
-          $url = $parts[2]
-          $zip = Join-Path $env:RUNNER_TEMP "kotlin.zip"
-          try {
-            Invoke-WebRequest $url -OutFile $zip
-            $actualSha = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($actualSha -ne $expectedSha) {
-              throw "SHA-256 mismatch for kotlin-compiler-2.4.21.zip: expected $expectedSha, got $actualSha"
-            }
-            Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP -Force
-          } finally {
-            Remove-Item -Path $zip -Force -ErrorAction SilentlyContinue
-          }
-
-      - name: Cache Maven dependencies
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: linkpoint-pc/app/.deps
-          key: ${{ runner.os }}-maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
-          restore-keys: |
-            ${{ runner.os }}-maven-deps-
+      - name: Set up Kotlin toolchain and linkpoint-base
+        uses: ./linkpoint-pc/.github/actions/setup-kotlin-toolchain
 
       - name: Set up x64 MSVC toolchain
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
