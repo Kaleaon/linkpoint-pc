@@ -20074,6 +20074,9 @@ object SelfTest {
         val tmpDir = java.nio.file.Files.createTempDirectory("bug-reports-selftest").toFile()
         val savedDir = BugReports.reportsDir
         val savedLogFile = AppLog.file
+        val savedMaxFiles = BugReports.maxFiles
+        val savedMaxTotalBytes = BugReports.maxTotalBytes
+        val savedMaxAgeMs = BugReports.maxAgeMs
         try {
             BugReports.reportsDir = File(tmpDir, "bug-reports")
             val stub2 = StubBugReportHttp(500) // 500 first, so the async post-capture flush cannot prune the file under the check
@@ -20155,8 +20158,141 @@ object SelfTest {
             BugReports.install(stub2, onConfig)
             check("br: install() registers a default uncaught-exception handler and marks the bridge installed",
                 Thread.getDefaultUncaughtExceptionHandler() != null && BugReports.installed)
+
+            // ---- Bounded retention: count, byte, age, corrupt JSON, and M1 crash-marker protection ----
+            val retDir = File(tmpDir, "bug-reports-retention")
+            BugReports.reportsDir = retDir
+            val retStub = StubBugReportHttp(500)
+            val retOffCfg = AppConfig(bugReportsOn = false, bugReportEndpoint = "http://collector.test/report")
+            BugReports.configure(retStub, retOffCfg)
+
+            // 1. Count cap + evictedIds prevents persistPending() from re-writing evicted files.
+            val baseTs = System.currentTimeMillis() - 60_000L
+            BugReports.maxFiles = 3
+            BugReports.maxTotalBytes = 5L * 1024L * 1024L
+            BugReports.maxAgeMs = 30L * 24L * 60L * 60L * 1000L
+            val countIds = ArrayList<String>()
+            var idx = 0
+            while (idx < 5) {
+                val id = BugReports.capture(BugReportKind.ERROR, "retention-count-$idx")
+                if (id != null) {
+                    countIds.add(id)
+                    File(retDir, "$id.json").setLastModified(baseTs + idx * 1_000L)
+                }
+                idx++
+            }
+            BugReports.pruneRetention(nowMs = baseTs + 10_000L)
+            val afterCountFiles = retDir.listFiles { f -> f.isFile && f.name.endsWith(".json") }?.map { it.name }.orEmpty().toSet()
+            // Capturing one more must NOT resurrect evicted countIds[0]/countIds[1] from DiagnosticsReporter memory.
+            val sixthId = BugReports.capture(BugReportKind.ERROR, "retention-count-5")
+            if (sixthId != null) {
+                File(retDir, "$sixthId.json").setLastModified(baseTs + 6_000L)
+            }
+            BugReports.pruneRetention(nowMs = baseTs + 10_000L)
+            val afterSixthFiles = retDir.listFiles { f -> f.isFile && f.name.endsWith(".json") }?.map { it.name }.orEmpty().toSet()
+            check("br: count cap evicts oldest files and evictedIds prevents persistPending from re-writing them",
+                countIds.size == 5 && sixthId != null &&
+                    afterCountFiles.size == 3 &&
+                    "${countIds[0]}.json" !in afterCountFiles &&
+                    "${countIds[1]}.json" !in afterCountFiles &&
+                    afterSixthFiles.size == 3 &&
+                    "${countIds[0]}.json" !in afterSixthFiles &&
+                    "${countIds[1]}.json" !in afterSixthFiles &&
+                    "$sixthId.json" in afterSixthFiles)
+
+            // 2. Byte cap bounds total JSON bytes on disk.
+            retDir.deleteRecursively()
+            BugReports.configure(retStub, retOffCfg)
+            BugReports.maxFiles = 50
+            BugReports.maxTotalBytes = 100_000L
+            val bigDetail = "x".repeat(4_000)
+            val byteIds = ArrayList<String>()
+            var bIdx = 0
+            while (bIdx < 4) {
+                val id = BugReports.capture(BugReportKind.ERROR, "retention-byte-$bIdx", detail = bigDetail)
+                if (id != null) {
+                    byteIds.add(id)
+                    File(retDir, "$id.json").setLastModified(baseTs + bIdx * 1_000L)
+                }
+                bIdx++
+            }
+            val singleSize = File(retDir, "${byteIds.last()}.json").length()
+            BugReports.maxTotalBytes = singleSize * 2L + 64L
+            BugReports.pruneRetention(nowMs = baseTs + 10_000L)
+            val byteSurvivors = retDir.listFiles { f -> f.isFile && f.name.endsWith(".json") }.orEmpty()
+            val totalSurvivingBytes = byteSurvivors.sumOf { it.length() }
+            check("br: byte cap evicts oldest reports to stay within maxTotalBytes",
+                byteIds.size == 4 && byteSurvivors.size <= 2 &&
+                    totalSurvivingBytes <= BugReports.maxTotalBytes &&
+                    File(retDir, "${byteIds.last()}.json").isFile &&
+                    !File(retDir, "${byteIds.first()}.json").exists())
+
+            // 3. Age cap + corrupt JSON cleanup before restorePendingFromDisk().
+            retDir.deleteRecursively()
+            retDir.mkdirs()
+            val nowTs = System.currentTimeMillis()
+            val oldReport = BugReport(
+                id = "old-expired-1", epochMs = nowTs - 10_000L, platform = "windows",
+                appVersion = LINKPOINT_PC_VERSION, kind = BugReportKind.ERROR, title = "expired",
+            )
+            val freshReport = BugReport(
+                id = "fresh-valid-1", epochMs = nowTs, platform = "windows",
+                appVersion = LINKPOINT_PC_VERSION, kind = BugReportKind.ERROR, title = "fresh",
+            )
+            AtomicFiles.writeText(File(retDir, "${oldReport.id}.json"), BugReportJson.encode(oldReport))
+            AtomicFiles.writeText(File(retDir, "${freshReport.id}.json"), BugReportJson.encode(freshReport))
+            AtomicFiles.writeText(File(retDir, "corrupt-unreadable.json"), "{not valid json")
+            BugReports.maxFiles = 50
+            BugReports.maxTotalBytes = 5L * 1024L * 1024L
+            BugReports.maxAgeMs = 5_000L
+            BugReports.configure(retStub, retOffCfg)
+            BugReports.restorePendingFromDisk()
+            check("br: restorePendingFromDisk prunes expired and corrupt JSON files before restoring fresh reports",
+                !File(retDir, "${oldReport.id}.json").exists() &&
+                    !File(retDir, "corrupt-unreadable.json").exists() &&
+                    File(retDir, "${freshReport.id}.json").isFile &&
+                    BugReports.pendingCount() == 1)
+
+            // 4. Crash-marker file is untouched and its target crash file is protected while within maxAgeMs, but expires past maxAgeMs.
+            retDir.deleteRecursively()
+            retDir.mkdirs()
+            val markerCrash = BugReport(
+                id = "marker-crash-oldest", epochMs = nowTs - 3_000L, platform = "windows",
+                appVersion = LINKPOINT_PC_VERSION, kind = BugReportKind.CRASH, title = "unack crash",
+            )
+            val newerErr1 = BugReport(
+                id = "newer-err-1", epochMs = nowTs - 2_000L, platform = "windows",
+                appVersion = LINKPOINT_PC_VERSION, kind = BugReportKind.ERROR, title = "err1",
+            )
+            val newerErr2 = BugReport(
+                id = "newer-err-2", epochMs = nowTs - 1_000L, platform = "windows",
+                appVersion = LINKPOINT_PC_VERSION, kind = BugReportKind.ERROR, title = "err2",
+            )
+            AtomicFiles.writeText(File(retDir, "${markerCrash.id}.json"), BugReportJson.encode(markerCrash))
+            AtomicFiles.writeText(File(retDir, "${newerErr1.id}.json"), BugReportJson.encode(newerErr1))
+            AtomicFiles.writeText(File(retDir, "${newerErr2.id}.json"), BugReportJson.encode(newerErr2))
+            BugReports.writeUnacknowledgedCrashMarker(markerCrash.id)
+            BugReports.maxFiles = 2
+            BugReports.maxTotalBytes = 5L * 1024L * 1024L
+            BugReports.maxAgeMs = 60_000L
+            BugReports.pruneRetention(nowMs = nowTs)
+            val markerProtected = BugReports.unacknowledgedCrashMarkerFile().isFile &&
+                BugReports.readUnacknowledgedCrashId() == markerCrash.id &&
+                File(retDir, "${markerCrash.id}.json").isFile &&
+                !File(retDir, "${newerErr1.id}.json").exists() &&
+                File(retDir, "${newerErr2.id}.json").isFile
+            // Past maxAgeMs, the protected crash file itself expires (marker file itself stays untouched).
+            BugReports.maxAgeMs = 1_000L
+            BugReports.pruneRetention(nowMs = nowTs)
+            val markerExpired = BugReports.unacknowledgedCrashMarkerFile().isFile &&
+                !File(retDir, "${markerCrash.id}.json").exists()
+            check("br: crash marker stays untouched and protects its target crash within maxAgeMs, expiring past maxAgeMs",
+                markerProtected && markerExpired)
         } finally {
             BugReports.reportsDir = savedDir
+            BugReports.maxFiles = savedMaxFiles
+            BugReports.maxTotalBytes = savedMaxTotalBytes
+            BugReports.maxAgeMs = savedMaxAgeMs
             AppLog.file = savedLogFile
             LpLog.buffer.clear()
             tmpDir.deleteRecursively()
@@ -26546,7 +26682,75 @@ object SelfTest {
                     neither && onlyPending && both && onlyBackup
                 } finally { dir.deleteRecursively() }
             })
-        o6("all 9 o6 pass-2 vectors ran", o6Run == 9)
+        o6("PcPendingUpdate.cleanupArtifacts: deletes pending file, kept zip, and update-rollback/ recursively while preserving user files",
+            run {
+                val dir = java.io.File.createTempFile("o6-cleanup-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val pending = java.io.File(dir, PcPendingUpdate.FILE_NAME).also { AtomicFiles.writeText(it, "6.0.7\n") }
+                    val keptZip = java.io.File(dir, PcPendingUpdate.KEPT_ZIP_NAME).also { AtomicFiles.writeText(it, "zip-bytes") }
+                    val backup = java.io.File(dir, PcPendingUpdate.BACKUP_DIR_NAME).apply { mkdirs() }
+                    java.io.File(backup, "app/linkpoint-pc.jar").also { it.parentFile.mkdirs(); AtomicFiles.writeText(it, "jar") }
+                    val userProps = java.io.File(dir, "linkpoint-pc.properties").also { AtomicFiles.writeText(it, "keep=1\n") }
+                    PcPendingUpdate.cleanupArtifacts(dir)
+                    !pending.exists() && !keptZip.exists() && !backup.exists() && userProps.isFile
+                } finally { dir.deleteRecursively() }
+            })
+        o6("rollback script: deletes linkpoint-previous-update.zip inside the :copied branch",
+            run {
+                val script = rollbackScriptText(4242, "update-rollback")
+                val copiedAt = script.indexOf(":copied")
+                val endAt = script.indexOf(":end")
+                val copiedSection = if (copiedAt >= 0 && endAt > copiedAt) script.substring(copiedAt, endAt) else ""
+                copiedSection.contains("del /F /Q \"${PcPendingUpdate.KEPT_ZIP_NAME}\" 2>nul")
+            })
+        o6("extractZip: removes destDir on corrupt zip exception as well as zip-slip refusal",
+            run {
+                val base = java.io.File.createTempFile("o6-corrupt-zip-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val staging = java.io.File(base, "update-staging")
+                    val fullZip = java.io.File(base, "full.zip")
+                    java.util.zip.ZipOutputStream(fullZip.outputStream().buffered()).use { zos ->
+                        zos.putNextEntry(java.util.zip.ZipEntry("app/linkpoint-pc.jar"))
+                        zos.write("payload-bytes-".repeat(200).toByteArray())
+                        zos.closeEntry()
+                    }
+                    val raw = fullZip.readBytes()
+                    val corruptZip = java.io.File(base, "corrupt.zip").also {
+                        it.writeBytes(raw.copyOf(raw.size / 2))
+                    }
+                    !Updater.extractZip(corruptZip, staging) && !staging.exists()
+                } finally { base.deleteRecursively() }
+            })
+        o6("rotateUpdateLog: leaves small log intact, rotates oversized log to update-apply.log.1, and replaces stale backup",
+            run {
+                val dir = java.io.File.createTempFile("o6-logrot-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val log = java.io.File(dir, UPDATE_APPLY_LOG_NAME)
+                    val backup = java.io.File(dir, "$UPDATE_APPLY_LOG_NAME.1")
+                    log.writeText("small")
+                    val noRotate = !rotateUpdateLog(dir, maxBytes = 64L) && log.isFile && !backup.exists()
+                    log.writeText("a".repeat(128))
+                    val firstRotate = rotateUpdateLog(dir, maxBytes = 64L) &&
+                        !log.exists() && backup.isFile && backup.length() == 128L
+                    log.writeText("b".repeat(96))
+                    val secondRotate = rotateUpdateLog(dir, maxBytes = 64L) &&
+                        !log.exists() && backup.isFile && backup.readText() == "b".repeat(96)
+                    noRotate && firstRotate && secondRotate
+                } finally { dir.deleteRecursively() }
+            })
+        o6("PcFirstRunMarker.write: prunes older version markers while keeping the current version marker and unrelated files",
+            run {
+                val dir = java.io.File.createTempFile("o6-marker-prune-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val old1 = java.io.File(dir, PcFirstRunMarker.fileName("6.0.4")).also { AtomicFiles.writeText(it, "6.0.4\n") }
+                    val old2 = java.io.File(dir, PcFirstRunMarker.fileName("6.0.5")).also { AtomicFiles.writeText(it, "6.0.5\n") }
+                    val unrelated = java.io.File(dir, "keep-me.marker").also { AtomicFiles.writeText(it, "stay\n") }
+                    val ok = PcFirstRunMarker.write(dir, "6.0.6")
+                    ok && PcFirstRunMarker.isVerified(dir, "6.0.6") &&
+                        !old1.exists() && !old2.exists() && unrelated.isFile
+                } finally { dir.deleteRecursively() }
+            })
+        o6("all 14 o6 pass-2 vectors ran", o6Run == 14)
     }
 
     private fun runAppDataMigrationChecks() {
