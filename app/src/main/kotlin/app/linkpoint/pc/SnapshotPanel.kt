@@ -6,7 +6,7 @@ import kotlinx.coroutines.launch
 import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
-import java.awt.Image
+import java.awt.RenderingHints
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -149,6 +149,54 @@ object PcSnapshotCodec {
         return if (matches) file else File(file.parentFile, "${file.name}.${format.extension}")
     }
 
+    /**
+     * Downscale [source] to fit within [maxWidth] x [maxHeight] while preserving aspect ratio,
+     * using progressive `Graphics2D` bilinear filtering (no `Image.getScaledInstance` or
+     * `MediaTracker`). Returns [source] unchanged when it already fits within the bounds.
+     */
+    fun scalePreviewImage(
+        source: BufferedImage,
+        maxWidth: Int,
+        maxHeight: Int,
+    ): BufferedImage {
+        val safeMaxW = maxWidth.coerceAtLeast(1)
+        val safeMaxH = maxHeight.coerceAtLeast(1)
+        val scale = minOf(safeMaxW.toDouble() / source.width, safeMaxH.toDouble() / source.height, 1.0)
+        val targetW = (source.width * scale).toInt().coerceAtLeast(1)
+        val targetH = (source.height * scale).toInt().coerceAtLeast(1)
+        if (targetW == source.width && targetH == source.height) {
+            return source
+        }
+        var current = source
+        var curW = source.width
+        var curH = source.height
+        while (curW / 2 >= targetW && curH / 2 >= targetH) {
+            val nextW = (curW / 2).coerceAtLeast(targetW)
+            val nextH = (curH / 2).coerceAtLeast(targetH)
+            current = drawBilinearScaled(current, nextW, nextH)
+            curW = nextW
+            curH = nextH
+        }
+        return if (curW == targetW && curH == targetH) {
+            current
+        } else {
+            drawBilinearScaled(current, targetW, targetH)
+        }
+    }
+
+    private fun drawBilinearScaled(src: BufferedImage, width: Int, height: Int): BufferedImage {
+        val dst = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
+        val g = dst.createGraphics()
+        try {
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
+            g.drawImage(src, 0, 0, width, height, null)
+        } finally {
+            g.dispose()
+        }
+        return dst
+    }
+
     /** Default suggested snapshot filename with local timestamp. */
     fun defaultFileName(format: PcSnapshotFormat, epochMillis: Long = System.currentTimeMillis()): String =
         "linkpoint-snapshot-${filenameTimestamp.format(Instant.ofEpochMilli(epochMillis))}.${format.extension}"
@@ -263,25 +311,29 @@ class SnapshotPanel(
         if (busy) return
         busy = true
         val includeHud = showHudCheckBox.isSelected
+        val targetW = previewLabel.width.takeIf { it > 40 } ?: 480
+        val targetH = previewLabel.height.takeIf { it > 40 } ?: 270
         setStatus(PcStrings.desktop("Capturing 3D viewport…"))
         updateActionButtons()
         captureFrame(includeHud) { result ->
             result.onSuccess { snapshot ->
                 scope.launch(Dispatchers.IO) {
                     val preview = runCatching {
-                        PcSnapshotCodec.flipRgbaRowsToBufferedImage(
+                        val fullImg = PcSnapshotCodec.flipRgbaRowsToBufferedImage(
                             rgbaBottomUp = snapshot.rgbaBottomUp,
                             width = snapshot.width,
                             height = snapshot.height,
                             opaqueRgb = true,
                         )
+                        val scaled = PcSnapshotCodec.scalePreviewImage(fullImg, targetW, targetH)
+                        scaled to ImageIcon(scaled)
                     }
                     SwingUtilities.invokeLater {
                         busy = false
-                        preview.onSuccess { img ->
+                        preview.onSuccess { (scaledImg, icon) ->
                             latestSnapshot = snapshot
-                            latestPreviewImage = img
-                            applyPreviewImage(img)
+                            latestPreviewImage = scaledImg
+                            applyPreviewIcon(icon)
                             val hudNote = if (snapshot.includeHud) "HUD shown" else "HUD hidden"
                             setStatus(PcStrings.desktop("Captured ${snapshot.width}×${snapshot.height} ($hudNote)."))
                         }.onFailure { err ->
@@ -305,19 +357,29 @@ class SnapshotPanel(
      * tabs, or from unit tests / preview rendering).
      */
     fun acceptCapturedSnapshot(snapshot: PcCapturedSnapshot) {
+        val targetW = previewLabel.width.takeIf { it > 40 } ?: 480
+        val targetH = previewLabel.height.takeIf { it > 40 } ?: 270
         scope.launch(Dispatchers.IO) {
-            val img = PcSnapshotCodec.flipRgbaRowsToBufferedImage(
-                rgbaBottomUp = snapshot.rgbaBottomUp,
-                width = snapshot.width,
-                height = snapshot.height,
-                opaqueRgb = true,
-            )
+            val preview = runCatching {
+                val fullImg = PcSnapshotCodec.flipRgbaRowsToBufferedImage(
+                    rgbaBottomUp = snapshot.rgbaBottomUp,
+                    width = snapshot.width,
+                    height = snapshot.height,
+                    opaqueRgb = true,
+                )
+                val scaled = PcSnapshotCodec.scalePreviewImage(fullImg, targetW, targetH)
+                scaled to ImageIcon(scaled)
+            }
             SwingUtilities.invokeLater {
-                latestSnapshot = snapshot
-                latestPreviewImage = img
-                applyPreviewImage(img)
-                val hudNote = if (snapshot.includeHud) "HUD shown" else "HUD hidden"
-                setStatus(PcStrings.desktop("Captured ${snapshot.width}×${snapshot.height} ($hudNote)."))
+                preview.onSuccess { (scaledImg, icon) ->
+                    latestSnapshot = snapshot
+                    latestPreviewImage = scaledImg
+                    applyPreviewIcon(icon)
+                    val hudNote = if (snapshot.includeHud) "HUD shown" else "HUD hidden"
+                    setStatus(PcStrings.desktop("Captured ${snapshot.width}×${snapshot.height} ($hudNote)."))
+                }.onFailure { err ->
+                    setStatus(PcStrings.desktop("Snapshot decode failed: ${err.message ?: err.javaClass.simpleName}"))
+                }
                 updateActionButtons()
             }
         }
@@ -416,14 +478,8 @@ class SnapshotPanel(
         }
     }
 
-    private fun applyPreviewImage(img: BufferedImage) {
-        val targetW = previewLabel.width.takeIf { it > 40 } ?: 480
-        val targetH = previewLabel.height.takeIf { it > 40 } ?: 270
-        val scale = minOf(targetW.toDouble() / img.width, targetH.toDouble() / img.height, 1.0)
-        val scaledW = (img.width * scale).toInt().coerceAtLeast(1)
-        val scaledH = (img.height * scale).toInt().coerceAtLeast(1)
-        val scaled = img.getScaledInstance(scaledW, scaledH, Image.SCALE_SMOOTH)
-        previewLabel.icon = ImageIcon(scaled)
+    private fun applyPreviewIcon(icon: ImageIcon) {
+        previewLabel.icon = icon
         previewLabel.text = ""
     }
 

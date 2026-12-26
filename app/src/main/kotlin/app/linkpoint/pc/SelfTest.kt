@@ -33330,6 +33330,200 @@ object SelfTest {
                 !unavailPanel.uploadInventoryButton.isEnabled &&
                 unavailPanel.uploadNoteLabel.text.contains("NewFileAgentInventory") &&
                 capablePanel.canUploadToInventory())
+
+        // 6. Post-process zero-alloc uniform & sun projection scratch helpers, shader invariants, and DoF fallback.
+        val richSettings = app.linkpoint.core.scene.PhotoSettings(
+            depthOfField = app.linkpoint.core.scene.DepthOfFieldSettings(
+                enabled = true,
+                focusDistance = 18f,
+                cocScale = 2.5f,
+                maxCoc = 10f,
+                maxApertureDiameter = 0.04f,
+                ringCount = 3,
+            ),
+            lensFlare = app.linkpoint.core.scene.LensFlareSettings(
+                enabled = true,
+                starburst = false,
+                ghostCount = 6,
+                ghostSpacing = 0.4f,
+                haloThickness = 0.08f,
+                haloRadius = 0.5f,
+                haloThreshold = 0.4f,
+                chromaticAberration = 0.02f,
+            ),
+            vignette = app.linkpoint.core.scene.VignetteSettings(
+                enabled = true,
+                midPoint = 0.6f,
+                roundness = 0.25f,
+                feather = 0.35f,
+                color = Vec3(0.1f, 0.2f, 0.3f),
+            ),
+            blackAndWhite = app.linkpoint.core.scene.BlackAndWhiteSettings(enabled = true),
+        )
+        val scratchU = MutablePostProcessUniforms()
+        val resolvedInto = PcPostProcessPipeline.resolveUniformsInto(richSettings, scratchU)
+        val resolvedImmutable = PcPostProcessPipeline.resolveUniforms(richSettings)
+        val uniformsMatch = resolvedInto === scratchU && resolvedInto.toImmutable() == resolvedImmutable &&
+            resolvedImmutable.dofEnabled && resolvedImmutable.dofRingCount == 3 &&
+            resolvedImmutable.dofMaxCocPixels == 20f && resolvedImmutable.flareGhostCount == 6 &&
+            resolvedImmutable.bwEnabled
+        // Reusing scratchU with default settings overwrites all fields cleanly.
+        val resetInto = PcPostProcessPipeline.resolveUniformsInto(app.linkpoint.core.scene.PhotoSettings.DEFAULT, scratchU)
+        val resetOk = resetInto === scratchU && !scratchU.dofEnabled && !scratchU.flareEnabled &&
+            !scratchU.vignetteEnabled && !scratchU.bwEnabled
+
+        val eye = Vec3(0f, 0f, 10f)
+        val sunDir = floatArrayOf(0f, 1f, 0.4f)
+        val viewMat = Mat4.lookAt(eye, Vec3(0f, 10f, 14f), Vec3(0f, 0f, 1f))
+        val projMat = Mat4.perspective(60f, 16f / 9f, 0.1f, 512f)
+        val sunAlloc = PcPostProcessPipeline.projectSunToScreen(eye, sunDir, viewMat, projMat)
+        val sunScratch = FloatArray(3)
+        val sunInto = PcPostProcessPipeline.projectSunToScreenInto(eye, sunDir, viewMat, projMat, sunScratch)
+        val sunMatch = sunInto === sunScratch &&
+            sunScratch[0] == sunAlloc[0] && sunScratch[1] == sunAlloc[1] && sunScratch[2] == sunAlloc[2] &&
+            sunScratch[2] > 0f
+
+        val dofWarnings = ArrayList<String>()
+        val dofFallbackPipeline = PcPostProcessPipeline(logWarn = { dofWarnings += it })
+        dofFallbackPipeline.enterDofFallback("simulated half-res FBO failure")
+        dofFallbackPipeline.enterDofFallback("second failure should not log again")
+        val shaderContractsOk = PcPostProcessPipeline.POST_VERTEX.contains("layout(location = 0) in vec2 aPos;") &&
+            PcPostProcessPipeline.POST_FRAGMENT.contains("ghostWeight <= 0.001") &&
+            PcPostProcessPipeline.POST_FRAGMENT.contains("uniform sampler2D uDofTex;") &&
+            PcPostProcessPipeline.DOF_SEPARABLE_FRAGMENT.contains("uniform vec2 uDirection;") &&
+            PcPostProcessPipeline.DOF_SEPARABLE_FRAGMENT.contains("uniform float uReadDepth;")
+        check("post-process: zero-alloc scratch uniforms/sun projection, shader invariants, and OnceOnly DoF fallback",
+            uniformsMatch && resetOk && sunMatch &&
+                dofFallbackPipeline.isDofFallbackActive && dofWarnings.size == 1 &&
+                shaderContractsOk)
+
+        // 7. PBO async snapshot readback (N -> N+1), viewport resize safety, sync fallback, and buffer reuse.
+        var fakePboSupported = true
+        var fakeMapReturnsNull = false
+        var fakeNextId = 100
+        var fakeBoundPbo = 0
+        var fakeDeletedPbo = 0
+        var fakePboBacking = ByteArray(0)
+        var fakeAsyncCalls = 0
+        var fakeSyncCalls = 0
+        val fakeGl = object : PcSnapshotGlOps {
+            override fun isPboSupported(): Boolean = fakePboSupported
+            override fun genBuffer(): Int = ++fakeNextId
+            override fun deleteBuffer(bufferId: Int) { fakeDeletedPbo = bufferId }
+            override fun bindPixelPackBuffer(bufferId: Int) { fakeBoundPbo = bufferId }
+            override fun allocatePixelPackBuffer(byteCount: Int) { fakePboBacking = ByteArray(byteCount) }
+            override fun setPackAlignmentOne() {}
+            override fun readPixelsAsyncToBoundPbo(width: Int, height: Int) {
+                fakeAsyncCalls++
+                val count = width * height * 4
+                for (i in 0 until count) {
+                    fakePboBacking[i] = ((i + width) and 0xFF).toByte()
+                }
+            }
+            override fun mapBoundPboReadOnly(): java.nio.ByteBuffer? {
+                if (fakeMapReturnsNull) return null
+                return java.nio.ByteBuffer.wrap(fakePboBacking.copyOf())
+            }
+            override fun unmapBoundPbo(): Boolean = true
+            override fun readPixelsSync(width: Int, height: Int, dst: java.nio.ByteBuffer) {
+                fakeSyncCalls++
+                val count = width * height * 4
+                for (i in 0 until count) {
+                    dst.put(i, ((i * 3 + height) and 0xFF).toByte())
+                }
+            }
+        }
+
+        val readback = PcSnapshotReadback(fakeGl)
+        var frameNResult: Result<PcCapturedSnapshot>? = null
+        readback.captureFrame(4, 2, includeHud = true, stopping = false) { frameNResult = it }
+        val pboQueuedOk = readback.hasInFlightCapture && frameNResult == null &&
+            readback.pboId == 101 && readback.pboCapacityBytes == 32 && fakeBoundPbo == 0 && fakeAsyncCalls == 1
+
+        // Frame N+1: complete Frame N (4x2) before resizing viewport to 6x3.
+        val retryAfterN = readback.completeInFlightIfAny()
+        var frameN1Result: Result<PcCapturedSnapshot>? = null
+        readback.captureFrame(6, 3, includeHud = false, stopping = false) { frameN1Result = it }
+        val retryAfterN1 = readback.completeInFlightIfAny()
+        val snapN = frameNResult?.getOrNull()
+        val snapN1 = frameN1Result?.getOrNull()
+        val pboResizeOk = retryAfterN == null && retryAfterN1 == null &&
+            snapN != null && snapN.width == 4 && snapN.height == 2 && snapN.rgbaBottomUp.size == 32 &&
+            snapN.rgbaBottomUp[0] == 4.toByte() &&
+            snapN1 != null && snapN1.width == 6 && snapN1.height == 3 && snapN1.rgbaBottomUp.size == 72 &&
+            snapN1.rgbaBottomUp[0] == 6.toByte() && readback.pboCapacityBytes == 72
+
+        // Stopping canvas forces immediate sync fallback even when PBO is supported.
+        var stoppingResult: Result<PcCapturedSnapshot>? = null
+        readback.captureFrame(3, 2, includeHud = true, stopping = true) { stoppingResult = it }
+        val stoppingOk = !readback.hasInFlightCapture && stoppingResult?.getOrNull()?.width == 3 && fakeSyncCalls == 1
+
+        // Map failure activates fallback and returns pending capture for sync retry.
+        fakeMapReturnsNull = true
+        var mapFailResult: Result<PcCapturedSnapshot>? = null
+        readback.captureFrame(2, 2, includeHud = false, stopping = false) { mapFailResult = it }
+        val mapFailRetry = readback.completeInFlightIfAny()
+        val mapFailOk = mapFailRetry != null && readback.pboFallbackActive && mapFailResult == null
+        fakeMapReturnsNull = false
+
+        // Release deletes PBO handle and clears capacity.
+        readback.releaseGlResources()
+        val releaseOk = fakeDeletedPbo == 101 && readback.pboId == 0 && readback.pboCapacityBytes == 0
+
+        // PBO unavailable uses reusable direct ByteBuffer across repeated captures.
+        fakePboSupported = false
+        val syncReadback = PcSnapshotReadback(fakeGl)
+        var syncRes1: Result<PcCapturedSnapshot>? = null
+        var syncRes2: Result<PcCapturedSnapshot>? = null
+        syncReadback.captureFrame(4, 4, includeHud = true, stopping = false) { syncRes1 = it }
+        val bufAfterFirst = syncReadback.syncReadBuffer
+        syncReadback.captureFrame(4, 2, includeHud = false, stopping = false) { syncRes2 = it }
+        val bufAfterSecond = syncReadback.syncReadBuffer
+        val syncReuseOk = bufAfterFirst != null && bufAfterFirst.isDirect && bufAfterFirst === bufAfterSecond &&
+            syncRes1?.getOrNull()?.rgbaBottomUp?.size == 64 &&
+            syncRes2?.getOrNull()?.rgbaBottomUp?.size == 32
+        check("snapshot-readback: PBO async N->N+1, resize safety, stopping/unavailable sync fallback with reusable direct ByteBuffer, and GL teardown",
+            pboQueuedOk && pboResizeOk && stoppingOk && mapFailOk && releaseOk && syncReuseOk)
+
+        // 8. Off-EDT preview scaling (progressive bilinear, aspect ratio, no upscaling) & lossless full-res save.
+        val largeImg = java.awt.image.BufferedImage(1920, 1080, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val scaled16x9 = PcSnapshotCodec.scalePreviewImage(largeImg, 480, 270)
+        val wideImg = java.awt.image.BufferedImage(1600, 400, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val scaledWide = PcSnapshotCodec.scalePreviewImage(wideImg, 480, 270)
+        val smallImg = java.awt.image.BufferedImage(100, 50, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val scaledSmall = PcSnapshotCodec.scalePreviewImage(smallImg, 480, 270)
+
+        val fullW = 640
+        val fullH = 360
+        val fullRgba = ByteArray(fullW * fullH * 4) { idx -> if (idx % 4 == 3) -1 else 120 }
+        val fullSnap = PcCapturedSnapshot(fullRgba, fullW, fullH, includeHud = true)
+        unavailPanel.acceptCapturedSnapshot(fullSnap)
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (unavailPanel.previewLabel.icon == null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10L)
+        }
+        val previewIcon = unavailPanel.previewLabel.icon as? javax.swing.ImageIcon
+        val tmpSnapDir = java.nio.file.Files.createTempDirectory("linkpoint-snap-lossless").toFile()
+        val savedPngDimensionsOk = try {
+            val outFile = File(tmpSnapDir, "full.png")
+            val saveLatch = java.util.concurrent.CountDownLatch(1)
+            var savedFile: File? = null
+            unavailPanel.saveSnapshotToFile(outFile, PcSnapshotFormat.PNG) { res ->
+                savedFile = res.getOrNull()
+                saveLatch.countDown()
+            }
+            saveLatch.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            val decoded = savedFile?.let { javax.imageio.ImageIO.read(it) }
+            decoded != null && decoded.width == fullW && decoded.height == fullH
+        } finally {
+            tmpSnapDir.deleteRecursively()
+        }
+        check("snapshot-preview: progressive bilinear off-EDT scaling preserves aspect ratio without upscaling while disk save stays full-res",
+            scaled16x9.width == 480 && scaled16x9.height == 270 &&
+                scaledWide.width == 480 && scaledWide.height == 120 &&
+                scaledSmall === smallImg &&
+                previewIcon != null && previewIcon.iconWidth == 480 && previewIcon.iconHeight == 270 &&
+                savedPngDimensionsOk)
     }
 
     /** Wave 2 parity vectors: Notification Center + wire decoders + DND/debit caution,
