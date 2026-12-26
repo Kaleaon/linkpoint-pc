@@ -493,8 +493,29 @@ class QuickRoutineRunner(
             }
             stopRequested.set(false)
             stopReason = DEFAULT_STOP_REASON
-            activeJob = scope.launch {
+            val firstStep = routine.steps.firstOrNull()
+            if (firstStep != null) {
+                _status.value = QuickRoutineStatus.Running(
+                    routineId = routine.id,
+                    routineName = routine.name,
+                    stepIndex = 1,
+                    totalSteps = routine.steps.size,
+                    stepLabel = firstStep.label,
+                    stepToolName = firstStep.toolName,
+                    triggerSource = triggerSource,
+                )
+            }
+            val job = scope.launch {
                 executeOwned(routine, triggerSource)
+            }
+            activeJob = job
+            job.invokeOnCompletion {
+                synchronized(stateLock) {
+                    if (activeJob === job) {
+                        activeJob = null
+                        runningFlag.set(false)
+                    }
+                }
             }
             return QuickRoutineStartResult.STARTED
         }
@@ -529,11 +550,7 @@ class QuickRoutineRunner(
         stopReason = reason
         stopRequested.set(true)
 
-        val jobToCancel = synchronized(stateLock) {
-            val job = activeJob
-            activeJob = null
-            job
-        }
+        val jobToCancel = synchronized(stateLock) { activeJob }
         jobToCancel?.cancel(CancellationException(reason))
 
         if (wasRunning && currentStatus is QuickRoutineStatus.Running) {
@@ -561,11 +578,7 @@ class QuickRoutineRunner(
         stopReason = KILL_SWITCH_REASON
         stopRequested.set(true)
 
-        val jobToCancel = synchronized(stateLock) {
-            val job = activeJob
-            activeJob = null
-            job
-        }
+        val jobToCancel = synchronized(stateLock) { activeJob }
         jobToCancel?.cancel(CancellationException(KILL_SWITCH_REASON))
         executor.onKillSwitchTriggered()
 
