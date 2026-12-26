@@ -3735,6 +3735,14 @@ class SessionWindow(
         val inventoryActionsAdapter = PcInventoryActionsSessionAdapter(session, outfitsAdapter, http)
         val shareAdapter = PcShareSessionAdapter(session)
         shareSessionAdapter = shareAdapter
+        val sharedThumbnailCache = PcOutfitThumbnailCache().apply { load() }
+        val sharedUploadSession = DesktopCapabilityAssetUploadSession.forViewerSession(session, http)
+        val inventoryAisAdapter = PcInventoryAisSessionAdapter(session, http, sharedThumbnailCache)
+        val sharedThumbnailTextureFetcher = app.linkpoint.core.image.TextureFetcher(
+            http = http,
+            scope = sessionScope,
+            capability = { session.capabilities.value["GetTexture"] },
+        )
 
         val inventory = InventoryPanel(
             session = session,
@@ -3745,6 +3753,9 @@ class SessionWindow(
             actionsSession = inventoryActionsAdapter,
             shareSession = shareAdapter,
             onStatus = { msg -> statusLabel.text = msg },
+            aisSession = inventoryAisAdapter,
+            uploadSession = sharedUploadSession,
+            thumbnailCache = sharedThumbnailCache,
         )
         inventoryPanel = inventory
 
@@ -5356,11 +5367,15 @@ class SessionWindow(
             outfitsSession = outfitsAdapter,
             appearanceSession = appearanceAdapter,
             bomSession = bomAdapter,
+            thumbnailCache = sharedThumbnailCache,
             onFindOriginal = { linkItem ->
                 selectSessionPanel("inventory")
                 inventory.findOriginalAndNavigate(linkItem)
             },
             onStatus = { msg -> statusLabel.text = msg },
+            aisSession = inventoryAisAdapter,
+            uploadSession = sharedUploadSession,
+            textureFetcher = sharedThumbnailTextureFetcher,
         )
         outfitsPanelComp = outfitsPanel
         val offlineGridPanel = PcOfflineCompanionHubPanel(

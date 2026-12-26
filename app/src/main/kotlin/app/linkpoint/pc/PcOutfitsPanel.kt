@@ -1,6 +1,7 @@
 package app.linkpoint.pc
 
 import app.linkpoint.base.Uuid
+import app.linkpoint.core.image.TextureFetcher
 import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.scene.BakedTexture
 import app.linkpoint.core.scene.VisualParam
@@ -43,6 +44,7 @@ import javax.swing.JTable
 import javax.swing.JTextField
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
+import javax.swing.Timer
 import javax.swing.table.AbstractTableModel
 
 /**
@@ -66,6 +68,9 @@ class PcOutfitsPanel(
     private val viewportSnapshotProvider: () -> BufferedImage? = { null },
     private val onFindOriginal: (InventoryItem) -> Unit = {},
     private val onStatus: (String) -> Unit = {},
+    private val aisSession: PcInventoryAisSession? = null,
+    private val uploadSession: PcAssetUploadSession = UnavailablePcAssetUploadSession,
+    private val textureFetcher: TextureFetcher? = null,
 ) : JPanel(BorderLayout()) {
 
     private val panelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -82,7 +87,11 @@ class PcOutfitsPanel(
     private val addOutfitButton = JButton(PcStrings.desktop("Add Outfit"))
     private val pinOutfitButton = JButton(PcStrings.desktop("Pin / Unpin"))
     private val captureThumbButton = JButton(PcStrings.desktop("Capture Thumbnail"))
+    private val changeThumbButton = JButton(PcStrings.desktop("Change Thumbnail…"))
+    private val linkManagerButton = JButton(PcStrings.desktop("Link Manager…"))
     private val refreshLookbookButton = JButton(PcStrings.desktop("Refresh"))
+    private val pendingThumbnailIds = LinkedHashSet<Uuid>()
+    private val thumbnailPollTimer = Timer(250) { pollPendingThumbnails() }
 
     private val contentsTableModel = OutfitContentsTableModel()
     private val contentsTable = JTable(contentsTableModel)
@@ -176,6 +185,7 @@ class PcOutfitsPanel(
     fun isAppearanceSlidersEnabled(): Boolean = appearanceState.slidersEnabled
 
     fun stop() {
+        thumbnailPollTimer.stop()
         panelScope.cancel()
     }
 
@@ -222,6 +232,8 @@ class PcOutfitsPanel(
         leftActions.add(addOutfitButton)
         leftActions.add(pinOutfitButton)
         leftActions.add(captureThumbButton)
+        leftActions.add(changeThumbButton)
+        leftActions.add(linkManagerButton)
         val leftPane = JPanel(BorderLayout(4, 4))
         leftPane.border = BorderFactory.createTitledBorder(PcStrings.desktop("Saved Outfits"))
         leftPane.add(JScrollPane(cardList), BorderLayout.CENTER)
@@ -281,6 +293,41 @@ class PcOutfitsPanel(
                 reportStatus("3D viewport snapshot unavailable — using placeholder card.")
             }
         }
+        changeThumbButton.addActionListener {
+            val card = cardList.selectedValue ?: return@addActionListener
+            val session = aisSession
+            if (session == null) {
+                reportStatus("AISv3 thumbnail session is unavailable.")
+                return@addActionListener
+            }
+            PcChangeThumbnailDialog(
+                owner = SwingUtilities.getWindowAncestor(this),
+                target = PcThumbnailTarget.Folder(card.folder.id, card.folder.name),
+                aisSession = session,
+                uploadSession = uploadSession,
+                thumbnailCache = thumbnailCache,
+                textureFetcher = textureFetcher,
+                viewportSnapshotProvider = viewportSnapshotProvider,
+                onThumbnailChanged = { _, _ -> cardList.repaint() },
+                onStatus = { reportStatus(it) },
+            ).isVisible = true
+        }
+        linkManagerButton.addActionListener {
+            val session = aisSession
+            if (session == null) {
+                reportStatus("AISv3 link manager session is unavailable.")
+                return@addActionListener
+            }
+            val selectedItem = selectedContentRow()?.let { it.resolvedTarget ?: it.entryItem }
+            PcLinkManagerDialog(
+                owner = SwingUtilities.getWindowAncestor(this),
+                aisSession = session,
+                initialTargetItem = selectedItem?.takeIf { !PcFindOriginalLogic.isLink(it) },
+                initialTabIndex = if (selectedItem != null && !PcFindOriginalLogic.isLink(selectedItem)) 0 else 2,
+                onStatus = { reportStatus(it) },
+            ).isVisible = true
+            refreshLookbook()
+        }
 
         itemWearButton.addActionListener { selectedContentRow()?.let { runItemWear(it, replace = true) } }
         itemAddButton.addActionListener { selectedContentRow()?.let { runItemWear(it, replace = false) } }
@@ -331,6 +378,21 @@ class PcOutfitsPanel(
 
     private fun thumbnailForCard(card: PcOutfitCard): BufferedImage {
         thumbnailCache.get(card.folder.id)?.let { return it }
+        val syncedAssetId = thumbnailCache.getAssetId(card.folder.id)
+        val fetcher = textureFetcher
+        if (syncedAssetId != null && fetcher != null) {
+            val decoded = PcChangeThumbnailDialog.decodeFetcherTexture(fetcher, syncedAssetId)
+            if (decoded != null) {
+                val scaled = scaleThumbnail(decoded)
+                thumbnailCache.put(card.folder.id, scaled)
+                return scaled
+            }
+            if (fetcher.failure(syncedAssetId) == null) {
+                fetcher.request(syncedAssetId)
+                pendingThumbnailIds += card.folder.id
+                if (!thumbnailPollTimer.isRunning) thumbnailPollTimer.start()
+            }
+        }
         val img = BufferedImage(120, 68, BufferedImage.TYPE_INT_ARGB)
         val g: Graphics2D = img.createGraphics()
         g.color = if (card.pinned) Color(0x3B, 0x4E, 0x6B) else Color(0x2F, 0x35, 0x42)
@@ -343,6 +405,34 @@ class PcOutfitsPanel(
         g.drawString(initials, 8, 38)
         g.dispose()
         return img
+    }
+
+    private fun pollPendingThumbnails() {
+        val fetcher = textureFetcher ?: run {
+            pendingThumbnailIds.clear()
+            thumbnailPollTimer.stop()
+            return
+        }
+        var updated = false
+        val iter = pendingThumbnailIds.iterator()
+        while (iter.hasNext()) {
+            val folderId = iter.next()
+            val assetId = thumbnailCache.getAssetId(folderId)
+            if (assetId == null) {
+                iter.remove()
+                continue
+            }
+            val decoded = PcChangeThumbnailDialog.decodeFetcherTexture(fetcher, assetId)
+            if (decoded != null) {
+                thumbnailCache.put(folderId, scaleThumbnail(decoded))
+                iter.remove()
+                updated = true
+            } else if (fetcher.failure(assetId) != null) {
+                iter.remove()
+            }
+        }
+        if (pendingThumbnailIds.isEmpty()) thumbnailPollTimer.stop()
+        if (updated) cardList.repaint()
     }
 
     private fun scaleThumbnail(src: BufferedImage): BufferedImage {
@@ -390,6 +480,8 @@ class PcOutfitsPanel(
         addOutfitButton.isEnabled = hasCard
         pinOutfitButton.isEnabled = hasCard
         captureThumbButton.isEnabled = hasCard
+        changeThumbButton.isEnabled = hasCard && aisSession != null
+        linkManagerButton.isEnabled = aisSession != null
     }
 
     private fun selectedContentRow(): PcOutfitContentRow? =

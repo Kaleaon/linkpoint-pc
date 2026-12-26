@@ -11113,6 +11113,7 @@ object SelfTest {
                 "Visible labels update immediately when you click Apply." &&
                 !LANGUAGE_HONEST_LINE.contains("stays in English"))
         runI18nCatalogAndLiveBindingChecks()
+        runPcAisClipboardLinksThumbnailsChecks()
 
         // Unified localization catalog + PcStrings resolver + Swing coverage guardrail.
         run {
@@ -34669,6 +34670,368 @@ object SelfTest {
         } finally {
             PcLocale.removeListener(listener)
             PcStrings.setLanguage(prevLang, "en-US")
+        }
+    }
+
+    /**
+     * PC AISv3 adapter, multi-item session clipboard, reverse/broken link manager,
+     * synced thumbnail cache, and Swing dialog smoke checks.
+     */
+    private fun runPcAisClipboardLinksThumbnailsChecks() {
+        val rootId = Uuid.fromString("10000000-0000-0000-0000-000000000001")
+        val outfitsRootId = Uuid.fromString("10000000-0000-0000-0000-000000000002")
+        val outfitAId = Uuid.fromString("10000000-0000-0000-0000-000000000003")
+        val outfitBId = Uuid.fromString("10000000-0000-0000-0000-000000000004")
+        val clothingId = Uuid.fromString("10000000-0000-0000-0000-000000000005")
+        val subFolderId = Uuid.fromString("10000000-0000-0000-0000-000000000006")
+        val trashId = Uuid.fromString("10000000-0000-0000-0000-000000000007")
+        val cofId = Uuid.fromString("10000000-0000-0000-0000-000000000008")
+        val libRootId = Uuid.fromString("10000000-0000-0000-0000-000000000009")
+
+        val oldBodyId = Uuid.fromString("20000000-0000-0000-0000-000000000001")
+        val newBodyId = Uuid.fromString("20000000-0000-0000-0000-000000000002")
+        val noCopyItemId = Uuid.fromString("20000000-0000-0000-0000-000000000003")
+        val subItemId = Uuid.fromString("20000000-0000-0000-0000-000000000004")
+        val linkToOldBodyA = Uuid.fromString("20000000-0000-0000-0000-000000000010")
+        val linkToOldBodyB = Uuid.fromString("20000000-0000-0000-0000-000000000011")
+        val linkToOldBodyCof = Uuid.fromString("20000000-0000-0000-0000-000000000012")
+        val linkToOldBodyLib = Uuid.fromString("20000000-0000-0000-0000-000000000013")
+        val linkToOldBodyTrash = Uuid.fromString("20000000-0000-0000-0000-000000000014")
+        val chainLinkId = Uuid.fromString("20000000-0000-0000-0000-000000000015")
+        val folderLinkId = Uuid.fromString("20000000-0000-0000-0000-000000000016")
+        val missingTargetLinkId = Uuid.fromString("20000000-0000-0000-0000-000000000017")
+        val zeroTargetLinkId = Uuid.fromString("20000000-0000-0000-0000-000000000018")
+        val trashedItemId = Uuid.fromString("20000000-0000-0000-0000-000000000019")
+        val linkToTrashedId = Uuid.fromString("20000000-0000-0000-0000-000000000020")
+        val texItemId = Uuid.fromString("20000000-0000-0000-0000-000000000021")
+        val texAssetId = Uuid.fromString("30000000-0000-0000-0000-000000000001")
+
+        val folders = linkedMapOf(
+            rootId to InventoryFolder(rootId, null, "My Inventory", 8, 1),
+            outfitsRootId to InventoryFolder(outfitsRootId, rootId, "My Outfits", 48, 1),
+            outfitAId to InventoryFolder(outfitAId, outfitsRootId, "Casual Look", 47, 1),
+            outfitBId to InventoryFolder(outfitBId, outfitsRootId, "Formal Look", 47, 1),
+            clothingId to InventoryFolder(clothingId, rootId, "Clothing", FOLDER_TYPE_CLOTHING, 1),
+            subFolderId to InventoryFolder(subFolderId, clothingId, "Accessories", -1, 1),
+            trashId to InventoryFolder(trashId, rootId, "Trash", FOLDER_TYPE_TRASH, 1),
+            cofId to InventoryFolder(cofId, rootId, "Current Outfit", FOLDER_TYPE_CURRENT_OUTFIT, 1),
+            libRootId to InventoryFolder(libRootId, null, "Library", -1, 1),
+        )
+
+        val oldBody = InventoryItem(oldBodyId, clothingId, "Mesh Body v1", PcInventoryActionLogic.ASSET_CLOTHING, 18, "Old body", Uuid.fromString("30000000-0000-0000-0000-000000000010"), ownerMask = PERM_COPY or PERM_MODIFY)
+        val newBody = InventoryItem(newBodyId, clothingId, "Mesh Body v2", PcInventoryActionLogic.ASSET_CLOTHING, 18, "Updated body", Uuid.fromString("30000000-0000-0000-0000-000000000011"), ownerMask = PERM_COPY or PERM_MODIFY)
+        val noCopyItem = InventoryItem(noCopyItemId, clothingId, "Unique Ring", PcInventoryActionLogic.ASSET_OBJECT, 6, "No-copy ring", Uuid.fromString("30000000-0000-0000-0000-000000000012"), ownerMask = PERM_TRANSFER)
+        val subItem = InventoryItem(subItemId, subFolderId, "Scarf", PcInventoryActionLogic.ASSET_CLOTHING, 18, "Silk scarf", Uuid.fromString("30000000-0000-0000-0000-000000000013"), ownerMask = PERM_COPY)
+        val trashedItem = InventoryItem(trashedItemId, trashId, "Old Hat", PcInventoryActionLogic.ASSET_OBJECT, 6, "", Uuid.fromString("30000000-0000-0000-0000-000000000014"), ownerMask = PERM_COPY)
+        val texItem = InventoryItem(texItemId, clothingId, "Cover Photo", PcInventoryActionLogic.ASSET_TEXTURE, 0, "Outfit cover", texAssetId, ownerMask = PERM_COPY)
+
+        val linkA = InventoryItem(linkToOldBodyA, outfitAId, "Mesh Body v1", ASSET_LINK, 18, "@40", oldBodyId)
+        val linkB = InventoryItem(linkToOldBodyB, outfitBId, "Mesh Body v1", ASSET_LINK, 18, "@52", oldBodyId)
+        val linkCof = InventoryItem(linkToOldBodyCof, cofId, "Mesh Body v1", ASSET_LINK, 18, "@40", oldBodyId)
+        val linkLib = InventoryItem(linkToOldBodyLib, libRootId, "Mesh Body v1", ASSET_LINK, 18, "@40", oldBodyId)
+        val linkTrash = InventoryItem(linkToOldBodyTrash, trashId, "Mesh Body v1", ASSET_LINK, 18, "@40", oldBodyId)
+        val chainLink = InventoryItem(chainLinkId, outfitAId, "Chained Body", ASSET_LINK, 18, "", linkToOldBodyA)
+        val folderLink = InventoryItem(folderLinkId, outfitAId, "Folder Link", ASSET_LINK_FOLDER, 25, "", outfitBId)
+        val missingTargetLink = InventoryItem(missingTargetLinkId, outfitAId, "Missing Shirt", ASSET_LINK, 18, "", Uuid.fromString("99999999-0000-0000-0000-000000000099"))
+        val zeroTargetLink = InventoryItem(zeroTargetLinkId, outfitBId, "Zero Link", ASSET_LINK, 18, "", Uuid.ZERO)
+        val linkToTrashed = InventoryItem(linkToTrashedId, outfitBId, "Trashed Hat Link", ASSET_LINK, 6, "", trashedItemId)
+
+        val invState = app.linkpoint.core.model.InventoryState(
+            rootId = rootId,
+            folders = folders,
+            items = mapOf(
+                clothingId to listOf(oldBody, newBody, noCopyItem, texItem),
+                subFolderId to listOf(subItem),
+                trashId to listOf(trashedItem, linkTrash),
+                outfitAId to listOf(linkA, chainLink, folderLink, missingTargetLink),
+                outfitBId to listOf(linkB, zeroTargetLink, linkToTrashed),
+                cofId to listOf(linkCof),
+                libRootId to listOf(linkLib),
+            ),
+            loaded = folders.keys,
+        )
+
+        // 1. PcInventoryClipboard tests
+        val clipboard = PcInventoryClipboard()
+        val captured = clipboard.captureSelection(invState, listOf(oldBody, noCopyItem, subItem, chainLink, folderLink, trashedItem))
+        check("clipboard: captures eligible items and skips AT_LINK_FOLDER and Trash items", captured == 4 && clipboard.size == 4)
+
+        val copyEntries = PcInventoryClipboardPolicy.pasteCopyEntries(invState, clipboard.entries)
+        check("clipboard: pasteCopyEntries enforces PERM_COPY and skips links",
+            copyEntries.map { it.itemId }.toSet() == setOf(oldBodyId, subItemId))
+
+        val linkPayloads = PcInventoryClipboardPolicy.pasteLinkPayloads(invState, clipboard.entries)
+        check("clipboard: pasteLinkPayloads unwraps link chains and deduplicates by target UUID",
+            linkPayloads.map { it.linkedId } == listOf(oldBodyId, noCopyItemId, subItemId))
+
+        check("clipboard: destination guards allow personal folders and block Library, Trash, and COF",
+            PcInventoryClipboardPolicy.canReceivePaste(invState, outfitAId) &&
+                !PcInventoryClipboardPolicy.canReceivePaste(invState, libRootId) &&
+                !PcInventoryClipboardPolicy.canReceivePaste(invState, trashId) &&
+                !PcInventoryClipboardPolicy.canReceivePaste(invState, cofId))
+
+        val prunedItems = clipboard.pruneOnItemsDeleted(listOf(noCopyItemId))
+        check("clipboard: pruneOnItemsDeleted removes only affected entries", prunedItems == 1 && clipboard.size == 3)
+
+        val prunedFolder = clipboard.pruneOnFolderDeleted(invState, clothingId)
+        check("clipboard: pruneOnFolderDeleted prunes items in deleted folder and descendants",
+            prunedFolder == 2 && clipboard.entries.map { it.itemId } == listOf(chainLinkId))
+
+        clipboard.clear()
+        check("clipboard: clear empties session clipboard on logout", clipboard.isEmpty)
+
+        // 2. PcAisProtocol & PcAisInventoryClient tests
+        val createdLinkUuid1 = Uuid.fromString("40000000-0000-0000-0000-000000000001")
+        val createdLinkUuid2 = Uuid.fromString("40000000-0000-0000-0000-000000000002")
+        val linkXml = PcAisProtocol.buildCreateLinksXml(
+            listOf(PcAisLinkCreateSpec(oldBodyId, ASSET_LINK, 18, "Mesh Body v1", "@40")),
+        )
+        val parsedLinkReq = Llsd.parseXml(linkXml).asLlsdMap()
+        val parsedLinksArr = parsedLinkReq?.get("links").asLlsdList()
+        check("aisv3: buildCreateLinksXml encodes links array with linked_id, type, inv_type, name, desc",
+            parsedLinksArr?.size == 1 && parsedLinksArr[0].asLlsdMap()?.get("linked_id") == oldBodyId &&
+                parsedLinksArr[0].asLlsdMap()?.get("desc") == "@40")
+
+        val replyXml = Llsd.toXml(mapOf("_created_items" to listOf(Uuid.ZERO, createdLinkUuid1, createdLinkUuid2)))
+        val parsedCreated = PcAisProtocol.parseCreatedLinkIds(replyXml.encodeToByteArray())
+        check("aisv3: parseCreatedLinkIds rejects Uuid.ZERO and returns valid created UUIDs",
+            parsedCreated == listOf(createdLinkUuid1, createdLinkUuid2))
+
+        val bomSentinel = PcAisProtocol.BOM_SENTINEL_TEXTURE_IDS.first()
+        val blankTex = Uuid.fromString("5748decc-f629-461c-9a36-a35a221fe21f")
+        check("aisv3: normalizeThumbnailAssetId masks BoM sentinels and ZERO while preserving blank texture",
+            PcAisProtocol.normalizeThumbnailAssetId(bomSentinel) == null &&
+                PcAisProtocol.normalizeThumbnailAssetId(Uuid.ZERO) == null &&
+                PcAisProtocol.normalizeThumbnailAssetId(blankTex) == blankTex)
+
+        val thumbPatchXml = PcAisProtocol.buildThumbnailPatchXml(texAssetId)
+        check("aisv3: thumbnail PATCH XML round-trips through parseLlsdThumbnailId",
+            PcAisProtocol.parseLlsdThumbnailId(Llsd.parseXml(thumbPatchXml).asLlsdMap()) == texAssetId)
+
+        val clearThumbXml = PcAisProtocol.buildThumbnailPatchXml(bomSentinel)
+        check("aisv3: BoM sentinel thumbnail PATCH encodes Uuid.ZERO and parses as cleared (null)",
+            PcAisProtocol.parseLlsdThumbnailId(Llsd.parseXml(clearThumbXml).asLlsdMap()) == null)
+
+        val recordedRequests = ArrayList<Triple<String, String, String>>()
+        val fakeAisHttp = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                HttpResponse(404, ByteArray(0))
+
+            override suspend fun post(
+                url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int,
+            ): HttpResponse {
+                recordedRequests += Triple("POST", url, body.decodeToString())
+                return HttpResponse(200, Llsd.toXml(mapOf("_created_items" to listOf(createdLinkUuid1))).encodeToByteArray())
+            }
+
+            override suspend fun request(
+                method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int,
+            ): HttpResponse {
+                recordedRequests += Triple(method, url, body?.decodeToString().orEmpty())
+                return when (method) {
+                    "DELETE" -> HttpResponse(410, ByteArray(0))
+                    "PATCH" -> HttpResponse(200, ByteArray(0))
+                    else -> HttpResponse(405, ByteArray(0))
+                }
+            }
+        }
+        val aisClient = PcAisInventoryClient(
+            http = fakeAisHttp,
+            isConnected = { true },
+            aisCapUrl = { "https://sim.example.test/cap/ais3/" },
+        )
+        val aisFlowOk = kotlinx.coroutines.runBlocking {
+            val batch = aisClient.createLinksBatch(outfitAId, listOf(PcAisLinkCreateSpec(newBodyId, ASSET_LINK, 18, "Mesh Body v2", "@40")))
+            val deleted = aisClient.deleteItem(linkToOldBodyA)
+            val catThumb = aisClient.updateCategoryThumbnail(outfitAId, texAssetId)
+            val itemThumb = aisClient.updateItemThumbnail(oldBodyId, null)
+            batch.createdIds == listOf(createdLinkUuid1) &&
+                deleted &&
+                catThumb == texAssetId &&
+                itemThumb == null &&
+                recordedRequests.size == 4 &&
+                recordedRequests[0].first == "POST" && recordedRequests[0].second.contains("/category/$outfitAId?tid=") &&
+                recordedRequests[1].first == "DELETE" && recordedRequests[1].second.endsWith("/item/$linkToOldBodyA") &&
+                recordedRequests[2].first == "PATCH" && recordedRequests[2].second.endsWith("/category/$outfitAId") &&
+                recordedRequests[3].first == "PATCH" && recordedRequests[3].second.endsWith("/item/$oldBodyId")
+        }
+        check("aisv3: PcAisInventoryClient executes POST links, DELETE (410 Gone), and PATCH category/item thumbnails", aisFlowOk)
+
+        val missingCapClient = PcAisInventoryClient(http = fakeAisHttp, isConnected = { true }, aisCapUrl = { null })
+        val capErrorOk = kotlinx.coroutines.runBlocking {
+            runCatching { missingCapClient.updateItemThumbnail(oldBodyId, texAssetId) }.exceptionOrNull() is PcAisCapabilityUnavailableException
+        }
+        check("aisv3: missing InventoryAPIv3 capability throws PcAisCapabilityUnavailableException", capErrorOk)
+
+        var patchFallbackUsed = false
+        val unsupportedPatchHttp = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse = HttpResponse(404, ByteArray(0))
+            override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse = HttpResponse(200, ByteArray(0))
+            override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                throw UnsupportedOperationException("HttpURLConnection cannot send PATCH")
+        }
+        val fallbackClient = PcAisInventoryClient(
+            http = unsupportedPatchHttp,
+            isConnected = { true },
+            aisCapUrl = { "https://sim.example.test/cap/ais3" },
+            patchFallback = { _, _, _, _, _ ->
+                patchFallbackUsed = true
+                HttpResponse(200, ByteArray(0))
+            },
+        )
+        val fallbackOk = kotlinx.coroutines.runBlocking {
+            fallbackClient.updateCategoryThumbnail(outfitAId, texAssetId) == texAssetId && patchFallbackUsed
+        }
+        check("aisv3: PATCH falls back cleanly when Http.request throws UnsupportedOperationException", fallbackOk)
+
+        // 3. PcInventoryLinkScanner & PcInventoryLinkManagerCoordinator tests
+        val foundReverse = PcInventoryLinkScanner.findAllLinks(invState, oldBodyId)
+        check("link manager: findAllLinks skips COF, Library, and Trash",
+            foundReverse.map { it.linkItem.id }.toSet() == setOf(linkToOldBodyA, linkToOldBodyB))
+
+        val brokenIncomplete = PcInventoryLinkScanner.findBrokenLinks(invState, PcBrokenLinkScope.MY_OUTFITS, crawlComplete = false)
+        check("link manager: crawlComplete=false never flags TARGET_MISSING",
+            brokenIncomplete.none { it.reason == PcBrokenLinkReason.TARGET_MISSING } &&
+                brokenIncomplete.any { it.linkItem.id == zeroTargetLinkId && it.reason == PcBrokenLinkReason.ZERO_TARGET_ID } &&
+                brokenIncomplete.any { it.linkItem.id == linkToTrashedId && it.reason == PcBrokenLinkReason.TARGET_IN_TRASH })
+
+        val brokenComplete = PcInventoryLinkScanner.findBrokenLinks(invState, PcBrokenLinkScope.MY_OUTFITS, crawlComplete = true)
+        check("link manager: crawlComplete=true flags TARGET_MISSING alongside ZERO and TARGET_IN_TRASH",
+            brokenComplete.any { it.linkItem.id == missingTargetLinkId && it.reason == PcBrokenLinkReason.TARGET_MISSING })
+
+        check("link manager: PcWearableLayerToken preserves @<type><layer> tokens",
+            PcWearableLayerToken.preserveLayerToken("@40", "Updated body") == "Updated body @40" &&
+                PcWearableLayerToken.preserveLayerToken("@52", "") == "@52")
+
+        val opLog = ArrayList<String>()
+        val createdPayloadsLog = ArrayList<PcInventoryPasteLinkPayload>()
+        var failCreateForFolder: Uuid? = null
+        val fakeAisSession = object : PcInventoryAisSession {
+            override val connected: Boolean = true
+            override val hasAisCapability: Boolean = true
+            override val inventory: app.linkpoint.core.model.InventoryState = invState
+
+            override suspend fun copyItemsBatch(itemIds: List<Uuid>, targetFolderId: Uuid): Result<PcBatchCopyResult> =
+                Result.success(PcBatchCopyResult(itemIds.size))
+
+            override suspend fun createLinksBatch(
+                targetFolderId: Uuid, payloads: List<PcInventoryPasteLinkPayload>,
+            ): Result<PcBatchLinkResult> {
+                opLog += "create:$targetFolderId"
+                if (failCreateForFolder == targetFolderId) {
+                    return Result.failure(IllegalStateException("Simulated AISv3 error"))
+                }
+                createdPayloadsLog += payloads
+                return Result.success(PcBatchLinkResult(payloads.map { Uuid.random() }, payloads.size))
+            }
+
+            override suspend fun deleteLinksBatch(linkIds: List<Uuid>): Result<PcBatchDeleteResult> {
+                opLog += "delete:${linkIds.joinToString(",")}"
+                return Result.success(PcBatchDeleteResult(linkIds))
+            }
+
+            override suspend fun updateItemThumbnail(itemId: Uuid, thumbnailAssetId: Uuid?): Result<Uuid?> =
+                Result.success(PcAisProtocol.normalizeThumbnailAssetId(thumbnailAssetId))
+
+            override suspend fun updateFolderThumbnail(folderId: Uuid, thumbnailAssetId: Uuid?): Result<Uuid?> =
+                Result.success(PcAisProtocol.normalizeThumbnailAssetId(thumbnailAssetId))
+
+            override suspend fun fetchFolder(folderId: Uuid) = Unit
+        }
+
+        val coordinator = PcInventoryLinkManagerCoordinator(fakeAisSession)
+        val entriesWithExcluded = foundReverse + PcLinkEntry(linkCof, cofId, "Current Outfit", "Current Outfit", oldBodyId)
+        val replaceRes = kotlinx.coroutines.runBlocking {
+            coordinator.replaceLinks(entriesWithExcluded, newBody)
+        }
+        check("link manager: replaceLinks skips COF, creates before deleting, and preserves wearable tokens",
+            replaceRes.succeeded == 2 && replaceRes.skipped == 1 && replaceRes.failed == 0 &&
+                opLog.size == 4 &&
+                opLog[0].startsWith("create:") && opLog[1].startsWith("delete:") &&
+                opLog[2].startsWith("create:") && opLog[3].startsWith("delete:") &&
+                createdPayloadsLog.any { it.description.contains("@40") } &&
+                createdPayloadsLog.any { it.description.contains("@52") })
+
+        opLog.clear()
+        failCreateForFolder = outfitAId
+        val failReplaceRes = kotlinx.coroutines.runBlocking {
+            coordinator.replaceLinks(foundReverse, newBody)
+        }
+        check("link manager: failed link creation never deletes old links in that folder",
+            failReplaceRes.failed == 1 && failReplaceRes.succeeded == 1 &&
+                opLog.none { it.contains(linkToOldBodyA.toString()) })
+        failCreateForFolder = null
+
+        val cancelRes = kotlinx.coroutines.runBlocking {
+            coordinator.deleteBrokenLinks(brokenComplete, isCancelled = { true })
+        }
+        check("link manager: deleteBrokenLinks honors cancellation", cancelRes.cancelled && cancelRes.succeeded == 0)
+
+        // 4. PcOutfitThumbnailCache persistence + BoM sentinel masking
+        val thumbDir = java.nio.file.Files.createTempDirectory("linkpoint-thumb-cache-test").toFile()
+        try {
+            val cacheA = PcOutfitThumbnailCache()
+            cacheA.putAssetId(outfitAId, texAssetId)
+            cacheA.putAssetId(outfitBId, bomSentinel) // masked to cleared
+            check("thumbnail cache: stores valid asset UUID and masks BoM sentinel",
+                cacheA.getAssetId(outfitAId) == texAssetId && cacheA.getAssetId(outfitBId) == null)
+            cacheA.save(thumbDir)
+            val cacheB = PcOutfitThumbnailCache()
+            val loadedCount = cacheB.load(thumbDir)
+            check("thumbnail cache: atomic persistence round-trips synced asset UUIDs",
+                loadedCount == 1 && cacheB.getAssetId(outfitAId) == texAssetId)
+        } finally {
+            thumbDir.deleteRecursively()
+        }
+
+        // 5. Fake-adapter Swing smoke tests for PcLinkManagerDialog and PcChangeThumbnailDialog
+        if (!java.awt.GraphicsEnvironment.isHeadless()) {
+            var swingOk = false
+            javax.swing.SwingUtilities.invokeAndWait {
+                val linkDlg = PcLinkManagerDialog(
+                    owner = null,
+                    aisSession = fakeAisSession,
+                    initialTargetItem = oldBody,
+                )
+                linkDlg.triggerBrokenScanForTest(PcBrokenLinkScope.MY_OUTFITS, crawlComplete = true)
+                val linkCountsOk = linkDlg.findLinksRowCountForTest() == 2 && linkDlg.brokenLinksRowCountForTest() == 3
+                linkDlg.dispose()
+
+                var uploadCalled = false
+                val fakeUpload = object : PcAssetUploadSession {
+                    override fun hasUploadCapability(): Boolean = true
+                    override suspend fun uploadTexture(
+                        name: String, imageBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int,
+                    ): java.util.UUID {
+                        uploadCalled = true
+                        return java.util.UUID.fromString(texAssetId.toString())
+                    }
+                    override suspend fun uploadMeshModel(name: String, llMeshBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int): java.util.UUID = throw UnsupportedOperationException()
+                    override suspend fun uploadSoundAsset(name: String, wavBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int): java.util.UUID = throw UnsupportedOperationException()
+                    override suspend fun uploadAnimationAsset(name: String, animBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int): java.util.UUID = throw UnsupportedOperationException()
+                    override suspend fun uploadMaterialAsset(name: String, gltfMaterialBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int): java.util.UUID = throw UnsupportedOperationException()
+                    override suspend fun uploadNotecardAsset(name: String, notecardBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int): java.util.UUID = throw UnsupportedOperationException()
+                    override suspend fun uploadScriptAsset(name: String, scriptBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int): java.util.UUID = throw UnsupportedOperationException()
+                }
+                var feePromptCount = 0
+                val thumbDlg = PcChangeThumbnailDialog(
+                    owner = null,
+                    target = PcThumbnailTarget.Folder(outfitAId, "Casual Look"),
+                    aisSession = fakeAisSession,
+                    uploadSession = fakeUpload,
+                    confirmUploadFee = { fee, _ ->
+                        feePromptCount++
+                        fee == 10 && false // reject to verify guardrail blocks upload
+                    },
+                )
+                val dummyImg = java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+                thumbDlg.uploadImageForTest(dummyImg, "test snapshot")
+                val feeGuardOk = feePromptCount == 1 && !uploadCalled
+                thumbDlg.dispose()
+
+                swingOk = linkCountsOk && feeGuardOk
+            }
+            check("swing smoke: PcLinkManagerDialog and PcChangeThumbnailDialog fee guardrail work with fake adapters", swingOk)
         }
     }
 }
