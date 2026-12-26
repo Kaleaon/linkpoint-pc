@@ -62,12 +62,6 @@ data class PcOfflineAccountKey(
     fun displayLabel(): String = "$accountName — $gridLabel"
 }
 
-enum class PcOfflineHubTab {
-    CHAT_LOGS,
-    LANDMARKS,
-    OUTFITS,
-}
-
 data class PcOfflineConnectHandoffRequest(
     val gridKey: String,
     val accountName: String,
@@ -104,7 +98,7 @@ object PcOfflineSnapshotCodec {
 }
 
 class PcOfflineLandmarkStore(
-    private val rootDir: File = File(File(System.getProperty("user.dir")), "offline_cache"),
+    private val rootDir: File = AppDataPaths.file("offline_cache"),
 ) {
     fun fileFor(gridKey: String, accountName: String): File {
         val safe = PcChatLogStore.sanitizeKey("${gridKey.trim()}_${accountName.trim()}")
@@ -166,7 +160,7 @@ class PcOfflineLandmarkStore(
 }
 
 class PcOfflineOutfitStore(
-    private val rootDir: File = File(File(System.getProperty("user.dir")), "offline_cache"),
+    private val rootDir: File = AppDataPaths.file("offline_cache"),
 ) {
     fun fileFor(gridKey: String, accountName: String): File {
         val safe = PcChatLogStore.sanitizeKey("${gridKey.trim()}_${accountName.trim()}")
@@ -231,7 +225,7 @@ class PcOfflineOutfitStore(
  * per-grid isolation across Chat Logs, Landmarks, and Outfits.
  */
 class PcOfflineCompanionRepository(
-    private val chatLogStore: PcChatLogStore = PcChatLogStore(File(File(System.getProperty("user.dir")), "chat_logs")),
+    private val chatLogStore: PcChatLogStore = PcChatLogStore(AppDataPaths.file("chat_logs")),
     private val landmarkStore: PcOfflineLandmarkStore = PcOfflineLandmarkStore(),
     private val outfitStore: PcOfflineOutfitStore = PcOfflineOutfitStore(),
 ) {

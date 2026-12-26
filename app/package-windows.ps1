@@ -194,7 +194,12 @@ foreach ($requiredMod in @("java.desktop", "jdk.crypto.ec", "java.xml", "java.ne
     --main-jar linkpoint-pc.jar `
     --main-class app.linkpoint.pc.MainKt `
     --java-options "-Duser.dir=`$APPDIR\.." `
-    --java-options "-Djava.library.path=`$APPDIR;`$APPDIR\.." `
+    --java-options "-Djava.io.tmpdir=`$APPDIR\..\tmp\natives" `
+    --java-options "-Dorg.lwjgl.librarypath=`$APPDIR\natives" `
+    --java-options "-Dorg.lwjgl.system.SharedLibraryExtractPath=`$APPDIR\..\tmp\natives" `
+    --java-options "-Djna.boot.library.path=`$APPDIR\natives" `
+    --java-options "-Djna.tmpdir=`$APPDIR\..\tmp\natives" `
+    --java-options "-Djava.library.path=`$APPDIR\natives;`$APPDIR;`$APPDIR\.." `
     --java-options "-Xshare:auto" `
     --java-options "-XX:SharedArchiveFile=`$APPDIR\linkpoint-pc.jsa" `
     --vendor "Linkpoint" `
@@ -205,12 +210,48 @@ if (-not (Test-Path $appExe)) { throw "LinkpointPC.exe was not produced" }
 $packagedXinputDll = Join-Path $ImageDir "app\linkpoint-xinput.dll"
 if (-not (Test-Path $packagedXinputDll)) { throw "Packaged app\linkpoint-xinput.dll was not produced" }
 
+# Pre-extract Windows x64 native DLLs from LWJGL 3.3.6 and JNA 5.15.0 JARs
+# into app\natives\ so runtime launches load signed binaries directly without
+# extracting unsigned DLLs into OS %TEMP%.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$packagedAppDir = Join-Path $ImageDir "app"
+$packagedNativesDir = Join-Path $packagedAppDir "natives"
+New-Item -ItemType Directory -Force $packagedNativesDir | Out-Null
+
+$nativeExtractions = @(
+    @{ Jar = "lwjgl-3.3.6-natives-windows.jar"; Entry = "windows/x64/org/lwjgl/lwjgl.dll"; Target = "lwjgl.dll" },
+    @{ Jar = "lwjgl-opengl-3.3.6-natives-windows.jar"; Entry = "windows/x64/org/lwjgl/opengl/lwjgl_opengl.dll"; Target = "lwjgl_opengl.dll" },
+    @{ Jar = "lwjgl-openal-3.3.6-natives-windows.jar"; Entry = "windows/x64/org/lwjgl/openal/OpenAL.dll"; Target = "OpenAL.dll" },
+    @{ Jar = "lwjgl-stb-3.3.6-natives-windows.jar"; Entry = "windows/x64/org/lwjgl/stb/lwjgl_stb.dll"; Target = "lwjgl_stb.dll" },
+    @{ Jar = "jna-5.15.0.jar"; Entry = "com/sun/jna/win32-x86-64/jnidispatch.dll"; Target = "jnidispatch.dll" }
+)
+foreach ($spec in $nativeExtractions) {
+    $jarPath = Join-Path $packagedAppDir $spec.Jar
+    if (-not (Test-Path $jarPath)) {
+        throw "Expected native dependency JAR not found in packaged app dir: $jarPath"
+    }
+    $destPath = Join-Path $packagedNativesDir $spec.Target
+    $jarArchive = [System.IO.Compression.ZipFile]::OpenRead($jarPath)
+    try {
+        $entry = $jarArchive.GetEntry($spec.Entry)
+        if ($null -eq $entry) {
+            throw "Expected native DLL entry '$($spec.Entry)' not found in $($spec.Jar)"
+        }
+        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destPath, $true)
+    } finally {
+        $jarArchive.Dispose()
+    }
+    if (-not (Test-Path $destPath) -or (Get-Item $destPath).Length -le 0) {
+        throw "Extracted native DLL is missing or empty: $destPath"
+    }
+    Write-Host "Extracted native DLL: app\natives\$($spec.Target) from $($spec.Jar)"
+}
+
 # Generate a deterministic, install-path-portable static AppCDS archive
 # (app\linkpoint-pc.jsa) using the packaged trimmed runtime so cold launches
 # map pre-verified JDK/Swing/XML/TLS classes regardless of install directory.
 $packagedJava = Join-Path $ImageDir "runtime\bin\java.exe"
 if (-not (Test-Path $packagedJava)) { throw "Packaged runtime\bin\java.exe not found" }
-$packagedAppDir = Join-Path $ImageDir "app"
 $cdsClasspath = (Get-ChildItem $packagedAppDir -Filter "*.jar" | Sort-Object Name | ForEach-Object { $_.FullName }) -join ";"
 $rawClassList = Join-Path $CdsWorkDir "classes-raw.lst"
 $filteredClassList = Join-Path $CdsWorkDir "classes.lst"
@@ -261,10 +302,14 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Host "AppCDS archive ready: $cdsArchivePath ($([math]::Round((Get-Item $cdsArchivePath).Length / 1MB, 2)) MB, $($portableClasses.Count) classes)"
 
-# Sign LinkpointPC.exe and linkpoint-xinput.dll before packaging the portable
-# and updater zips so both distribution archives carry signed binaries.
+# Sign LinkpointPC.exe, linkpoint-xinput.dll, and every extracted native DLL
+# in app\natives\ before packaging the portable and updater zips so both
+# distribution archives carry signed binaries.
 Invoke-AuthenticodeSign -FilePath $appExe @SignParams
 Invoke-AuthenticodeSign -FilePath $packagedXinputDll @SignParams
+foreach ($nativeDll in (Get-ChildItem -Path $packagedNativesDir -Filter "*.dll" | Sort-Object Name)) {
+    Invoke-AuthenticodeSign -FilePath $nativeDll.FullName @SignParams
+}
 
 # Fallback launcher: prefer the exe; the old jre path stays for
 # installs that predate the exe layout. Includes a pre-launch recovery
@@ -306,7 +351,8 @@ exit /b 1
 :launch
 if exist "LinkpointPC.exe" (start "" "LinkpointPC.exe" %* & exit /b 0)
 if exist "jre\bin\javaw.exe" (
-  start "" "jre\bin\javaw.exe" "-Djava.library.path=app;." -cp "app\linkpoint-pc.jar;app\lib\*" app.linkpoint.pc.MainKt %*
+  if not exist "tmp\natives" mkdir "tmp\natives"
+  start "" "jre\bin\javaw.exe" "-Djava.io.tmpdir=%~dp0tmp\natives" "-Dorg.lwjgl.librarypath=%~dp0app\natives" "-Dorg.lwjgl.system.SharedLibraryExtractPath=%~dp0tmp\natives" "-Djna.boot.library.path=%~dp0app\natives" "-Djna.tmpdir=%~dp0tmp\natives" "-Djava.library.path=%~dp0app\natives;%~dp0app;%~dp0." -cp "app\linkpoint-pc.jar;app\lib\*" app.linkpoint.pc.MainKt %*
   exit /b 0
 )
 echo LinkpointPC.exe not found next to this file.
@@ -452,8 +498,8 @@ foreach ($kv in $sizeReport.metrics.GetEnumerator()) {
     if ($null -eq $rule) { continue }
     $baseline = [double]$rule.baseline
     $tolPct = [double]$rule.tolerance_pct
-    $minBudget = if ($null -ne $rule.min_budget) { [double]$rule.min_budget } else { 0.0 }
-    $limit = [Math]::Max($baseline * (1.0 + ($tolPct / 100.0)), $minBudget)
+    $maxJitter = if ($null -ne $rule.max_jitter_ms) { [double]$rule.max_jitter_ms } else { 0.0 }
+    $limit = $baseline * (1.0 + ($tolPct / 100.0)) + $maxJitter
     if ($measured -gt $limit) {
         $sizeViolations.Add("${metric}: measured ${measured} MB exceeds budget $([Math]::Round($limit, 3)) MB (baseline ${baseline} MB, +${tolPct}%)")
     } else {

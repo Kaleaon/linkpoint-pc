@@ -185,12 +185,13 @@ textures only.
 
 Same file names as the bridge (`render-settings-<slug>.txt`,
 `render-exceptions-<slug>.txt`, same slug as the blacklist /
-viewer-mode stores). The home is open (O-M62-2): the bridge
-writes next to the app (`user.dir`); the U-56 follow-up
-(O-M61-2) already asks whether the native shell should use
-ApplicationData instead. One install, one set of files — the
-decision must cover viewer-mode + render-settings + exceptions
-together, not one file at a time.
+viewer-mode stores). Resolved (O-M62-2 / O-M61-2 closed): both the
+bridge and the WinUI 3 shell store these files relative to the
+executable directory (parent directory of `LinkpointWinUI.exe` via
+`GetModuleFileNameW`, governed by `docs/WINUI-TRANSITION-CONTRACT.md`
+and `PortableStoragePolicy.h`). One portable folder, one set of
+files covering viewer-mode, render-settings, and exceptions
+together.
 
 ## §7 — What is NOT in this chunk
 
@@ -218,8 +219,9 @@ together, not one file at a time.
 ## §8 — Open items
 
 - O-M62-1: C-ABI `lp_render_*` names — proposed-only (see §7).
-- O-M62-2: file home — next-to-app vs ApplicationData, shared
-  with O-M61-2 (one decision for all per-account files).
+- O-M62-2: **Closed** — file home resolved to executable-relative
+  storage beside `LinkpointWinUI.exe` (shared with O-M61-2,
+  `docs/WINUI-TRANSITION-CONTRACT.md`, `PortableStoragePolicy.h`).
 - O-M62-3: the imposter billboard — real Filament billboard vs
   the bridge's full-marker fallback (the fallback must NOT
   become the native design).

@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build-diagnostics-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: windows-latest
@@ -27,27 +31,52 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - name: Cache LWJGL dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: diagnostics/deps
+          key: ${{ runner.os }}-diagnostics-deps-${{ hashFiles('app/deps.sha256') }}
+
       - name: Fetch LWJGL dependencies (pinned in app/deps.sha256)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force diagnostics/deps | Out-Null
-          $wanted = @("lwjgl-3.3.6.jar","lwjgl-3.3.6-natives-windows.jar",
-            "lwjgl-opengl-3.3.6.jar","lwjgl-opengl-3.3.6-natives-windows.jar",
-            "lwjgl-jawt-3.3.6.jar","lwjgl3-awt-0.2.1.jar")
-          foreach ($line in Get-Content app/deps.sha256) {
-            $parts = $line.Trim() -split '\s+'
-            if ($parts.Count -ge 3 -and $wanted -contains $parts[1]) {
-              $url = "https://repo1.maven.org/maven2/" + $parts[2]
-              $out = "diagnostics/deps/" + $parts[1]
-              Invoke-WebRequest $url -OutFile $out
+          $matched = [System.Collections.Generic.List[string]]::new()
+          foreach ($rawLine in Get-Content app/deps.sha256) {
+            $line = $rawLine.Trim()
+            if (-not $line -or $line.StartsWith("#")) { continue }
+            $parts = $line -split '\s+'
+            if ($parts.Count -lt 3) { continue }
+            $expected = $parts[0].ToLowerInvariant()
+            $name = $parts[1]
+            $mavenPath = $parts[2]
+            $isCore = ($name -match '^(lwjgl|lwjgl-opengl|lwjgl-jawt|lwjgl3-awt)-[0-9].*\.jar$') -and ($name -notmatch '-natives-')
+            $isWinNative = $name -match '^(lwjgl|lwjgl-opengl)-[0-9].*-natives-windows\.jar$'
+            if ($isCore -or $isWinNative) {
+              $out = Join-Path "diagnostics/deps" $name
+              if (-not (Test-Path $out)) {
+                $url = "https://repo1.maven.org/maven2/$mavenPath"
+                Invoke-WebRequest $url -OutFile $out
+                Write-Host "fetched $name"
+              } else {
+                Write-Host "cached $name"
+              }
               $actual = (Get-FileHash $out -Algorithm SHA256).Hash.ToLowerInvariant()
-              if ($actual -ne $parts[0].ToLowerInvariant()) { throw "SHA mismatch for $($parts[1])" }
-              Write-Host "fetched $($parts[1])"
+              if ($actual -ne $expected) {
+                Remove-Item -Path $out -Force -ErrorAction SilentlyContinue
+                throw "SHA mismatch for ${name}: expected $expected, got $actual"
+              }
+              $matched.Add($name)
             }
           }
-          $got = (Get-ChildItem diagnostics/deps).Count
-          if ($got -ne $wanted.Count) { throw "expected $($wanted.Count) deps, got $got" }
+          if ($matched.Count -ne 6) {
+            throw "expected 6 LWJGL deps from app/deps.sha256, matched $($matched.Count): $($matched -join ', ')"
+          }
+          $got = (Get-ChildItem diagnostics/deps -Filter *.jar).Count
+          if ($got -ne 6) {
+            throw "expected 6 jar files in diagnostics/deps, found $got"
+          }
 
       - name: Compile and selftest
         shell: pwsh
@@ -55,7 +84,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force diagnostics/out, diagnostics/input | Out-Null
           $cp = (Get-ChildItem diagnostics/deps/*.jar | ForEach-Object FullName) -join ";"
-          javac -cp $cp -d diagnostics/out diagnostics/src/main/java/app/linkpoint/diag/LinkpointDiagnostics.java
+          javac -Xlint:all -Werror -cp $cp -d diagnostics/out diagnostics/src/main/java/app/linkpoint/diag/LinkpointDiagnostics.java
           if ($LASTEXITCODE -ne 0) { throw "javac failed" }
           java -cp "diagnostics/out;$cp" app.linkpoint.diag.LinkpointDiagnostics --selftest
           if ($LASTEXITCODE -ne 0) { throw "selftest failed" }

@@ -51,6 +51,7 @@ import javax.swing.SwingUtilities
 class MaterialEditorPanel(
     private val session: ViewerSession,
     private val scope: CoroutineScope,
+    private val selectionModel: PcObjectSelectionModel? = null,
     private val onStatus: (String) -> Unit,
 ) : JPanel(BorderLayout()) {
 
@@ -169,9 +170,8 @@ class MaterialEditorPanel(
 
         val notes = JLabel(
             PcStrings.desktop(
-                "<html>Select an object from the 3D view or Objects panel, or type an object UUID + face by hand. " +
-                    "Every change sends immediately (live mode, no Apply button). " +
-                    "Writes go to this one face only; the Object tab is a later chunk.</html>",
+                "<html>Synced with the active 3D / Objects / Build Studio selection (or enter an object UUID + face manually). " +
+                    "Every change sends immediately (live mode, no Apply button).</html>",
             ),
         )
 
@@ -202,6 +202,22 @@ class MaterialEditorPanel(
         normalTexField.addActionListener { commitTextureEdit(TextureSlot.NORMAL, normalTexField.text) }
 
         setControlsEnabled(false)
+        selectionModel?.addListener { snap ->
+            SwingUtilities.invokeLater { syncFromSelection(snap) }
+        }
+        selectionModel?.let { syncFromSelection(it.snapshot) }
+    }
+
+    /** Automatically sync the material editor to the active 3D / Build Studio object selection. */
+    private fun syncFromSelection(snap: PcObjectSelectionModel.Snapshot) {
+        val localId = snap.primaryLocalId ?: return
+        val obj = session.scene.get(localId) ?: return
+        val fullId = obj.fullId ?: return
+        val targetFace = (snap.selectedFace ?: 0).coerceIn(0, 44)
+        if (objectId == fullId && side == targetFace && state != null) return
+        objectField.text = fullId.toString()
+        faceSpinner.value = targetFace
+        loadFace()
     }
 
     private fun rgbFrom(r: JSpinner, g: JSpinner, b: JSpinner): FloatArray =

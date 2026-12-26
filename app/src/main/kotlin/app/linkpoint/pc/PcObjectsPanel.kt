@@ -287,7 +287,7 @@ class PcObjectsPanel(
             onOpenSharedMedia?.invoke(fullId, face)
         }
 
-        unsubscribeSelection = selectionModel.addListener { sel ->
+        unsubscribeSelection = selectionModel.addObjectListener { sel ->
             SwingUtilities.invokeLater { syncFromSelectionModel(sel) }
         }
 
