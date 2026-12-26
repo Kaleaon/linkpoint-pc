@@ -57,7 +57,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/kotlinc
-          key: ${{ runner.os }}-kotlin-compiler-2.4.21
+          key: ${{ runner.os }}-kotlin-compiler-2.4.21-sha256-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
 
       - name: Install Kotlin compiler 2.4.21
         if: steps.kotlinc-cache.outputs.cache-hit != 'true'
@@ -83,7 +83,9 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: linkpoint-pc/app/.deps
-          key: maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256', 'linkpoint-pc/app/build.sh') }}
+          key: ${{ runner.os }}-maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-deps-
 
       - name: Build, run the full selftest, and collect JVM benchmarks
         shell: bash
@@ -105,6 +107,9 @@ jobs:
       - name: Check Swing UI localization coverage (>= 95%)
         run: python3 linkpoint-pc/tools/check-swing-localization-coverage.py
 
+      - name: Check localization token parity and guardrail helper unit tests
+        run: python3 -m unittest linkpoint-pc/tools/test_localization_guardrails.py
+
       - name: Check update.json against the version constant
         run: python3 linkpoint-pc/tools/check-release-consistency.py
 
@@ -125,6 +130,10 @@ jobs:
 
       - name: Run WinUI C++ policy tests, manifest audit, and localization scan
         run: python3 linkpoint-pc/winui/verify_winui.py
+
+      - name: Run WinUI verifier unit tests
+        working-directory: linkpoint-pc
+        run: python3 -m unittest winui/test_verify_winui.py
 
       - name: Build and run unified native C++20 test and benchmark harness
         shell: bash
@@ -223,7 +232,9 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: linkpoint-pc/app/.deps
-          key: maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256', 'linkpoint-pc/app/build-windows.ps1') }}
+          key: ${{ runner.os }}-maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-deps-
 
       - name: Set up x64 MSVC toolchain
         uses: ilammy/msvc-dev-cmd@v1

@@ -74,7 +74,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/nuget-packages
-          key: ${{ runner.os }}-${{ matrix.platform }}-nuget-${{ hashFiles('winui/LinkpointWinUI/LinkpointWinUI.vcxproj') }}
+          key: ${{ runner.os }}-${{ matrix.platform }}-nuget-${{ hashFiles('winui/NuGetPackages.props') }}
           restore-keys: |
             ${{ runner.os }}-${{ matrix.platform }}-nuget-
             ${{ runner.os }}-nuget-
