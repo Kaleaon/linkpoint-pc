@@ -21,15 +21,14 @@ import java.net.URLDecoder
 import javax.swing.BorderFactory
 import javax.swing.BoxLayout
 import javax.swing.ButtonGroup
+import javax.swing.DefaultListModel
 import javax.swing.JButton
 import javax.swing.JLabel
 import javax.swing.JList
 import javax.swing.JPanel
 import javax.swing.JScrollPane
-import javax.swing.JTextField
 import javax.swing.JToggleButton
 import javax.swing.ListSelectionModel
-import javax.swing.DefaultListModel
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -474,7 +473,6 @@ fun minimapPoint(
         MinimapPoint(centre + dx * k, centre - dy * k, true)
     }
 }
-
 
 /** One chat-range ring (modernization pass 2, Firestorm minimap parity):
  * the SL voice/chat ranges — whisper 10 m, say 20 m, shout 100 m —
@@ -972,8 +970,7 @@ class MinimapPanel(
             return false
         }
         val current = region
-        val sameRegion = current?.name?.equals(target.regionName, ignoreCase = true) == true
-        val waypoint = if (sameRegion && current != null) {
+        val waypoint = if (current != null && current.name.equals(target.regionName, ignoreCase = true)) {
             Waypoint(target.regionName, current.handle, target.x, target.y, target.z, WaypointSource.CHAT_LINK)
         } else {
             // Cross-region, name only: no handle exists until a

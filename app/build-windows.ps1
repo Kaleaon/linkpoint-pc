@@ -31,6 +31,45 @@ $DepsDir = Join-Path $AppDir ".deps"
 $OutDir = Join-Path $AppDir "build"
 New-Item -ItemType Directory -Force $DepsDir, $OutDir | Out-Null
 
+function Initialize-MsvcEnvironment {
+    if (Get-Command cl.exe -ErrorAction SilentlyContinue) {
+        return
+    }
+    $vswhereCandidates = @(
+        (Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"),
+        (Join-Path $env:ProgramFiles "Microsoft Visual Studio\Installer\vswhere.exe")
+    ) | Where-Object { $_ -and (Test-Path $_) }
+    $vswhere = $vswhereCandidates | Select-Object -First 1
+    if (-not $vswhere) {
+        throw "cl.exe not found on PATH and vswhere.exe not found; run from an x64 Visual Studio Developer shell or install MSVC Build Tools"
+    }
+    $vsInstallPath = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+    if ($LASTEXITCODE -ne 0 -or -not $vsInstallPath) {
+        throw "vswhere.exe could not locate a Visual Studio installation with MSVC x64 tools"
+    }
+    $vcvars = Join-Path $vsInstallPath.Trim() "VC\Auxiliary\Build\vcvars64.bat"
+    if (-not (Test-Path $vcvars)) {
+        throw "vcvars64.bat not found at $vcvars"
+    }
+    Write-Host "Initializing MSVC x64 environment via $vcvars ..."
+    $cmdLine = "call `"$vcvars`" >nul && set"
+    $envLines = & cmd.exe /d /c $cmdLine
+    if ($LASTEXITCODE -ne 0) {
+        throw "vcvars64.bat failed ($LASTEXITCODE)"
+    }
+    foreach ($line in $envLines) {
+        $eq = $line.IndexOf('=')
+        if ($eq -gt 0) {
+            $varName = $line.Substring(0, $eq)
+            $varVal = $line.Substring($eq + 1)
+            [System.Environment]::SetEnvironmentVariable($varName, $varVal, "Process")
+        }
+    }
+    if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
+        throw "cl.exe still not found on PATH after running $vcvars"
+    }
+}
+
 # Dependency jars: verified against app/deps.sha256 (both fresh downloads and
 # pre-existing cached files in app/.deps).
 $ManifestPath = Join-Path $AppDir "deps.sha256"
@@ -81,48 +120,65 @@ $commonArg = ($common | ForEach-Object { $_.FullName }) -join ","
 # Invoke the compiler directly with java, NOT through kotlinc.bat:
 # PowerShell runs .bat files through cmd.exe, whose command line is
 # capped at 8191 characters, and -Xcommon-sources alone is ~20 KB of
-# file paths here (that cap is what killed the first CI builds —
+# file paths here (that cap is what killed the first CI builds --
 # kotlinc exited 1 in seconds). A direct java launch takes the full
 # CreateProcess limit instead.
 $plugin = Join-Path $KotlincHome "lib\kotlinx-serialization-compiler-plugin.jar"
 $jarPath = Join-Path $OutDir "linkpoint-pc.jar"
 $compilerCp = (Get-ChildItem (Join-Path $KotlincHome "lib\*.jar") | ForEach-Object { $_.FullName }) -join ";"
-java -Xmx3g -cp $compilerCp org.jetbrains.kotlin.cli.jvm.K2JVMCompiler "@$sourcesFile" -cp $cp "-Xplugin=$plugin" -Xmulti-platform "-Xcommon-sources=$commonArg" -include-runtime -d $jarPath
+$kotlincLog = Join-Path $OutDir "kotlinc.log"
+& java -Xmx3g -cp $compilerCp org.jetbrains.kotlin.cli.jvm.K2JVMCompiler "@$sourcesFile" -cp $cp "-Xplugin=$plugin" -Xmulti-platform "-Xcommon-sources=$commonArg" -include-runtime -d $jarPath 2>&1 |
+    ForEach-Object { "$_" } |
+    Tee-Object -FilePath $kotlincLog
 if ($LASTEXITCODE -ne 0) { throw "kotlinc failed ($LASTEXITCODE)" }
+
+# Scoped -Werror gate: fail the build on any Kotlin compiler warning originating
+# in app\src\main\kotlin\ while allowing upstream linkpoint-base warnings to be
+# reported separately without silencing app warnings.
+$appWarnings = @(Get-Content -Path $kotlincLog | Where-Object { $_ -match '(^|[\\/])app[\\/]src[\\/]main[\\/]kotlin[\\/].*: warning:' })
+if ($appWarnings.Count -gt 0) {
+    foreach ($w in $appWarnings) {
+        Write-Host "::error::$w"
+    }
+    throw "Kotlin compiler emitted $($appWarnings.Count) warning(s) in app\src\main\kotlin\ (treated as errors)"
+}
+$baseWarningCount = @(Get-Content -Path $kotlincLog | Where-Object { $_ -match ': warning:' }).Count
+if ($baseWarningCount -gt 0) {
+    Write-Host "Note: $baseWarningCount upstream Kotlin compiler warning(s) from linkpoint-base (0 in app\src\main\kotlin\)."
+}
 
 $jarExe = Join-Path $env:JAVA_HOME "bin\jar.exe"
 Set-Content -Path (Join-Path $OutDir "manifest.mf") -Value "Main-Class: app.linkpoint.pc.MainKt`n" -Encoding Ascii
 & $jarExe ufm $jarPath (Join-Path $OutDir "manifest.mf")
 if ($LASTEXITCODE -ne 0) { throw "jar manifest update failed ($LASTEXITCODE)" }
 # The base's commonMain resources (Windlight presets etc.) ride
-# inside the jar — see build.sh for the 6.0.3 bug this prevents.
+# inside the jar -- see build.sh for the 6.0.3 bug this prevents.
 & $jarExe uf $jarPath -C (Join-Path $BaseSeed "src\commonMain\resources") .
 if ($LASTEXITCODE -ne 0) { throw "jar resources update failed ($LASTEXITCODE)" }
 
-# Compile the native XInput JNI bridge (static CRT /MT so clean Windows hosts
-# without the VC++ redistributable can load linkpoint-xinput.dll).
+# Compile the native XInput JNI bridge into $OutDir (app/build) with static CRT
+# (/MT) so clean Windows hosts without the VC++ redistributable can load it.
 $xinputSrc = Join-Path $AppDir "src\main\native\xinput-bridge.c"
 $xinputDll = Join-Path $OutDir "linkpoint-xinput.dll"
 $xinputObj = Join-Path $OutDir "xinput-bridge.obj"
+$xinputLib = Join-Path $OutDir "linkpoint-xinput.lib"
+if (-not (Test-Path $xinputSrc)) { throw "Native XInput bridge source not found: $xinputSrc" }
+if (-not $env:JAVA_HOME) { throw "JAVA_HOME is not set; required for JNI headers" }
 $jniInclude = Join-Path $env:JAVA_HOME "include"
-$jniWinInclude = Join-Path $jniInclude "win32"
-if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
-    throw "cl.exe not found on PATH - initialize the x64 MSVC developer environment before running build-windows.ps1"
+$jniWin32Include = Join-Path $jniInclude "win32"
+if (-not (Test-Path $jniInclude) -or -not (Test-Path $jniWin32Include)) {
+    throw "JDK JNI headers not found under JAVA_HOME ($env:JAVA_HOME)"
 }
-if (-not (Test-Path $xinputSrc)) {
-    throw "Native XInput source not found: $xinputSrc"
-}
-Write-Host "Building $xinputDll"
+Initialize-MsvcEnvironment
+Write-Host "Building $xinputDll ..."
 Push-Location $OutDir
 try {
-    & cl.exe /nologo /LD /O2 /MT /W3 /I $jniInclude /I $jniWinInclude $xinputSrc "/Fo:$xinputObj" "/Fe:$xinputDll"
-    if ($LASTEXITCODE -ne 0) { throw "cl.exe failed ($LASTEXITCODE) while compiling $xinputSrc" }
+    & cl.exe /nologo /LD /O2 /MT /W4 /I $jniInclude /I $jniWin32Include $xinputSrc "/Fo:$xinputObj" "/Fe:$xinputDll" /link "/IMPLIB:$xinputLib"
+    if ($LASTEXITCODE -ne 0) { throw "cl.exe failed compiling xinput-bridge.c ($LASTEXITCODE)" }
 } finally {
     Pop-Location
 }
-if (-not (Test-Path $xinputDll)) {
-    throw "Native XInput library was not produced: $xinputDll"
-}
+if (-not (Test-Path $xinputDll)) { throw "linkpoint-xinput.dll was not produced at $xinputDll" }
 
 Write-Host "Built $jarPath and $xinputDll"
 Write-Host "Running selftest (no network)..."

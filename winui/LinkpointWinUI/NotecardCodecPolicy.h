@@ -33,7 +33,7 @@
 
 namespace linkpoint::notecard_codec {
 
-inline constexpr int kAssetTypeNotecard = 7;  // AT_NOTECARD
+inline constexpr int kAssetTypeNotecard = 7; // AT_NOTECARD
 
 namespace detail {
 
@@ -73,7 +73,7 @@ inline std::string decodeCleanUtf8(const std::string& bytes,
     for (std::size_t i = 0; i < actual; ++i) {
         const char c = bytes[offset + i];
         if (c == '\r' && i + 1 < actual && bytes[offset + i + 1] == '\n')
-            continue;  // drop CR of CRLF; LF emitted next iteration
+            continue; // drop CR of CRLF; LF emitted next iteration
         out.push_back(c);
     }
     return out;
@@ -89,7 +89,10 @@ inline bool parseInt(const std::string& raw, long long& value) {
         --e;
     if (b == e) return false;
     bool neg = false;
-    if (raw[b] == '+' || raw[b] == '-') { neg = raw[b] == '-'; ++b; }
+    if (raw[b] == '+' || raw[b] == '-') {
+        neg = raw[b] == '-';
+        ++b;
+    }
     if (b == e) return false;
     long long v = 0;
     for (std::size_t i = b; i < e; ++i) {
@@ -100,7 +103,7 @@ inline bool parseInt(const std::string& raw, long long& value) {
     return true;
 }
 
-}  // namespace detail
+} // namespace detail
 
 // extractBodyText: Linden-header assets yield the Text-length body;
 // raw UTF-8 (no header) returns whole, BOM skipped.
@@ -235,4 +238,4 @@ inline int runNotecardCodecPolicySelfTest() {
     return failures;
 }
 
-}  // namespace linkpoint::notecard_codec
+} // namespace linkpoint::notecard_codec

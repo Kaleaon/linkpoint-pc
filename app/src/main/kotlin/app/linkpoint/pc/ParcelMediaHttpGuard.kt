@@ -7,7 +7,6 @@ import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URI
-import java.net.URL
 import java.util.Locale
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
@@ -240,9 +239,11 @@ object ParcelMediaHttpGuard {
         resolveDns: Boolean = true,
     ): HttpURLConnection {
         var current = rawUrl.trim()
-        for (hop in 0..MAX_REDIRECTS) {
+        var hop = 0
+        while (hop <= MAX_REDIRECTS) {
+            hop++
             val uri = validateUrl(current, resolveDns = resolveDns)
-            val conn = (URL(uri.toASCIIString()).openConnection() as HttpURLConnection).apply {
+            val conn = (uri.toURL().openConnection() as HttpURLConnection).apply {
                 requestMethod = method
                 instanceFollowRedirects = false
                 connectTimeout = connectTimeoutMs
@@ -444,7 +445,9 @@ object PlaylistUnpacker {
         var current = rawUrl.trim()
         ParcelMediaHttpGuard.validateUrl(current)
         var resolvedTitle: String? = null
-        for (depth in 0 until MAX_UNPACK_DEPTH) {
+        var depth = 0
+        while (depth < MAX_UNPACK_DEPTH) {
+            depth++
             val kind = detectKind(current)
             if (kind == PlaylistKind.NONE || kind == PlaylistKind.HLS) {
                 return UnpackedEntry(url = current, title = resolvedTitle)

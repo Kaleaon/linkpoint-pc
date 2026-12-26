@@ -64,6 +64,18 @@
         "baseline": 10.0,
         "tolerance_pct": 200.0,
         "min_budget": 40.0
+      },
+      "world_picker_500_ms": {
+        "unit": "ms",
+        "baseline": 15.0,
+        "tolerance_pct": 200.0,
+        "min_budget": 60.0
+      },
+      "app_config_cached_load_ms": {
+        "unit": "ms",
+        "baseline": 20.0,
+        "tolerance_pct": 250.0,
+        "min_budget": 100.0
       }
     },
     "winui_smoke": {

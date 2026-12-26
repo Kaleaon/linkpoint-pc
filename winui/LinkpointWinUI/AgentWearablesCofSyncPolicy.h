@@ -45,15 +45,15 @@ namespace linkpoint::cof_sync {
 
 using wearable_resolution::Inventory;
 using wearable_resolution::InventoryItem;
-using wearable_resolution::WearableType;
-using wearable_resolution::WornWearable;
 using wearable_resolution::isBodyPart;
 using wearable_resolution::kAssetBodyPart;
 using wearable_resolution::kAssetClothing;
 using wearable_resolution::kAssetLink;
 using wearable_resolution::kAssetObject;
 using wearable_resolution::wearableLabel;
+using wearable_resolution::WearableType;
 using wearable_resolution::wearableTypeFromCode;
+using wearable_resolution::WornWearable;
 
 // ---- 1. AgentWearablesUpdate decode guards (Messages.kt) ----
 // Body after agentId+sessionId (16+16 bytes) and serial u32:
@@ -66,7 +66,7 @@ inline constexpr std::size_t kWearableEntryBytes = 33;
 
 inline std::size_t decodedWearableCount(std::size_t remainingAfterSerial,
                                         std::int32_t countByte) {
-    if (remainingAfterSerial < 1) return 0;  // no count byte
+    if (remainingAfterSerial < 1) return 0; // no count byte
     std::size_t remaining = remainingAfterSerial - 1;
     std::size_t n = 0;
     for (std::int32_t i = 0; i < countByte; ++i) {
@@ -140,7 +140,9 @@ inline InventoryItem resolveLinkedItem(
 // path logs, sends via the packet sender when present, and
 // returns targetId. Session parses the returned string as UUID;
 // unparseable/missing -> random UUID (nullopt here).
-enum class CreateLinkRoute { Ais, UdpFallback, PropagateError };
+enum class CreateLinkRoute { Ais,
+                             UdpFallback,
+                             PropagateError };
 
 inline CreateLinkRoute createLinkRoute(bool aisClientPresent,
                                        bool capabilityUnavailable,
@@ -175,10 +177,10 @@ inline std::string udpLinkOperationLog(const std::string& folderId,
 // WinRT slim lock per session, same discipline — never call the
 // locking entry point while already holding it.
 enum class CofLockDiscipline {
-    WholeOperationLocked,   // syncCofLinks
-    LockingEntryPoint,      // removeCofLinkItems (non-empty)
-    NoOpBeforeLock,         // removeCofLinkItems (empty)
-    ComputeStaleInsideLock  // takeOffWearable
+    WholeOperationLocked,  // syncCofLinks
+    LockingEntryPoint,     // removeCofLinkItems (non-empty)
+    NoOpBeforeLock,        // removeCofLinkItems (empty)
+    ComputeStaleInsideLock // takeOffWearable
 };
 
 inline CofLockDiscipline removeCofLinksDiscipline(std::size_t linkCount) {
@@ -218,8 +220,8 @@ enum class DetachRoute {
 
 struct DetachPlan {
     DetachRoute route = DetachRoute::DetachAttachment;
-    std::optional<WearableType> slot;  // for TakeOffWearable
-    std::string detachTargetId;        // for DetachAttachment
+    std::optional<WearableType> slot; // for TakeOffWearable
+    std::string detachTargetId;       // for DetachAttachment
     std::vector<std::string> staleLinkIds;
 };
 
@@ -280,7 +282,7 @@ inline std::vector<SaveOutfitLink> saveOutfitWornLinks(
     std::vector<std::string> alreadyLinkedTargetIds) {
     std::vector<SaveOutfitLink> out;
     for (const auto& w : worn) {
-        if (w.itemId.empty()) continue;  // NULL_UUID
+        if (w.itemId.empty()) continue; // NULL_UUID
         bool seen = false;
         for (const auto& id : alreadyLinkedTargetIds)
             if (id == w.itemId) seen = true;
@@ -316,8 +318,8 @@ inline int runAgentWearablesCofSyncPolicySelfTest() {
     check(decodedWearableCount(0, 0) == 0);
     check(decodedWearableCount(1, 0) == 0);
     check(decodedWearableCount(1 + 66, 2) == 2);
-    check(decodedWearableCount(1 + 66, 5) == 2);   // truncated tail
-    check(decodedWearableCount(1 + 32, 1) == 0);   // partial entry
+    check(decodedWearableCount(1 + 66, 5) == 2); // truncated tail
+    check(decodedWearableCount(1 + 32, 1) == 0); // partial entry
     check(decodedWearableCount(1 + 33, 1) == 1);
     check(wearableSerialAfterReset() == 1);
     // resolveLinkedItem synthesis.
@@ -330,7 +332,7 @@ inline int runAgentWearablesCofSyncPolicySelfTest() {
     link.id = "link1";
     link.assetType = kAssetLink;
     link.invType = 18;
-    link.flags = 0;  // SHAPE code
+    link.flags = 0; // SHAPE code
     link.assetId = std::string("t-shape");
     link.name = "Shape link";
     std::vector<WornWearable> worn;
@@ -341,10 +343,10 @@ inline int runAgentWearablesCofSyncPolicySelfTest() {
     worn.push_back(shape);
     const InventoryItem synth = resolveLinkedItem(inv, link, worn);
     check(synth.id == "t-shape");
-    check(synth.assetType == kAssetBodyPart);  // code 0 counts here
+    check(synth.assetType == kAssetBodyPart); // code 0 counts here
     check(synth.assetId && *synth.assetId == "asset-shape");
     check(synth.name == "Shape link");
-    link.flags = 8;  // JACKET
+    link.flags = 8; // JACKET
     link.assetId = std::string("t-jacket");
     const InventoryItem synth2 = resolveLinkedItem(inv, link, worn);
     check(synth2.assetType == kAssetClothing);
@@ -444,4 +446,4 @@ inline int runAgentWearablesCofSyncPolicySelfTest() {
     return failures;
 }
 
-}  // namespace linkpoint::cof_sync
+} // namespace linkpoint::cof_sync

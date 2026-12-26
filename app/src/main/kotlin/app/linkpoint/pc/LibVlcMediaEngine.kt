@@ -7,8 +7,6 @@ import com.sun.jna.Native
 import com.sun.jna.NativeLibrary
 import com.sun.jna.Pointer
 import com.sun.jna.StringArray
-import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -17,6 +15,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Resident-controlled override for parcel audio-only media playback so the user can always
@@ -580,7 +580,7 @@ class PcParcelAudioPlayer(
                 }
             }
         } else if (!userPaused && (forceReconnectMusic || effMusic != activeMusicTarget)) {
-            startMusicStream(effMusic!!)
+            startMusicStream(effMusic)
         }
 
         if (!wantMedia) {
@@ -592,7 +592,7 @@ class PcParcelAudioPlayer(
                 _state.value = _state.value.copy(mediaStatus = StreamStatus.IDLE, mediaMeta = StreamMeta())
             }
         } else if (curMediaUrl != activeMediaTarget) {
-            startMediaStream(curMediaUrl!!, simulatorMediaLoop || (audioMedia?.loop == true))
+            startMediaStream(curMediaUrl!!, simulatorMediaLoop || audioMedia.loop)
         }
     }
 

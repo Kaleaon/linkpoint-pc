@@ -29,6 +29,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build-release
+  cancel-in-progress: false
+
 env:
   LINKPOINT_BASE_SHA: f9daa79233e24170bab1e42f5ded162a552152f5
 
@@ -97,7 +101,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/kotlinc
-          key: ${{ runner.os }}-kotlin-compiler-2.4.21
+          key: ${{ runner.os }}-kotlin-compiler-2.4.21-sha256-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
 
       - name: Install Kotlin compiler 2.4.21
         if: steps.kotlinc-cache.outputs.cache-hit != 'true'
@@ -123,7 +127,9 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: linkpoint-pc/app/.deps
-          key: maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256', 'linkpoint-pc/app/build-windows.ps1') }}
+          key: ${{ runner.os }}-maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-deps-
 
       - name: Set up x64 MSVC toolchain
         uses: ilammy/msvc-dev-cmd@v1
@@ -186,7 +192,10 @@ jobs:
         if: steps.signing.outputs.enabled == 'true'
         shell: pwsh
         run: |
-          $targets = @("linkpoint-pc\dist\LinkpointPC\LinkpointPC.exe")
+          $targets = @(
+            "linkpoint-pc\dist\LinkpointPC\LinkpointPC.exe",
+            "linkpoint-pc\dist\LinkpointPC\app\linkpoint-xinput.dll"
+          )
           $installer = Get-ChildItem "linkpoint-pc\dist" -Filter "LinkpointPC-*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($installer) { $targets += $installer.FullName }
           foreach ($t in $targets) {
@@ -341,9 +350,52 @@ jobs:
         run: |
           set -euo pipefail
           v="${RELEASE_VERSION}"
+          manifest_backup="$(mktemp)"
+          trap 'rm -f "$manifest_backup"' EXIT
+          cp linkpoint-pc/update.json "$manifest_backup"
+
           cd linkpoint-pc
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add update.json
-          git commit -m "update.json: serve ${v}"
-          git push origin HEAD:main
+
+          max_attempts=3
+          pushed=false
+          for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+            echo "Syncing update.json onto origin/main (attempt ${attempt}/${max_attempts})..."
+            if ! git fetch --depth=1 origin main; then
+              echo "WARNING: git fetch origin main failed on attempt ${attempt}/${max_attempts}." >&2
+              if [ "$attempt" -lt "$max_attempts" ]; then
+                sleep $((2 * attempt))
+              fi
+              continue
+            fi
+
+            git checkout -f -B release-update-manifest FETCH_HEAD
+            cp "$manifest_backup" update.json
+
+            status_lines="$(git status --porcelain -- update.json)"
+            if [ -z "$status_lines" ]; then
+              echo "update.json on origin/main already matches release ${v}; skipping commit and push."
+              pushed=true
+              break
+            fi
+
+            git add -- update.json
+            git commit -m "update.json: serve ${v}" -- update.json
+
+            if git push origin HEAD:main; then
+              echo "Pushed update.json for ${v} to origin/main on attempt ${attempt}/${max_attempts}."
+              pushed=true
+              break
+            fi
+
+            echo "WARNING: git push origin HEAD:main failed on attempt ${attempt}/${max_attempts}." >&2
+            if [ "$attempt" -lt "$max_attempts" ]; then
+              sleep $((2 * attempt))
+            fi
+          done
+
+          if [ "$pushed" != "true" ]; then
+            echo "ERROR: Failed to push update.json for release ${v} to origin/main after ${max_attempts} attempts." >&2
+            exit 1
+          fi

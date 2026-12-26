@@ -73,7 +73,6 @@ enum class PcQuickCameraPreset(val label: String) {
     SIDE("Side"),
     OVERHEAD("Overhead"),
     MOUSELOOK("Mouselook"),
-    ;
 }
 
 /** The orbit-camera state a preset resolves to: yaw/pitch in radians, distance in metres. */
