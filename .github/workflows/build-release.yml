@@ -144,6 +144,11 @@ jobs:
             "linkpoint-pc\dist\LinkpointPC\LinkpointPC.exe",
             "linkpoint-pc\dist\LinkpointPC\app\linkpoint-xinput.dll"
           )
+          $nativeDlls = Get-ChildItem "linkpoint-pc\dist\LinkpointPC\app\natives" -Filter "*.dll" -ErrorAction SilentlyContinue | Sort-Object Name
+          if (-not $nativeDlls -or $nativeDlls.Count -eq 0) {
+            throw "No extracted native DLLs found under linkpoint-pc\dist\LinkpointPC\app\natives"
+          }
+          foreach ($dll in $nativeDlls) { $targets += $dll.FullName }
           foreach ($t in $targets) {
             $sig = Get-AuthenticodeSignature -FilePath $t
             if ($sig.Status -ne "Valid") {
