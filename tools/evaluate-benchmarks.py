@@ -65,6 +65,45 @@ def _normalize_suite_name(suite: str) -> str:
     return suite.strip().replace("-", "_")
 
 
+def _normalize_platform(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    lower = raw.strip().lower()
+    if not lower:
+        return None
+    if "win" in lower:
+        return "windows"
+    if "linux" in lower:
+        return "linux"
+    return lower
+
+
+def _resolve_metric_rule(rule: dict[str, Any], platform: str | None) -> dict[str, Any]:
+    """Merge optional platform-specific overrides onto a base metric rule."""
+    resolved = {k: v for k, v in rule.items() if k != "platforms"}
+    platforms_cfg = rule.get("platforms")
+    if platform and isinstance(platforms_cfg, dict):
+        override = platforms_cfg.get(platform)
+        if isinstance(override, dict):
+            resolved.update(override)
+    return resolved
+
+
+def compute_numeric_limit(rule: dict[str, Any]) -> tuple[float, float, float, float]:
+    """Compute (baseline, tolerance_pct, max_jitter_ms, limit) for a numeric rule."""
+    baseline = float(rule["baseline"])
+    tolerance_pct = float(rule.get("tolerance_pct", 0.0))
+    max_jitter_ms = float(rule.get("max_jitter_ms", 0.0))
+    limit = baseline * (1.0 + tolerance_pct / 100.0) + max_jitter_ms
+    return baseline, tolerance_pct, max_jitter_ms, limit
+
+
+def _format_tolerance(tolerance_pct: float, max_jitter_ms: float, suffix: str) -> str:
+    if max_jitter_ms > 0.0:
+        return f"+{tolerance_pct:.0f}% + {max_jitter_ms:g}{suffix}"
+    return f"+{tolerance_pct:.0f}%"
+
+
 def _extract_metrics(report: dict[str, Any]) -> dict[str, Any]:
     """Extract metric key-values from a structured benchmark report."""
     if isinstance(report.get("metrics"), dict):
@@ -77,11 +116,13 @@ def _extract_metrics(report: dict[str, Any]) -> dict[str, Any]:
 def evaluate_reports(
     budgets_doc: dict[str, Any],
     reports: list[dict[str, Any]],
+    platform: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Evaluate all reports against budgets_doc. Returns (rows, failures)."""
     suites_cfg: dict[str, Any] = budgets_doc.get("suites", {})
     rows: list[dict[str, Any]] = []
     failures: list[str] = []
+    explicit_platform = _normalize_platform(platform)
 
     if not reports:
         failures.append("No benchmark or size reports were supplied for evaluation.")
@@ -103,14 +144,50 @@ def evaluate_reports(
             failures.append(f"Suite {suite!r} report contains no metrics.")
             continue
 
-        # Ensure every required boolean check in the suite budget is present.
-        for req_key, req_rule in suite_budget.items():
-            if isinstance(req_rule, dict) and req_rule.get("type") == "bool" and req_key not in metrics:
-                failures.append(f"{suite}.{req_key}: required boolean check missing from report")
+        effective_platform = explicit_platform or _normalize_platform(report.get("platform"))
+
+        # Ensure every required gated metric defined for this suite is present.
+        for req_key, raw_rule in suite_budget.items():
+            if not isinstance(raw_rule, dict):
+                continue
+            rule = _resolve_metric_rule(raw_rule, effective_platform)
+            if not bool(rule.get("required", True)):
+                continue
+            if req_key not in metrics:
+                if rule.get("type") == "bool":
+                    expected = str(bool(rule.get("expected", True))).lower()
+                    rows.append(
+                        {
+                            "suite": suite,
+                            "metric": req_key,
+                            "measured": "MISSING",
+                            "baseline": expected,
+                            "tolerance": "exact",
+                            "limit": expected,
+                            "status": "FAIL",
+                        }
+                    )
+                    failures.append(f"{suite}.{req_key}: missing required boolean metric from report")
+                else:
+                    unit = str(rule.get("unit", "")).strip()
+                    suffix = f" {unit}" if unit else ""
+                    baseline, tolerance_pct, max_jitter_ms, limit = compute_numeric_limit(rule)
+                    rows.append(
+                        {
+                            "suite": suite,
+                            "metric": req_key,
+                            "measured": "MISSING",
+                            "baseline": f"{baseline:.3f}{suffix}",
+                            "tolerance": _format_tolerance(tolerance_pct, max_jitter_ms, suffix),
+                            "limit": f"{limit:.3f}{suffix}",
+                            "status": "FAIL",
+                        }
+                    )
+                    failures.append(f"{suite}.{req_key}: missing required metric from report")
 
         for metric_name, measured in metrics.items():
-            rule = suite_budget.get(metric_name)
-            if not isinstance(rule, dict):
+            raw_rule = suite_budget.get(metric_name)
+            if not isinstance(raw_rule, dict):
                 # Informational metric without an explicit gate.
                 rows.append(
                     {
@@ -125,6 +202,7 @@ def evaluate_reports(
                 )
                 continue
 
+            rule = _resolve_metric_rule(raw_rule, effective_platform)
             if rule.get("type") == "bool":
                 expected = bool(rule.get("expected", True))
                 ok = bool(measured) is expected
@@ -150,11 +228,7 @@ def evaluate_reports(
                 continue
 
             unit = str(rule.get("unit", "")).strip()
-            baseline = float(rule["baseline"])
-            tolerance_pct = float(rule.get("tolerance_pct", 0.0))
-            min_budget = float(rule.get("min_budget", 0.0))
-            computed_limit = baseline * (1.0 + tolerance_pct / 100.0)
-            limit = max(computed_limit, min_budget)
+            baseline, tolerance_pct, max_jitter_ms, limit = compute_numeric_limit(rule)
             ok = val <= limit
 
             suffix = f" {unit}" if unit else ""
@@ -164,15 +238,16 @@ def evaluate_reports(
                     "metric": metric_name,
                     "measured": f"{val:.3f}{suffix}",
                     "baseline": f"{baseline:.3f}{suffix}",
-                    "tolerance": f"+{tolerance_pct:.0f}%",
+                    "tolerance": _format_tolerance(tolerance_pct, max_jitter_ms, suffix),
                     "limit": f"{limit:.3f}{suffix}",
                     "status": "PASS" if ok else "FAIL",
                 }
             )
             if not ok:
+                jitter_note = f", +{max_jitter_ms:g}{suffix} jitter" if max_jitter_ms > 0.0 else ""
                 failures.append(
                     f"{suite}.{metric_name}: measured {val:.3f}{suffix} exceeds budget "
-                    f"{limit:.3f}{suffix} (baseline {baseline:.3f}{suffix}, +{tolerance_pct:.0f}%)"
+                    f"{limit:.3f}{suffix} (baseline {baseline:.3f}{suffix}, +{tolerance_pct:.0f}%{jitter_note})"
                 )
 
     return rows, failures
@@ -243,6 +318,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Append the Markdown summary table to $GITHUB_STEP_SUMMARY if set",
     )
     parser.add_argument(
+        "--platform",
+        choices=("linux", "windows"),
+        default=None,
+        help="Optional target platform for platform-specific budget overrides (linux or windows)",
+    )
+    parser.add_argument(
         "--title",
         default="Linkpoint PC Benchmark & Budget Gate Summary",
         help="Heading for the Markdown summary table",
@@ -281,7 +362,7 @@ def main(argv: list[str] | None = None) -> int:
             args.size_report_out.write_text(json.dumps(size_report, indent=2) + "\n", encoding="utf-8")
         reports.append(size_report)
 
-    rows, failures = evaluate_reports(budgets_doc, reports)
+    rows, failures = evaluate_reports(budgets_doc, reports, platform=args.platform)
     markdown = render_markdown(args.title, rows, failures)
     print(markdown)
 

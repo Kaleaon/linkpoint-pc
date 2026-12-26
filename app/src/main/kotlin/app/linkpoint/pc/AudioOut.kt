@@ -485,7 +485,10 @@ class OpenAlSoundBackend(
         val onComplete: (() -> Unit)? = null,
     )
 
-    private val nextUiChannelId = java.util.concurrent.atomic.AtomicInteger(-1)
+    private class DrainedFinished(
+        val channels: IntArray?,
+        val callbacks: List<() -> Unit>?,
+    )
 
     @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
     private val lock = Object()
@@ -565,8 +568,7 @@ class OpenAlSoundBackend(
         }
 
         var notifyFinishedImmediate = false
-        var polledFinishedCount = 0
-        var polledFinishedCopy: IntArray? = null
+        var polledFinished: DrainedFinished? = null
         val category = if (loop) SoundCategory.AMBIENT else SoundCategory.SOUNDS
 
         synchronized(lock) {
@@ -580,10 +582,7 @@ class OpenAlSoundBackend(
             }
 
             // Reclaim any naturally completed one-shots before allocating a source.
-            polledFinishedCount = pollFinishedLocked()
-            if (polledFinishedCount > 0) {
-                polledFinishedCopy = finishedScratch.copyOf(polledFinishedCount)
-            }
+            polledFinished = drainFinishedLocked()
 
             // Replace any existing playback on the same channel ID.
             stopChannelLocked(channel)
@@ -601,15 +600,8 @@ class OpenAlSoundBackend(
             }
 
             try {
-                val catScale = categoryGain(category).coerceIn(0f, 1f)
-                val l = (left.coerceIn(0f, 1f) * catScale).coerceIn(0f, 1f)
-                val r = (right.coerceIn(0f, 1f) * catScale).coerceIn(0f, 1f)
-                val gain = max(l, r)
-                val sum = l + r
-                val pan = if (sum > 1e-6f) ((r - l) / sum).coerceIn(-1f, 1f) else 0f
-                val posZ = -sqrt(max(0f, 1f - pan * pan))
-
-                al.configureSource(source, cached.handle, loop, gain, pan, posZ)
+                val alGainPan = scaledStereoToAl(category, left, right)
+                al.configureSource(source, cached.handle, loop, alGainPan.gain, alGainPan.posX, alGainPan.posZ)
                 al.playSource(source)
 
                 incrementBufferRefLocked(cached.handle)
@@ -626,9 +618,7 @@ class OpenAlSoundBackend(
             }
         }
 
-        polledFinishedCopy?.let { arr ->
-            for (i in 0 until polledFinishedCount) onFinished(arr[i])
-        }
+        notifyFinished(polledFinished)
         if (notifyFinishedImmediate) {
             onFinished(channel)
         }
@@ -648,22 +638,13 @@ class OpenAlSoundBackend(
         if (uiScale <= 0f || clampedGain <= 0f) return
 
         val cacheKey = uiSoundCacheKey(ogg)
-        var polledFinishedCount = 0
-        var polledFinishedCopy: IntArray? = null
-        var polledCallbacks: List<() -> Unit>? = null
+        var polledFinished: DrainedFinished? = null
         var cachedHit: CachedBuffer? = null
 
         synchronized(lock) {
             if (shutDown) return
             if (!ensureInitializedLocked()) return
-            polledFinishedCount = pollFinishedLocked()
-            if (polledFinishedCount > 0) {
-                polledFinishedCopy = finishedScratch.copyOf(polledFinishedCount)
-            }
-            if (finishedCallbacksScratch.isNotEmpty()) {
-                polledCallbacks = ArrayList(finishedCallbacksScratch)
-                finishedCallbacksScratch.clear()
-            }
+            polledFinished = drainFinishedLocked()
             cachedHit = bufferCache[cacheKey]
         }
 
@@ -686,8 +667,7 @@ class OpenAlSoundBackend(
         }
 
         if (cachedHit == null && (decodedPcm == null || decodedPcm.frames <= 0)) {
-            polledFinishedCopy?.let { arr -> for (i in 0 until polledFinishedCount) onFinished(arr[i]) }
-            polledCallbacks?.forEach { runCatching { it() } }
+            notifyFinished(polledFinished)
             return
         }
 
@@ -707,7 +687,8 @@ class OpenAlSoundBackend(
                 al.configureSource(source, cached.handle, false, scaledGain, 0f, -1f)
                 al.playSource(source)
 
-                val id = nextUiChannelId.getAndDecrement()
+                val id = nextEphemeralChannelId--
+                if (nextEphemeralChannelId >= 0) nextEphemeralChannelId = -1
                 incrementBufferRefLocked(cached.handle)
                 putActiveChannelLocked(
                     ActiveChannel(
@@ -730,10 +711,7 @@ class OpenAlSoundBackend(
             }
         }
 
-        polledFinishedCopy?.let { arr ->
-            for (i in 0 until polledFinishedCount) onFinished(arr[i])
-        }
-        polledCallbacks?.forEach { runCatching { it() } }
+        notifyFinished(polledFinished)
     }
 
     /**
@@ -1040,15 +1018,9 @@ class OpenAlSoundBackend(
             while (i < n) {
                 val active = activeSlots[i]
                 if (active != null) {
-                    val catScale = categoryGain(active.category).coerceIn(0f, 1f)
-                    val l = (active.baseLeft.coerceIn(0f, 1f) * catScale).coerceIn(0f, 1f)
-                    val r = (active.baseRight.coerceIn(0f, 1f) * catScale).coerceIn(0f, 1f)
-                    val gain = max(l, r)
-                    val sum = l + r
-                    val pan = if (sum > 1e-6f) ((r - l) / sum).coerceIn(-1f, 1f) else 0f
-                    val posZ = -sqrt(max(0f, 1f - pan * pan))
+                    val alGainPan = scaledStereoToAl(active.category, active.baseLeft, active.baseRight)
                     try {
-                        al.updateSourceGainPan(active.source, gain, pan, posZ)
+                        al.updateSourceGainPan(active.source, alGainPan.gain, alGainPan.posX, alGainPan.posZ)
                     } catch (t: Throwable) {
                         handleNativeFailureLocked("refreshCategoryGains failed on channel ${active.channelId}", t)
                         return
@@ -1067,15 +1039,9 @@ class OpenAlSoundBackend(
             val active = activeSlots[slotIdx] ?: return
             active.baseLeft = left
             active.baseRight = right
-            val catScale = categoryGain(active.category).coerceIn(0f, 1f)
-            val l = (left.coerceIn(0f, 1f) * catScale).coerceIn(0f, 1f)
-            val r = (right.coerceIn(0f, 1f) * catScale).coerceIn(0f, 1f)
-            val gain = max(l, r)
-            val sum = l + r
-            val pan = if (sum > 1e-6f) ((r - l) / sum).coerceIn(-1f, 1f) else 0f
-            val posZ = -sqrt(max(0f, 1f - pan * pan))
+            val alGainPan = scaledStereoToAl(active.category, left, right)
             try {
-                al.updateSourceGainPan(active.source, gain, pan, posZ)
+                al.updateSourceGainPan(active.source, alGainPan.gain, alGainPan.posX, alGainPan.posZ)
             } catch (t: Throwable) {
                 handleNativeFailureLocked("setVolume failed on channel $channel", t)
             }
@@ -1123,8 +1089,9 @@ class OpenAlSoundBackend(
                 ensureInitializedLocked()
             }
         }
-        interruptedChannels?.forEach { ch -> onFinished(ch) }
-        interruptedCallbacks?.forEach { runCatching { it() } }
+        if (interruptedChannels != null || interruptedCallbacks != null) {
+            notifyFinished(DrainedFinished(interruptedChannels, interruptedCallbacks))
+        }
     }
 
     /**
@@ -1137,84 +1104,30 @@ class OpenAlSoundBackend(
         val clampedGain = gain.coerceIn(0f, 1f)
         if (clampedGain <= 0f) return false
 
-        var polledFinishedCount = 0
-        var polledFinishedCopy: IntArray? = null
         var started = false
-
-        synchronized(lock) {
+        val polledFinished = synchronized(lock) {
             if (shutDown || !ensureInitializedLocked()) return false
-
-            polledFinishedCount = pollFinishedLocked()
-            if (polledFinishedCount > 0) {
-                polledFinishedCopy = finishedScratch.copyOf(polledFinishedCount)
-            }
-
-            val source = if (freeSources.isNotEmpty()) freeSources.removeFirst() else return@synchronized
-            var bufferHandle = 0
-            try {
-                bufferHandle = al.genBuffer()
-                if (bufferHandle == 0) {
-                    freeSources.addLast(source)
-                    return@synchronized
-                }
-                al.bufferDataFromStereoPcm(bufferHandle, clip.samples, clip.sampleRate)
-                al.configureSource(source, bufferHandle, loop = false, gain = clampedGain, posX = 0f, posZ = -1f)
-                al.playSource(source)
-
-                // Mark buffer as ephemeral so decrementBufferRefLocked deletes it once playback finishes.
-                evictedPendingDelete.add(bufferHandle)
-                incrementBufferRefLocked(bufferHandle)
-                val channelId = nextEphemeralChannelId--
-                if (nextEphemeralChannelId >= 0) nextEphemeralChannelId = -1
-                putActiveChannelLocked(
-                    ActiveChannel(
-                        channelId = channelId,
-                        source = source,
-                        bufferHandle = bufferHandle,
-                        loop = false,
-                        category = SoundCategory.UI,
-                        baseLeft = clampedGain,
-                        baseRight = clampedGain,
-                        notifyFinished = false,
-                    ),
-                )
-                oneShotActiveCount++
-                ensurePollerStartedLocked()
-                lock.notifyAll()
-                started = true
-            } catch (t: Throwable) {
-                if (bufferHandle != 0) runCatching { al.deleteBuffer(bufferHandle) }
-                freeSources.addLast(source)
-                handleNativeFailureLocked("playOneShotPcm failed", t)
-            }
+            val finished = drainFinishedLocked()
+            started = playEphemeralOneShotLocked(
+                pcm = clip,
+                initialGain = clampedGain,
+                baseGain = clampedGain,
+                failureContext = "playOneShotPcm failed",
+            )
+            finished
         }
 
-        polledFinishedCopy?.let { arr ->
-            for (i in 0 until polledFinishedCount) onFinished(arr[i])
-        }
+        notifyFinished(polledFinished)
         return started
     }
 
     /** Polls active one-shot sources and notifies [onFinished] for any that have completed. */
     fun pollFinished() {
-        var count = 0
-        var copy: IntArray? = null
-        var callbacks: List<() -> Unit>? = null
-        synchronized(lock) {
+        val finished = synchronized(lock) {
             if (!initialized || unavailable || oneShotActiveCount == 0) return
-            count = pollFinishedLocked()
-            if (count > 0) {
-                copy = finishedScratch.copyOf(count)
-            }
-            if (finishedCallbacksScratch.isNotEmpty()) {
-                callbacks = ArrayList(finishedCallbacksScratch)
-                finishedCallbacksScratch.clear()
-            }
+            drainFinishedLocked()
         }
-        copy?.let { arr ->
-            for (i in 0 until count) onFinished(arr[i])
-        }
-        callbacks?.forEach { runCatching { it() } }
+        notifyFinished(finished)
     }
 
     /** Stops all active sources, deletes all cached buffers, and destroys the OpenAL context/device. */
@@ -1289,18 +1202,91 @@ class OpenAlSoundBackend(
         }
     }
 
-    private fun getOrUploadBufferLocked(soundId: Uuid, ogg: ByteArray): CachedBuffer? {
-        bufferCache[soundId]?.let { return it }
-        val pcm = try {
+    private fun scaledStereoToAl(category: SoundCategory, left: Float, right: Float): AlGainPan {
+        val catScale = categoryGain(category).coerceIn(0f, 1f)
+        return stereoGainsToAl(left.coerceIn(0f, 1f) * catScale, right.coerceIn(0f, 1f) * catScale)
+    }
+
+    private fun decodeVorbisLocked(ogg: ByteArray, label: String): DecodedPcm? =
+        try {
             decoder.decode(ogg)
         } catch (t: Throwable) {
             if (isNativeLinkError(t)) {
                 handleNativeFailureLocked("stb_vorbis native decode unavailable", t)
             } else {
-                AppLog.error("sound: Vorbis decode failed for $soundId", t)
+                AppLog.error("sound: Vorbis decode failed for $label", t)
             }
-            return null
+            null
         }
+
+    private fun playEphemeralOneShotLocked(
+        pcm: DecodedPcm,
+        initialGain: Float,
+        baseGain: Float,
+        failureContext: String,
+    ): Boolean {
+        if (pcm.frames <= 0) return false
+        val source = if (freeSources.isNotEmpty()) freeSources.removeFirst() else return false
+        var bufferHandle = 0
+        return try {
+            bufferHandle = al.genBuffer()
+            if (bufferHandle == 0) {
+                freeSources.addLast(source)
+                return false
+            }
+            al.bufferDataFromStereoPcm(bufferHandle, pcm.samples, pcm.sampleRate)
+            al.configureSource(source, bufferHandle, loop = false, gain = initialGain, posX = 0f, posZ = -1f)
+            al.playSource(source)
+
+            // Mark buffer as ephemeral so decrementBufferRefLocked deletes it once playback finishes.
+            evictedPendingDelete.add(bufferHandle)
+            incrementBufferRefLocked(bufferHandle)
+            val channelId = nextEphemeralChannelId--
+            if (nextEphemeralChannelId >= 0) nextEphemeralChannelId = -1
+            putActiveChannelLocked(
+                ActiveChannel(
+                    channelId = channelId,
+                    source = source,
+                    bufferHandle = bufferHandle,
+                    loop = false,
+                    category = SoundCategory.UI,
+                    baseLeft = baseGain,
+                    baseRight = baseGain,
+                    notifyFinished = false,
+                ),
+            )
+            oneShotActiveCount++
+            ensurePollerStartedLocked()
+            lock.notifyAll()
+            true
+        } catch (t: Throwable) {
+            if (bufferHandle != 0) runCatching { al.deleteBuffer(bufferHandle) }
+            freeSources.addLast(source)
+            handleNativeFailureLocked(failureContext, t)
+            false
+        }
+    }
+
+    private fun drainFinishedLocked(): DrainedFinished? {
+        val count = pollFinishedLocked()
+        val channels = if (count > 0) finishedScratch.copyOf(count) else null
+        val callbacks = if (finishedCallbacksScratch.isNotEmpty()) {
+            ArrayList(finishedCallbacksScratch).also { finishedCallbacksScratch.clear() }
+        } else {
+            null
+        }
+        return if (channels != null || callbacks != null) DrainedFinished(channels, callbacks) else null
+    }
+
+    private fun notifyFinished(batch: DrainedFinished?) {
+        if (batch == null) return
+        batch.channels?.forEach { ch -> onFinished(ch) }
+        batch.callbacks?.forEach { runCatching { it() } }
+    }
+
+    private fun getOrUploadBufferLocked(soundId: Uuid, ogg: ByteArray): CachedBuffer? {
+        bufferCache[soundId]?.let { return it }
+        val pcm = decodeVorbisLocked(ogg, "$soundId") ?: return null
         if (pcm.frames <= 0) return null
         return uploadAndCacheBufferLocked(soundId, pcm)
     }
@@ -1473,10 +1459,7 @@ class OpenAlSoundBackend(
 
     private fun runPollerLoop() {
         while (true) {
-            var count = 0
-            var copy: IntArray? = null
-            var callbacks: List<() -> Unit>? = null
-            synchronized(lock) {
+            val finished = synchronized(lock) {
                 while (pollerRunning && !shutDown && oneShotActiveCount == 0) {
                     try {
                         lock.wait()
@@ -1485,19 +1468,9 @@ class OpenAlSoundBackend(
                     }
                 }
                 if (!pollerRunning || shutDown) return
-                count = pollFinishedLocked()
-                if (count > 0) {
-                    copy = finishedScratch.copyOf(count)
-                }
-                if (finishedCallbacksScratch.isNotEmpty()) {
-                    callbacks = ArrayList(finishedCallbacksScratch)
-                    finishedCallbacksScratch.clear()
-                }
+                drainFinishedLocked()
             }
-            copy?.let { arr ->
-                for (i in 0 until count) onFinished(arr[i])
-            }
-            callbacks?.forEach { runCatching { it() } }
+            notifyFinished(finished)
             synchronized(lock) {
                 if (!pollerRunning || shutDown) return
                 if (oneShotActiveCount > 0) {

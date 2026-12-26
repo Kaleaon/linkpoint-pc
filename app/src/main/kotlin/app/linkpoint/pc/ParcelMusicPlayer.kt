@@ -125,6 +125,10 @@ enum class ParcelMusicState {
     PAUSED,
     RECONNECTING,
     ERROR,
+    ;
+
+    val isActive: Boolean
+        get() = this == PLAYING || this == CONNECTING || this == BUFFERING || this == RECONNECTING
 }
 
 data class ParcelMusicSnapshot(
@@ -650,7 +654,6 @@ class ParcelMusicPlayer(
         var sampleRate = 44_100
         var channels = 2
         var formatDetected = false
-
         try {
             while (isCurrent(gen)) {
                 val n = stream.read(readBuf, 0, readBuf.size)
