@@ -57,7 +57,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/kotlinc
-          key: ${{ runner.os }}-kotlin-compiler-2.4.21
+          key: ${{ runner.os }}-kotlin-compiler-2.4.21-sha256-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
 
       - name: Install Kotlin compiler 2.4.21
         if: steps.kotlinc-cache.outputs.cache-hit != 'true'
@@ -83,7 +83,9 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: linkpoint-pc/app/.deps
-          key: maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256', 'linkpoint-pc/app/build.sh') }}
+          key: ${{ runner.os }}-maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-deps-
 
       - name: Build, run the full selftest, and collect JVM benchmarks
         shell: bash
@@ -227,7 +229,9 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: linkpoint-pc/app/.deps
-          key: maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256', 'linkpoint-pc/app/build-windows.ps1') }}
+          key: ${{ runner.os }}-maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-deps-
 
       - name: Set up x64 MSVC toolchain
         uses: ilammy/msvc-dev-cmd@v1
