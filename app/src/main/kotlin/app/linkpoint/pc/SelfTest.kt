@@ -16767,6 +16767,7 @@ object SelfTest {
             a11yNodes.size == 2 &&
                 childActivation is PcHudActivation.Touch &&
                 childActivation.pick.localId == 503L)
+        runHudPickingOptimizationChecks()
 
         // ---- §7: toggle ----
         check("hud: 'Show HUD Attachments' defaults ON in a fresh AppConfig",
@@ -36012,6 +36013,14 @@ object SelfTest {
 
         val fakeUploadSession = object : PcAssetUploadSession {
             override fun hasUploadCapability(): Boolean = uploadCapAvailable
+            override suspend fun uploadAsset(
+                spec: PcUploadVerbSpec,
+                name: String,
+                payloadBytes: ByteArray,
+                description: String,
+                targetFolderId: java.util.UUID?,
+                nextOwnerMask: Int,
+            ): java.util.UUID = uploadedUuid
             override suspend fun uploadTexture(name: String, imageBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = uploadedUuid
             override suspend fun uploadMeshModel(name: String, llMeshBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = uploadedUuid
             override suspend fun uploadSoundAsset(name: String, wavBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = uploadedUuid
@@ -37175,6 +37184,367 @@ object SelfTest {
             PcLocale.removeListener(listener)
             PcStrings.setLanguage(prevLang, "en-US")
         }
+    }
+
+    /**
+     * Regression checks for cached HUD layouts, scalar linksetBounds,
+     * 2D layer + per-prim slab AABB culling, high-triangle multi-prim
+     * picking accuracy/timing, and synchronized CPU pick caches.
+     */
+    private fun runHudPickingOptimizationChecks() {
+        fun closeToF(a: Float, b: Float, eps: Float = 1e-4f): Boolean = kotlin.math.abs(a - b) <= eps
+        fun vecClose(a: Vec3, b: Vec3, eps: Float = 1e-3f): Boolean =
+            closeToF(a.x, b.x, eps) && closeToF(a.y, b.y, eps) && closeToF(a.z, b.z, eps)
+
+        // 1. Scalar rotated half-extent linksetBounds matches brute-force 8-corner transform.
+        val qRoot = Quat(0.18f, -0.27f, 0.36f, 0.87344146f)
+        val qChild = Quat(-0.31f, 0.42f, -0.15f, 0.8396428f)
+        val qGrand = Quat(0.25f, 0.25f, 0.5f, 0.7905694f)
+        val rotRoot = SimObject(localId = 8001L, parentId = 0L, position = Vec3(0.1f, -0.2f, 0.15f), rotation = qRoot, scale = Vec3(0.3f, 0.7f, 0.4f))
+        val rotChild = SimObject(localId = 8002L, parentId = 8001L, position = Vec3(-0.05f, 0.6f, -0.35f), rotation = qChild, scale = Vec3(0.2f, 0.45f, 0.8f))
+        val rotGrand = SimObject(localId = 8003L, parentId = 8002L, position = Vec3(0.08f, -0.4f, 0.5f), rotation = qGrand, scale = Vec3(0.15f, 0.35f, 0.25f))
+        val rotMembers = listOf(rotRoot, rotChild, rotGrand)
+        val scalarBounds = Hud.linksetBounds(rotMembers)!!
+        val rotTransforms = Hud.linksetTransforms(rotMembers)
+        var bruteMinX = Float.POSITIVE_INFINITY
+        var bruteMinY = Float.POSITIVE_INFINITY
+        var bruteMinZ = Float.POSITIVE_INFINITY
+        var bruteMaxX = Float.NEGATIVE_INFINITY
+        var bruteMaxY = Float.NEGATIVE_INFINITY
+        var bruteMaxZ = Float.NEGATIVE_INFINITY
+        for (m in rotMembers) {
+            val (pos, rot) = rotTransforms[m.localId]!!
+            val hx = kotlin.math.abs(m.scale.x) * 0.5f
+            val hy = kotlin.math.abs(m.scale.y) * 0.5f
+            val hz = kotlin.math.abs(m.scale.z) * 0.5f
+            var sx = -hx
+            var xi = 0
+            while (xi < 2) {
+                var sy = -hy
+                var yi = 0
+                while (yi < 2) {
+                    var sz = -hz
+                    var zi = 0
+                    while (zi < 2) {
+                        val c = pos + rot.rotate(Vec3(sx, sy, sz))
+                        if (c.x < bruteMinX) bruteMinX = c.x
+                        if (c.x > bruteMaxX) bruteMaxX = c.x
+                        if (c.y < bruteMinY) bruteMinY = c.y
+                        if (c.y > bruteMaxY) bruteMaxY = c.y
+                        if (c.z < bruteMinZ) bruteMinZ = c.z
+                        if (c.z > bruteMaxZ) bruteMaxZ = c.z
+                        sz = hz
+                        zi++
+                    }
+                    sy = hy
+                    yi++
+                }
+                sx = hx
+                xi++
+            }
+        }
+        check("hud perf: scalar linksetBounds matches brute-force 8-corner rotated bounds across multi-level linkset",
+            closeToF(scalarBounds.min.x, bruteMinX, 1e-4f) &&
+                closeToF(scalarBounds.min.y, bruteMinY, 1e-4f) &&
+                closeToF(scalarBounds.min.z, bruteMinZ, 1e-4f) &&
+                closeToF(scalarBounds.max.x, bruteMaxX, 1e-4f) &&
+                closeToF(scalarBounds.max.y, bruteMaxY, 1e-4f) &&
+                closeToF(scalarBounds.max.z, bruteMaxZ, 1e-4f))
+
+        // 2. Build a 16-prim (4x4 grid) high-triangle mesh HUD (20x20 grid = 800 tris/prim = 12,800 tris total).
+        val gridN = 20
+        val vertsPerSide = gridN + 1
+        val densePositions = FloatArray(vertsPerSide * vertsPerSide * 3)
+        val denseNormals = FloatArray(vertsPerSide * vertsPerSide * 3)
+        val denseUvs = FloatArray(vertsPerSide * vertsPerSide * 2)
+        val denseIndices = IntArray(gridN * gridN * 6)
+        var vIdx = 0
+        var r = 0
+        while (r < vertsPerSide) {
+            val vFrac = r.toFloat() / gridN.toFloat()
+            val zCoord = -0.5f + vFrac
+            var c = 0
+            while (c < vertsPerSide) {
+                val uFrac = c.toFloat() / gridN.toFloat()
+                val yCoord = -0.5f + uFrac
+                densePositions[vIdx * 3] = -0.5f
+                densePositions[vIdx * 3 + 1] = yCoord
+                densePositions[vIdx * 3 + 2] = zCoord
+                denseNormals[vIdx * 3] = -1f
+                denseNormals[vIdx * 3 + 1] = 0f
+                denseNormals[vIdx * 3 + 2] = 0f
+                denseUvs[vIdx * 2] = uFrac
+                denseUvs[vIdx * 2 + 1] = vFrac
+                vIdx++
+                c++
+            }
+            r++
+        }
+        var idxPos = 0
+        var gr = 0
+        while (gr < gridN) {
+            var gc = 0
+            while (gc < gridN) {
+                val tl = gr * vertsPerSide + gc
+                val tr = tl + 1
+                val bl = tl + vertsPerSide
+                val br = bl + 1
+                denseIndices[idxPos++] = tl
+                denseIndices[idxPos++] = tr
+                denseIndices[idxPos++] = br
+                denseIndices[idxPos++] = tl
+                denseIndices[idxPos++] = br
+                denseIndices[idxPos++] = bl
+                gc++
+            }
+            gr++
+        }
+        val denseFace = app.linkpoint.core.scene.MeshFace(
+            faceIndex = 3,
+            positions = densePositions,
+            normals = denseNormals,
+            uvs = denseUvs,
+            indices = denseIndices,
+        )
+        val denseFaceList = listOf(denseFace)
+
+        val btnTe = app.linkpoint.core.scene.FaceAppearance(
+            textureId = Uuid.ZERO,
+            color = floatArrayOf(1f, 1f, 1f, 1f),
+            repeatU = 2f,
+            repeatV = 1.5f,
+            glow = 0f,
+            offsetU = 0.1f,
+            offsetV = -0.2f,
+            rotation = 0f,
+        )
+        val gridRootId = 9000L
+        val gridMembers = ArrayList<SimObject>(16)
+        // Root at cell (0, 0), 15 children at remaining cells of 4x4 grid spanning y,z in [-0.75, 0.75].
+        var cellIdx = 0
+        var row = 0
+        while (row < 4) {
+            var col = 0
+            while (col < 4) {
+                val id = gridRootId + cellIdx.toLong()
+                val cy = -0.6f + col * 0.4f
+                val cz = -0.6f + row * 0.4f
+                val obj = if (cellIdx == 0) {
+                    SimObject(
+                        localId = id,
+                        parentId = 0L,
+                        position = Vec3(0f, cy, cz),
+                        scale = Vec3(0.1f, 0.3f, 0.3f),
+                    )
+                } else {
+                    SimObject(
+                        localId = id,
+                        parentId = gridRootId,
+                        position = Vec3(0f, cy - (-0.6f), cz - (-0.6f)),
+                        scale = Vec3(0.1f, 0.3f, 0.3f),
+                        textures = if (row == 2 && col == 1) app.linkpoint.core.scene.TextureEntry(btnTe, mapOf(3 to btnTe)) else null,
+                    )
+                }
+                gridMembers += obj
+                cellIdx++
+                col++
+            }
+            row++
+        }
+        val gridTransforms = Hud.linksetTransforms(gridMembers)
+        val gridBounds = Hud.linksetBounds(gridMembers, gridTransforms)!!
+        val gridAabbs = Hud.linksetPrimAabbs(gridMembers, gridTransforms)
+        val vpW = 1280
+        val vpH = 720
+        val aspect = vpW.toFloat() / vpH.toFloat()
+        val gridFit = Hud.fit(gridBounds, HudLayoutTransform(), AttachmentPoint.HudCenter, aspect)
+        val gridRect = Hud.layerScreenRect(gridBounds, gridFit, vpW, vpH)
+        val gridLayer = HudPicker.HudPickLayer(
+            rootLocalId = gridRootId,
+            point = AttachmentPoint.HudCenter,
+            members = gridMembers,
+            bounds = gridBounds,
+            fit = gridFit,
+            transforms = gridTransforms,
+            hudModel = gridFit.modelMatrix(),
+            screenRect = gridRect,
+            primAabbs = gridAabbs,
+        )
+
+        // 3. Empty viewport click rejects without invoking facesFor on any prim.
+        var missFacesCalls = 0
+        val missHit = HudPicker.pickMulti(
+            layersBackToFront = listOf(gridLayer),
+            viewportW = vpW,
+            viewportH = vpH,
+            touchX = 8,
+            touchY = 8,
+            facesFor = {
+                missFacesCalls++
+                denseFaceList
+            },
+            useScreenRect = true,
+        )
+        var missNoRectFacesCalls = 0
+        val missNoRectHit = HudPicker.pickMulti(
+            layersBackToFront = listOf(gridLayer),
+            viewportW = vpW,
+            viewportH = vpH,
+            touchX = 8,
+            touchY = 8,
+            facesFor = {
+                missNoRectFacesCalls++
+                denseFaceList
+            },
+            useScreenRect = false,
+        )
+        check("hud perf: empty viewport click rejects all layers in O(1) with 0 prim/triangle tests",
+            missHit == null && missFacesCalls == 0 && missNoRectHit == null && missNoRectFacesCalls == 0)
+
+        // 4. Target cell (row=2, col=1 -> cellIdx=9 -> localId=9009): verify AABB culling + exact LSL contract values.
+        val targetId = gridRootId + 9L
+        val targetPos = gridTransforms[targetId]!!.first
+        val targetScreen = gridFit.toScreen(targetPos)
+        val targetPx = (((targetScreen.x / aspect) + 1f) * 0.5f * vpW).toInt()
+        val targetPy = ((1f - targetScreen.y) * 0.5f * vpH).toInt()
+        var hitFacesCalls = 0
+        val gridHit = HudPicker.pickMulti(
+            layersBackToFront = listOf(gridLayer),
+            viewportW = vpW,
+            viewportH = vpH,
+            touchX = targetPx,
+            touchY = targetPy,
+            facesFor = {
+                hitFacesCalls++
+                denseFaceList
+            },
+            useScreenRect = true,
+        )
+        val (expBtnS, expBtnT) = HudPicker.teTransform(0.5f, 0.5f, btnTe)
+        check("hud perf: per-prim slab AABB culls 15 non-intersecting prims and returns exact UV/ST/normal/binormal",
+            gridHit != null &&
+                gridHit.pick.localId == targetId &&
+                gridHit.pick.faceIndex == 3 &&
+                hitFacesCalls == 1 &&
+                closeToF(gridHit.pick.u, 0.5f, 0.03f) &&
+                closeToF(gridHit.pick.v, 0.5f, 0.03f) &&
+                closeToF(gridHit.pick.s, expBtnS, 0.06f) &&
+                closeToF(gridHit.pick.t, expBtnT, 0.06f) &&
+                vecClose(gridHit.pick.normal, Vec3(-1f, 0f, 0f), 0.01f) &&
+                closeToF(gridHit.pick.binormal.length(), 1f, 0.01f),
+            "hit=$gridHit facesCalls=$hitFacesCalls")
+
+        // 5. Timing regression check: 200 misses + 50 high-triangle hits across 12,800-tri multi-prim HUD.
+        val t0Ns = System.nanoTime()
+        var missIter = 0
+        while (missIter < 200) {
+            HudPicker.pickMulti(listOf(gridLayer), vpW, vpH, 8, 8, facesFor = { denseFaceList }, useScreenRect = true)
+            missIter++
+        }
+        var hitIter = 0
+        var lastTimedHit: HudPicker.HudMultiPickResult? = null
+        while (hitIter < 50) {
+            lastTimedHit = HudPicker.pickMulti(listOf(gridLayer), vpW, vpH, targetPx, targetPy, facesFor = { denseFaceList }, useScreenRect = true)
+            hitIter++
+        }
+        val elapsedMs = (System.nanoTime() - t0Ns) / 1_000_000L
+        check("hud perf: 200 empty misses + 50 hits on 16-prim 12,800-triangle HUD complete quickly (< 500 ms)",
+            lastTimedHit != null && lastTimedHit.pick.localId == targetId && elapsedMs < 500L,
+            "elapsedMs=$elapsedMs")
+
+        // 6. SceneRenderer HUD layout caching, invalidation, and synchronized CPU pick caches.
+        val hudRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
+        hudRenderer.hudDisplay.reconcileWornHuds(listOf(gridRootId))
+        hudRenderer.seedHudStateForTest(
+            version = 1L,
+            objs = gridMembers,
+            pointByRoot = mapOf(gridRootId to AttachmentPoint.HudCenter),
+        )
+        val firstLayers = hudRenderer.syncHudLayoutForTest(vpW, vpH)
+        var frameIdx = 0
+        while (frameIdx < 5) {
+            hudRenderer.syncHudLayoutForTest(vpW, vpH)
+            frameIdx++
+        }
+        val buildsAfterSteady = hudRenderer.hudLayoutBuildCount
+        hudRenderer.hudDisplay.setScale(1.25f, gridRootId)
+        hudRenderer.syncHudLayoutForTest(vpW, vpH)
+        val buildsAfterStateRev = hudRenderer.hudLayoutBuildCount
+        hudRenderer.syncHudLayoutForTest(1920, 1080)
+        val buildsAfterResize = hudRenderer.hudLayoutBuildCount
+        hudRenderer.seedHudStateForTest(
+            version = 2L,
+            objs = gridMembers,
+            pointByRoot = mapOf(gridRootId to AttachmentPoint.HudCenter),
+        )
+        hudRenderer.syncHudLayoutForTest(1920, 1080)
+        val buildsAfterItemsVersion = hudRenderer.hudLayoutBuildCount
+        val cachedLayer = firstLayers.firstOrNull()
+        check("hud perf: SceneRenderer caches compiled HUD layers across steady frames and rebuilds on revision/viewport/itemsVersion change",
+            buildsAfterSteady == 1 &&
+                buildsAfterStateRev == 2 &&
+                buildsAfterResize == 3 &&
+                buildsAfterItemsVersion == 4 &&
+                cachedLayer != null &&
+                cachedLayer.transforms != null &&
+                cachedLayer.hudModel != null &&
+                cachedLayer.screenRect != null &&
+                cachedLayer.primAabbs != null &&
+                cachedLayer.primAabbs.size == 16,
+            "builds=[$buildsAfterSteady,$buildsAfterStateRev,$buildsAfterResize,$buildsAfterItemsVersion]")
+
+        // 7. Synchronized bounded CPU PrimVolume cache in cpuFacesForPick + concurrent safety.
+        val paramPrimA = SimObject(localId = 9501L, parentId = 0L, scale = Vec3(0.5f, 0.5f, 0.5f))
+        val paramPrimB = SimObject(
+            localId = 9502L,
+            parentId = 0L,
+            scale = Vec3(0.5f, 0.5f, 0.5f),
+            params = PrimParams(pathCurve = 0x20, profileCurve = 0x00),
+        )
+        val facesA1 = hudRenderer.cpuFacesForPick(paramPrimA, 0f)
+        val facesA2 = hudRenderer.cpuFacesForPick(paramPrimA, 0f)
+        val facesB1 = hudRenderer.cpuFacesForPick(paramPrimB, 0f)
+        check("hud perf: cpuFacesForPick caches parametric PrimVolume faces by PrimParams",
+            facesA1 != null && facesA1.isNotEmpty() && facesA1 === facesA2 && facesB1 != null && facesB1 !== facesA1)
+
+        val concurrentError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val writerDone = java.util.concurrent.atomic.AtomicBoolean(false)
+        val writerThread = Thread {
+            try {
+                var iter = 3L
+                while (iter < 60L) {
+                    hudRenderer.seedHudStateForTest(
+                        version = iter,
+                        objs = gridMembers,
+                        pointByRoot = mapOf(gridRootId to AttachmentPoint.HudCenter),
+                    )
+                    hudRenderer.syncHudLayoutForTest(vpW, vpH)
+                    hudRenderer.cpuFacesForPick(paramPrimA, 0f)
+                    hudRenderer.cpuFacesForPick(paramPrimB, 0f)
+                    iter++
+                }
+            } catch (t: Throwable) {
+                concurrentError.compareAndSet(null, t)
+            } finally {
+                writerDone.set(true)
+            }
+        }
+        writerThread.start()
+        try {
+            var reads = 0
+            while (!writerDone.get() || reads < 40) {
+                hudRenderer.cpuFacesForPick(paramPrimA, 0f)
+                hudRenderer.cpuFacesForPick(paramPrimB, 0f)
+                reads++
+                if (reads > 500) break
+            }
+        } catch (t: Throwable) {
+            concurrentError.compareAndSet(null, t)
+        }
+        writerThread.join(5000L)
+        check("hud perf: concurrent renderThread HUD layout updates and EDT cpuFacesForPick reads throw no exceptions",
+            concurrentError.get() == null,
+            "error=${concurrentError.get()}")
     }
 
     private fun runRenderOptimizationChecks() {
