@@ -9,6 +9,7 @@ import app.linkpoint.core.audio.SoundScene
 import app.linkpoint.core.i18n.LanguagePreference
 import app.linkpoint.core.i18n.LanguageResolver
 import app.linkpoint.core.im.ChatHistoryProtocol
+import app.linkpoint.core.image.TextureFetcher
 import app.linkpoint.core.login.Grid
 import app.linkpoint.core.login.JoinFlow
 import app.linkpoint.core.login.LoginClient
@@ -57,6 +58,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Dimension
@@ -441,8 +444,52 @@ private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
  * public web images) only.
  */
 private lateinit var cacheManager: PcAssetCacheManager
+private var backgroundCacheEngine: PcBackgroundAssetCacheEngine? = null
 private val http: Http = PcBoundedHttp()
 internal lateinit var publicCachingHttp: Http
+
+/**
+ * Complete deferred startup cache indexing and then start [engine] so
+ * write-behind persistence and periodic auto-purge sweeps run in production.
+ */
+internal fun startBackgroundCacheEngineAfterScan(
+    manager: PcAssetCacheManager,
+    engine: PcBackgroundAssetCacheEngine,
+) {
+    runCatching { manager.completeInitialScan() }
+        .onFailure { AppLog.error("cache startup index failed", it) }
+    runCatching { engine.start() }
+        .onFailure { AppLog.error("background asset cache engine start failed", it) }
+}
+
+/**
+ * Flush queued background asset cache writes before stopping [engine] so
+ * application shutdown never drops pending disk writes (Trap T-C120-12).
+ */
+internal suspend fun shutdownBackgroundCacheEngineSuspend(
+    engine: PcBackgroundAssetCacheEngine?,
+    flushTimeoutMs: Long = 5_000L,
+) {
+    if (engine == null) return
+    runCatching {
+        withTimeoutOrNull(flushTimeoutMs) {
+            engine.flushPendingWrites()
+        }
+    }.onFailure { AppLog.error("background asset cache flush failed", it) }
+    runCatching { engine.stop() }
+        .onFailure { AppLog.error("background asset cache stop failed", it) }
+}
+
+/** Blocking shutdown wrapper for JVM shutdown hooks and lifecycle selftests. */
+internal fun shutdownBackgroundCacheEngine(
+    engine: PcBackgroundAssetCacheEngine?,
+    flushTimeoutMs: Long = 5_000L,
+) {
+    if (engine == null) return
+    runBlocking {
+        shutdownBackgroundCacheEngineSuspend(engine, flushTimeoutMs)
+    }
+}
 
 /**
  * Install a voice media engine on the core's voice controller, the
@@ -656,9 +703,13 @@ fun main(args: Array<String>) {
     // media playback, and bug reports never write to Cache/downloads/.
     cacheManager = PcAssetCacheManager.fromConfig(startupConfig, deferInitialScan = true)
     publicCachingHttp = PcCachingHttp(http, cacheManager.downloads)
+    val bgCacheEngine = PcBackgroundAssetCacheEngine(cacheManager, appScope)
+    backgroundCacheEngine = bgCacheEngine
+    Runtime.getRuntime().addShutdownHook(
+        Thread({ shutdownBackgroundCacheEngine(bgCacheEngine) }, "linkpoint-cache-shutdown"),
+    )
     appScope.launch(Dispatchers.IO) {
-        runCatching { cacheManager.completeInitialScan() }
-            .onFailure { AppLog.error("cache startup index failed", it) }
+        startBackgroundCacheEngineAfterScan(cacheManager, bgCacheEngine)
     }
     AppLog.info(startupLogLine())
     // Start the single-instance loopback IPC listener on 127.0.0.1 if no
@@ -2117,6 +2168,7 @@ class SessionWindow(
     // periodic loops; cancelled on logout / window close while appScope
     // remains active for ViewerSession.logout() and subsequent logins.
     private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var sessionTextureFetcher: TextureFetcher? = null
     // Object-media playback (design §6, Phase 5, mirror cycle 67): the
     // bridge's impl registry + frame queue over the cycle-63 tracker.
     // The auto-play prefs are the viewer's ParcelMediaAutoPlayEnable /
@@ -3721,7 +3773,16 @@ class SessionWindow(
         muteTab.add(muteSouth, BorderLayout.SOUTH)
 
         // ---- Desktop parity adapters + Inventory tab ----------------------------------
-        val sharedSoundFetcher = SoundFetcher(http, appScope, { session.capabilities.value["ViewerAsset"] })
+        val soundCachingHttp = PcAssetCachingHttp(http, cacheManager.sounds, PcAssetCachingHttp.AssetKind.SOUND)
+        val textureCachingHttp = PcAssetCachingHttp(http, cacheManager.textures, PcAssetCachingHttp.AssetKind.TEXTURE)
+        val sculptCachingHttp = PcAssetCachingHttp(http, cacheManager.meshesAssets, PcAssetCachingHttp.AssetKind.SCULPT)
+        val sharedTextureFetcher = TextureFetcher(
+            textureCachingHttp,
+            sessionScope,
+            { session.capabilities.value["GetTexture"] },
+        )
+        sessionTextureFetcher = sharedTextureFetcher
+        val sharedSoundFetcher = SoundFetcher(soundCachingHttp, appScope, { session.capabilities.value["ViewerAsset"] })
         val localSoundPreview = PcSoundPreviewController(
             scope = appScope,
             fetcher = sharedSoundFetcher,
@@ -3744,6 +3805,7 @@ class SessionWindow(
             soundPreviewController = localSoundPreview,
             actionsSession = inventoryActionsAdapter,
             shareSession = shareAdapter,
+            textureFetcher = sharedTextureFetcher,
             onStatus = { msg -> statusLabel.text = msg },
         )
         inventoryPanel = inventory
@@ -4962,7 +5024,16 @@ class SessionWindow(
         // note and the rest of the session window still opens, instead of
         // the failure escaping show() and taking the whole login with it.
         val panel3d = guarded("3D view") {
-            View3DPanel(session, http, appScope, mediaPlayback = mediaPlayback)
+            View3DPanel(
+                session = session,
+                http = http,
+                scope = appScope,
+                mediaPlayback = mediaPlayback,
+                sharedTextureFetcher = sharedTextureFetcher,
+                textureHttp = textureCachingHttp,
+                sculptHttp = sculptCachingHttp,
+                meshDiskCache = cacheManager.meshesAssets,
+            )
         }
         if (panel3d != null) {
             val panel3dConfig = AppConfig.load()
@@ -6752,7 +6823,7 @@ class SessionWindow(
             if (!confirmed) return
         }
         connectionBanner.applyState(connectionRecovery.onLoggingOut())
-        teardownSession { kotlin.system.exitProcess(0) }
+        teardownSession(shuttingDown = true) { kotlin.system.exitProcess(0) }
     }
 
     /**
@@ -6764,7 +6835,7 @@ class SessionWindow(
      * launches `session.logout()` and `AppConfig.flush()` on [appScope]
      * before invoking [onLoggedOut] on the EDT.
      */
-    private fun teardownSession(onLoggedOut: () -> Unit) {
+    private fun teardownSession(shuttingDown: Boolean = false, onLoggedOut: () -> Unit) {
         PcActiveSlurlRouter.detachSession(this)
         disconnectDialogGate.markUserInitiatedLogout()
         minimapTimer?.stop()
@@ -6825,6 +6896,8 @@ class SessionWindow(
                 inventory = session.inventory.value,
             )
         }
+        sessionTextureFetcher?.clear()
+        sessionTextureFetcher = null
         sessionScope.cancel()
         runCatching { pcChatLogHost?.close() }
         runCatching { pcPresenceHost?.close() }
@@ -6846,6 +6919,15 @@ class SessionWindow(
         appScope.launch {
             runCatching { session.logout() }
             AppConfig.flush()
+            if (shuttingDown) {
+                shutdownBackgroundCacheEngineSuspend(backgroundCacheEngine)
+            } else {
+                runCatching {
+                    withTimeoutOrNull(2_000L) {
+                        backgroundCacheEngine?.flushPendingWrites()
+                    }
+                }
+            }
             SwingUtilities.invokeLater { onLoggedOut() }
         }
     }

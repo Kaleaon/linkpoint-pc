@@ -340,16 +340,28 @@ class View3DPanel(
      * 3D view then draws every face diffuse-only, exactly as before.
      */
     mediaPlayback: MediaPlaybackSession? = null,
+    sharedTextureFetcher: TextureFetcher? = null,
+    textureHttp: Http = http,
+    sculptHttp: Http = http,
+    meshDiskCache: PcDiskByteCache? = null,
 ) : JPanel(BorderLayout()) {
 
-    private val textureFetcher = TextureFetcher(http, scope, { session.capabilities.value["GetTexture"] })
+    private val textureFetcher =
+        sharedTextureFetcher ?: TextureFetcher(textureHttp, scope, { session.capabilities.value["GetTexture"] })
+    private val mipPrefetcher =
+        PcMipTexturePrefetcher(textureHttp, scope, { session.capabilities.value["GetTexture"] })
     // Mesh LOD (design §6, mirror cycle 13): the bridge-side
     // MeshLodFetcher replaces the base MeshFetcher here — the base
     // snapshot predates the LOD landing and its fetcher has no per-LOD
     // peek, so the panel feeds the renderer the LOD-aware one (see
     // MeshLodFetcher.kt; it deletes when the base lands its own).
-    private val meshFetcher = MeshLodFetcher(http, scope, { session.capabilities.value["GetMesh2"] ?: session.capabilities.value["GetMesh"] })
-    private val sculptFetcher = SculptFetcher(http, scope, { session.capabilities.value["GetTexture"] })
+    private val meshFetcher = MeshLodFetcher(
+        http = http,
+        scope = scope,
+        capability = { session.capabilities.value["GetMesh2"] ?: session.capabilities.value["GetMesh"] },
+        diskCache = meshDiskCache,
+    )
+    private val sculptFetcher = SculptFetcher(sculptHttp, scope, { session.capabilities.value["GetTexture"] })
     private val sculptGeometryWorker = SculptGeometryWorker(sculptFetcher, scope)
 
     val camera = OrbitCamera()
@@ -767,6 +779,7 @@ class View3DPanel(
         textureUploaded = { id ->
             preloadTracker.markVisibleCompleted(id)
             textureFetcher.release(id)
+            mipPrefetcher.release(id)
         },
         meshRequest = { id, lod -> meshFetcher.request(id, lod) },
         meshPeek = { id, lod -> meshFetcher.peek(id, lod) },
@@ -1280,6 +1293,7 @@ class View3DPanel(
         preloadJob?.cancel()
         preloadJob = null
         preloadTracker.reset()
+        mipPrefetcher.clear()
         texturePreloader.resetMotion()
     }
 
@@ -1319,20 +1333,20 @@ class View3DPanel(
                     batterySaver = batterySaver,
                     isTextureAlreadyReadyOrQueued = { id ->
                         val u = id.toCoreUuid()
-                        textureFetcher.peek(u) != null || preloadTracker.isPendingPredictive(u)
+                        textureFetcher.peek(u) != null || mipPrefetcher.peek(u) != null || preloadTracker.isPendingPredictive(u)
                     },
-                    requestMip = { id, _ ->
+                    requestMip = { id, targetMaxDimension ->
                         if (!running || !texturePreloader.enabled || preloadGeneration.get() != generation) {
                             false
                         } else {
                             val u = id.toCoreUuid()
                             preloadTracker.tryRequestPredictive(
                                 id = u,
-                                isDecoded = { textureFetcher.peek(it) != null },
-                                isFailed = { textureFetcher.failure(it) != null },
+                                isDecoded = { textureFetcher.peek(it) != null || mipPrefetcher.peek(it) != null },
+                                isFailed = { textureFetcher.failure(it) != null || mipPrefetcher.failure(it) != null },
                                 requestFetch = { reqId ->
                                     if (running && texturePreloader.enabled && preloadGeneration.get() == generation) {
-                                        textureFetcher.request(reqId)
+                                        mipPrefetcher.requestMip(reqId, targetMaxDimension)
                                     } else {
                                         false
                                     }
@@ -1342,8 +1356,8 @@ class View3DPanel(
                     },
                     decodedMipsCount = {
                         preloadTracker.refreshDecodedCount(
-                            isDecoded = { textureFetcher.peek(it) != null },
-                            isFailed = { textureFetcher.failure(it) != null },
+                            isDecoded = { textureFetcher.peek(it) != null || mipPrefetcher.peek(it) != null },
+                            isFailed = { textureFetcher.failure(it) != null || mipPrefetcher.failure(it) != null },
                         )
                     },
                     plan = { input ->
@@ -2291,8 +2305,9 @@ class View3DPanel(
                 runCatching { thread.join(1_000) }
             }
         }
-        // Release session mesh and sculpt CPU caches after the render loop
-        // exits (leaving AWT canvas disposal solely to removeNotify below).
+        // Release session mesh, sculpt, and predictive mip CPU caches after
+        // the render loop exits (leaving AWT canvas disposal solely to removeNotify below).
+        mipPrefetcher.clear()
         meshFetcher.clear()
         sculptGeometryWorker.clear()
         sculptFetcher.clear()
