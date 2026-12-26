@@ -6,11 +6,17 @@
 # Runs fast, zero-external-dependency checks (bash, git, stdlib python3):
 #   1. Release-version consistency across Update.kt, update.json, README.md,
 #      SelfTest.kt, and winui/LinkpointWinUI/app.manifest.
-#   2. JSON syntax validation for all staged *.json files.
-#   3. .resw catalogue verification when localization/resource files are staged.
+#   2. Canonical design tokens freshness check against canonical-tokens.json.
+#   3. Swing UI localization coverage (>= 95%).
+#   4. Bridge module reachability from Main.kt.
+#   5. WinUI policy header registration, triage, and gating (without --base-ref).
+#   6. Unverified-on-Windows marker count audit.
+#   7. JSON syntax validation for all staged *.json files.
+#   8. .resw catalogue verification when localization/resource files are staged.
 #
-# Full Kotlin compilation and selftest (app/build.sh) are intentionally NOT
-# run here; see AGENTS.md for full CI-parity commands.
+# Full Kotlin compilation and selftest (app/build.sh) and WinUI C++ verifier
+# tests (winui/test_verify_winui.py) are intentionally NOT run here; see
+# AGENTS.md for full CI-parity commands.
 set -euo pipefail
 
 if [ -n "${BASE_SEED:-}" ] && [ -d "$BASE_SEED" ]; then
@@ -23,7 +29,23 @@ cd "$REPO_ROOT"
 # 1. Release version consistency check (every commit).
 python3 tools/check-release-consistency.py
 
-# 2. Validate staged JSON files so malformed JSON never enters history.
+# 2. Canonical design tokens freshness check (every commit).
+python3 tools/generate-design-tokens.py --check-only
+
+# 3. Swing UI localization coverage check (every commit).
+python3 tools/check-swing-localization-coverage.py
+
+# 4. Bridge module reachability from Main.kt (every commit).
+python3 tools/check-module-reachability.py
+
+# 5. WinUI policy header checks without --base-ref so local commits do not
+#    depend on a fetched remote base SHA (every commit).
+python3 tools/check-winui-policy-headers.py
+
+# 6. Unverified-on-Windows marker count audit (every commit).
+python3 tools/audit-unverified-windows.py
+
+# 7. Validate staged JSON files so malformed JSON never enters history.
 while IFS= read -r -d '' path; do
   case "$path" in
     *.json)
@@ -35,7 +57,7 @@ while IFS= read -r -d '' path; do
   esac
 done < <(git diff --cached --name-only --diff-filter=ACMR -z)
 
-# 3. Verify generated .resw catalogues when localization/resource files are staged.
+# 8. Verify generated .resw catalogues when localization/resource files are staged.
 needs_resw_check=0
 while IFS= read -r -d '' path; do
   case "$path" in
