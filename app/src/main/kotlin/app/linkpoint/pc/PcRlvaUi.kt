@@ -27,6 +27,7 @@ import javax.swing.JScrollPane
 import javax.swing.JTextArea
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
+import kotlin.math.roundToInt
 
 private fun rlvaWrappingLabel(initialText: String): JTextArea = JTextArea(initialText).apply {
     isEditable = false
@@ -224,16 +225,31 @@ class PcRlvaLockedPanelHost(
 }
 
 /**
+ * Quantize camera distance to 1 cm increments so floating-point noise does not
+ * trigger redundant RLVa vision-sphere EDT dispatches or repaints while still
+ * reflecting camera zoom changes immediately.
+ */
+internal fun quantizeRlvaCameraDistanceCm(cameraDistanceMeters: Float): Int =
+    if (cameraDistanceMeters.isFinite()) {
+        (cameraDistanceMeters.coerceIn(-10_000f, 10_000f) * 100f).roundToInt()
+    } else {
+        0
+    }
+
+/**
  * Strictly non-hit-test radial vision-sphere overlay for `View3DPanel`.
  * [contains] always returns false so pointer events pass through to the
  * viewport and never block toolbar or HUD emergency controls.
  */
-class PcRlvaVisionSphereOverlay : JComponent() {
+open class PcRlvaVisionSphereOverlay : JComponent() {
     @Volatile
     private var sphereState: PcRlvaVisionSphereState = PcRlvaEngine.inactiveSphere()
 
     @Volatile
     private var cameraDistanceMeters: Float = 7.5f
+
+    private var hasAppliedState: Boolean = false
+    private var appliedQuantizedDistanceCm: Int = Int.MIN_VALUE
 
     init {
         isOpaque = false
@@ -241,9 +257,22 @@ class PcRlvaVisionSphereOverlay : JComponent() {
     }
 
     fun updateState(state: PcRlvaVisionSphereState, cameraDistanceMeters: Float) {
+        val targetVisible = state.active
+        val quantizedDist = if (targetVisible) quantizeRlvaCameraDistanceCm(cameraDistanceMeters) else 0
+        if (hasAppliedState &&
+            sphereState == state &&
+            appliedQuantizedDistanceCm == quantizedDist &&
+            isVisible == targetVisible
+        ) {
+            return
+        }
+        hasAppliedState = true
         this.sphereState = state
         this.cameraDistanceMeters = cameraDistanceMeters
-        isVisible = state.active
+        this.appliedQuantizedDistanceCm = quantizedDist
+        if (isVisible != targetVisible) {
+            isVisible = targetVisible
+        }
         repaint()
     }
 

@@ -13,7 +13,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import org.lwjgl.BufferUtils
 import org.lwjgl.opengl.GL
+import org.lwjgl.opengl.GL11
+import org.lwjgl.opengl.GL15
+import org.lwjgl.opengl.GL21
 import org.lwjgl.opengl.awt.AWTGLCanvas
 import org.lwjgl.opengl.awt.GLData
 import java.awt.BorderLayout
@@ -28,7 +32,11 @@ import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.MouseWheelEvent
+import java.nio.ByteBuffer
 import java.util.UUID
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.swing.BorderFactory
@@ -45,6 +53,249 @@ import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+
+/**
+ * Abstraction over OpenGL pixel-pack-buffer and synchronous readback calls so
+ * [PcSnapshotReadback] can be verified headlessly in [SelfTest] without a GL context.
+ */
+internal interface PcSnapshotGlOps {
+    fun isPboSupported(): Boolean
+    fun genBuffer(): Int
+    fun deleteBuffer(bufferId: Int)
+    fun bindPixelPackBuffer(bufferId: Int)
+    fun allocatePixelPackBuffer(byteCount: Int)
+    fun setPackAlignmentOne()
+    fun readPixelsAsyncToBoundPbo(width: Int, height: Int)
+    fun mapBoundPboReadOnly(): ByteBuffer?
+    fun unmapBoundPbo(): Boolean
+    fun readPixelsSync(width: Int, height: Int, dst: ByteBuffer)
+}
+
+internal object LwjglSnapshotGlOps : PcSnapshotGlOps {
+    override fun isPboSupported(): Boolean =
+        runCatching { GL.getCapabilities().OpenGL21 }.getOrDefault(false)
+
+    override fun genBuffer(): Int = GL15.glGenBuffers()
+
+    override fun deleteBuffer(bufferId: Int) {
+        GL15.glDeleteBuffers(bufferId)
+    }
+
+    override fun bindPixelPackBuffer(bufferId: Int) {
+        GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, bufferId)
+    }
+
+    override fun allocatePixelPackBuffer(byteCount: Int) {
+        GL15.glBufferData(GL21.GL_PIXEL_PACK_BUFFER, byteCount.toLong(), GL15.GL_STREAM_READ)
+    }
+
+    override fun setPackAlignmentOne() {
+        GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 1)
+    }
+
+    override fun readPixelsAsyncToBoundPbo(width: Int, height: Int) {
+        GL11.glReadPixels(0, 0, width, height, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, 0L)
+    }
+
+    override fun mapBoundPboReadOnly(): ByteBuffer? =
+        GL15.glMapBuffer(GL21.GL_PIXEL_PACK_BUFFER, GL15.GL_READ_ONLY)
+
+    override fun unmapBoundPbo(): Boolean =
+        GL15.glUnmapBuffer(GL21.GL_PIXEL_PACK_BUFFER)
+
+    override fun readPixelsSync(width: Int, height: Int, dst: ByteBuffer) {
+        GL11.glReadPixels(0, 0, width, height, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, dst)
+    }
+}
+
+/**
+ * Asynchronous OpenGL Pixel Pack Buffer (`GL_PIXEL_PACK_BUFFER`) snapshot readback controller.
+ *
+ * Initiates a non-blocking DMA transfer on frame N and maps/copies the pixel buffer on
+ * frame N+1 before any viewport resize affects the PBO allocation. Falls back cleanly to
+ * synchronous `GL11.glReadPixels` using a reusable direct [ByteBuffer] when PBOs are
+ * unavailable, mapping fails, or the canvas is stopping.
+ */
+internal class PcSnapshotReadback(
+    private val gl: PcSnapshotGlOps = LwjglSnapshotGlOps,
+) {
+    internal class InFlightCapture(
+        val width: Int,
+        val height: Int,
+        val byteCount: Int,
+        val includeHud: Boolean,
+        val onResult: (Result<PcCapturedSnapshot>) -> Unit,
+    )
+
+    var pboId: Int = 0
+        private set
+    var pboCapacityBytes: Int = 0
+        private set
+    var pboFallbackActive: Boolean = false
+        private set
+    internal var syncReadBuffer: ByteBuffer? = null
+        private set
+    private var inFlight: InFlightCapture? = null
+
+    val hasInFlightCapture: Boolean
+        get() = inFlight != null
+
+    /** Forget stale GL handles when a new context is created without calling `glDeleteBuffers`. */
+    fun onContextCreated() {
+        val stale = inFlight
+        inFlight = null
+        pboId = 0
+        pboCapacityBytes = 0
+        pboFallbackActive = false
+        stale?.onResult(Result.failure(IllegalStateException("OpenGL context recreated during snapshot readback.")))
+    }
+
+    /**
+     * Complete an in-flight PBO readback initiated on the previous frame (N -> N+1).
+     * Returns the failed [InFlightCapture] only when PBO mapping failed so the caller
+     * can retry synchronously on the current frame; otherwise returns `null`.
+     */
+    fun completeInFlightIfAny(): InFlightCapture? {
+        val pending = inFlight ?: return null
+        inFlight = null
+        if (pboId == 0) {
+            pboFallbackActive = true
+            return pending
+        }
+        return try {
+            gl.bindPixelPackBuffer(pboId)
+            val mapped = try {
+                gl.mapBoundPboReadOnly()
+            } catch (_: Throwable) {
+                null
+            }
+            if (mapped != null && mapped.remaining() >= pending.byteCount) {
+                val bytes = ByteArray(pending.byteCount)
+                mapped.get(bytes)
+                runCatching { gl.unmapBoundPbo() }
+                pending.onResult(
+                    Result.success(
+                        PcCapturedSnapshot(
+                            rgbaBottomUp = bytes,
+                            width = pending.width,
+                            height = pending.height,
+                            includeHud = pending.includeHud,
+                        ),
+                    ),
+                )
+                null
+            } else {
+                if (mapped != null) {
+                    runCatching { gl.unmapBoundPbo() }
+                }
+                pboFallbackActive = true
+                pending
+            }
+        } catch (_: Throwable) {
+            pboFallbackActive = true
+            pending
+        } finally {
+            runCatching { gl.bindPixelPackBuffer(0) }
+        }
+    }
+
+    /**
+     * Initiate a snapshot capture for the just-rendered [width] x [height] frame.
+     * Uses asynchronous PBO transfer when supported and not [stopping]; otherwise falls back
+     * immediately to synchronous `glReadPixels` using a reusable direct [ByteBuffer].
+     */
+    fun captureFrame(
+        width: Int,
+        height: Int,
+        includeHud: Boolean,
+        stopping: Boolean,
+        onResult: (Result<PcCapturedSnapshot>) -> Unit,
+    ) {
+        val byteCount = width * height * 4
+        if (!stopping && !pboFallbackActive && gl.isPboSupported()) {
+            val startedAsync = try {
+                if (pboId == 0) {
+                    pboId = gl.genBuffer()
+                }
+                if (pboId == 0) {
+                    pboFallbackActive = true
+                    false
+                } else {
+                    gl.bindPixelPackBuffer(pboId)
+                    try {
+                        if (pboCapacityBytes != byteCount) {
+                            gl.allocatePixelPackBuffer(byteCount)
+                            pboCapacityBytes = byteCount
+                        }
+                        gl.setPackAlignmentOne()
+                        gl.readPixelsAsyncToBoundPbo(width, height)
+                    } finally {
+                        gl.bindPixelPackBuffer(0)
+                    }
+                    inFlight = InFlightCapture(
+                        width = width,
+                        height = height,
+                        byteCount = byteCount,
+                        includeHud = includeHud,
+                        onResult = onResult,
+                    )
+                    true
+                }
+            } catch (_: Throwable) {
+                pboFallbackActive = true
+                false
+            }
+            if (startedAsync) return
+        }
+        captureSync(width, height, byteCount, includeHud, onResult)
+    }
+
+    private fun captureSync(
+        width: Int,
+        height: Int,
+        byteCount: Int,
+        includeHud: Boolean,
+        onResult: (Result<PcCapturedSnapshot>) -> Unit,
+    ) {
+        val capture = runCatching {
+            val existing = syncReadBuffer
+            val buf = if (existing != null && existing.capacity() >= byteCount) {
+                existing.clear()
+                existing.limit(byteCount)
+                existing
+            } else {
+                BufferUtils.createByteBuffer(byteCount).also { syncReadBuffer = it }
+            }
+            gl.setPackAlignmentOne()
+            gl.readPixelsSync(width, height, buf)
+            val bytes = ByteArray(byteCount)
+            buf.position(0)
+            buf.get(bytes)
+            PcCapturedSnapshot(
+                rgbaBottomUp = bytes,
+                width = width,
+                height = height,
+                includeHud = includeHud,
+            )
+        }
+        onResult(capture)
+    }
+
+    /**
+     * Release the OpenGL PBO handle and complete/fail any in-flight capture.
+     * MUST only be called while the GL context is current.
+     */
+    fun releaseGlResources() {
+        val retry = completeInFlightIfAny()
+        retry?.onResult(Result.failure(IllegalStateException("3D canvas disposed before snapshot readback completed.")))
+        if (pboId != 0) {
+            runCatching { gl.deleteBuffer(pboId) }
+            pboId = 0
+        }
+        pboCapacityBytes = 0
+        syncReadBuffer = null
+    }
+}
 
 /**
  * Run [block] at most once, ever; later calls do nothing and return
@@ -126,6 +377,121 @@ internal fun computeFramePaceSleepMs(
  */
 internal fun shouldFreeGlSurface(surfaceCreated: Boolean, displayable: Boolean): Boolean =
     surfaceCreated && displayable
+
+/**
+ * Off-EDT world picking coordinator with monotonic request sequence IDs.
+ *
+ * Each submitted pick increments [latestSeq]; older in-flight picks are skipped
+ * before execution (if still queued) and discarded before EDT delivery so rapid
+ * consecutive clicks or viewport teardown never apply stale pick results.
+ */
+internal class PcAsyncPickCoordinator(
+    private val executor: Executor = defaultExecutor(),
+    private val ownsExecutor: Boolean = false,
+    private val deliverOnEdt: (Runnable) -> Unit = { SwingUtilities.invokeLater(it) },
+) {
+    private val latestSeq = AtomicLong(0L)
+    private val closed = AtomicBoolean(false)
+
+    val currentSequence: Long get() = latestSeq.get()
+
+    fun submit(
+        pickTask: () -> PcPickHit?,
+        onResult: (PcPickHit?) -> Unit,
+    ): Long {
+        val seq = latestSeq.incrementAndGet()
+        if (closed.get()) return seq
+        runCatching {
+            executor.execute {
+                if (closed.get() || latestSeq.get() != seq) return@execute
+                val hit = runCatching { pickTask() }.getOrNull()
+                if (closed.get() || latestSeq.get() != seq) return@execute
+                deliverOnEdt(
+                    Runnable {
+                        if (!closed.get() && latestSeq.get() == seq) {
+                            onResult(hit)
+                        }
+                    },
+                )
+            }
+        }
+        return seq
+    }
+
+    /** Invalidate all currently in-flight pick requests without shutting down the worker. */
+    fun cancelPending(): Long = latestSeq.incrementAndGet()
+
+    /** Permanently close this coordinator, discarding in-flight picks and shutting down any owned executor. */
+    fun close() {
+        closed.set(true)
+        latestSeq.incrementAndGet()
+        if (ownsExecutor) {
+            (executor as? ExecutorService)?.shutdownNow()
+        }
+    }
+
+    companion object {
+        fun createOwned(): PcAsyncPickCoordinator = PcAsyncPickCoordinator(
+            executor = defaultExecutor(),
+            ownsExecutor = true,
+        )
+
+        private fun defaultExecutor(): ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "linkpoint-3d-picker").apply { isDaemon = true }
+        }
+    }
+}
+
+/**
+ * Lock-free dirty-checking gate for RLVa vision-sphere overlay updates posted
+ * from the 60 FPS render loop to the Swing EDT.
+ */
+internal class PcRlvaOverlayDispatchGate {
+    @Volatile
+    private var lastState: PcRlvaVisionSphereState? = null
+
+    @Volatile
+    private var lastQuantizedDistanceCm: Int = Int.MIN_VALUE
+
+    @Volatile
+    private var lastVisible: Boolean = false
+
+    fun shouldDispatch(
+        state: PcRlvaVisionSphereState,
+        cameraDistanceMeters: Float,
+        currentlyVisible: Boolean,
+    ): Boolean {
+        val targetVisible = state.active
+        val quantizedDist = if (targetVisible) quantizeRlvaCameraDistanceCm(cameraDistanceMeters) else 0
+        val prev = lastState
+        if (prev == null) {
+            lastState = state
+            lastQuantizedDistanceCm = quantizedDist
+            lastVisible = targetVisible
+            return targetVisible || currentlyVisible
+        }
+        if (!targetVisible && !currentlyVisible && !prev.active && !lastVisible) {
+            return false
+        }
+        if (state == prev &&
+            quantizedDist == lastQuantizedDistanceCm &&
+            currentlyVisible == targetVisible &&
+            lastVisible == targetVisible
+        ) {
+            return false
+        }
+        lastState = state
+        lastQuantizedDistanceCm = quantizedDist
+        lastVisible = targetVisible
+        return true
+    }
+
+    fun reset() {
+        lastState = null
+        lastQuantizedDistanceCm = Int.MIN_VALUE
+        lastVisible = false
+    }
+}
 
 /**
  * Bounded tracking and visible-fetch gating for predictive texture preloading.
@@ -503,6 +869,7 @@ class View3DPanel(
     )
 
     private val pendingSnapshot = java.util.concurrent.atomic.AtomicReference<PendingSnapshotRequest?>(null)
+    private val snapshotReadback = PcSnapshotReadback()
 
     /** Wired by Main: focus the local chat composer and engage text-input focus gate. */
     var onFocusChat: (() -> Unit)? = null
@@ -524,18 +891,23 @@ class View3DPanel(
 
     /** Strictly non-hit-test radial vision-sphere overlay rendered under toolbar/HUD controls. */
     val visionSphereOverlay = PcRlvaVisionSphereOverlay()
+    private val rlvaOverlayDispatchGate = PcRlvaOverlayDispatchGate()
+    private val pickCoordinator = PcAsyncPickCoordinator.createOwned()
 
     /** Sync RLVa camera distance bounds and vision-sphere overlay state immediately. */
     fun syncRlvaState() {
         val gates = rlvaGates
+        val snapshot = gates?.renderSnapshot() ?: PcRlvaRenderSnapshot.INACTIVE
         camera.applyDistanceLimits(
-            minMeters = gates?.minCameraDistanceMeters(),
-            maxMeters = gates?.maxCameraDistanceMeters(),
+            minMeters = snapshot.minCameraDistanceMeters,
+            maxMeters = snapshot.maxCameraDistanceMeters,
         )
-        val sphere = gates?.visionSphereState() ?: PcRlvaEngine.inactiveSphere()
+        val sphere = snapshot.visionSphere
         val dist = camera.distance
-        SwingUtilities.invokeLater {
-            visionSphereOverlay.updateState(sphere, dist)
+        if (rlvaOverlayDispatchGate.shouldDispatch(sphere, dist, visionSphereOverlay.isVisible)) {
+            SwingUtilities.invokeLater {
+                visionSphereOverlay.updateState(sphere, dist)
+            }
         }
     }
 
@@ -857,42 +1229,36 @@ class View3DPanel(
         override fun initGL() {
             GL.createCapabilities()
             glSurfaceCreated = true
+            snapshotReadback.onContextCreated()
             renderer.init()
         }
 
         override fun paintGL() {
             val w = framebufferWidth.coerceAtLeast(1)
             val h = framebufferHeight.coerceAtLeast(1)
+            // Complete any PBO transfer initiated on the previous frame before resizing or starting a new one.
+            val retrySync = snapshotReadback.completeInFlightIfAny()
             val snapReq = pendingSnapshot.getAndSet(null)
+            val effectiveReq = snapReq ?: retrySync?.let { PendingSnapshotRequest(it.includeHud, it.onResult) }
+            if (snapReq != null && retrySync != null) {
+                retrySync.onResult(Result.failure(IllegalStateException("Snapshot request superseded by a newer capture.")))
+            }
             renderer.frame(
                 session = session,
                 camera = camera,
                 width = w,
                 height = h,
-                includeHudOverride = snapReq?.includeHud,
-                forceRender = snapReq != null,
+                includeHudOverride = effectiveReq?.includeHud,
+                forceRender = effectiveReq != null,
             )
-            if (snapReq != null) {
-                val capture = runCatching {
-                    val byteCount = w * h * 4
-                    val buf = org.lwjgl.BufferUtils.createByteBuffer(byteCount)
-                    org.lwjgl.opengl.GL11.glPixelStorei(org.lwjgl.opengl.GL11.GL_PACK_ALIGNMENT, 1)
-                    org.lwjgl.opengl.GL11.glReadPixels(
-                        0, 0, w, h,
-                        org.lwjgl.opengl.GL11.GL_RGBA,
-                        org.lwjgl.opengl.GL11.GL_UNSIGNED_BYTE,
-                        buf,
-                    )
-                    val bytes = ByteArray(byteCount)
-                    buf.get(bytes)
-                    PcCapturedSnapshot(
-                        rgbaBottomUp = bytes,
-                        width = w,
-                        height = h,
-                        includeHud = snapReq.includeHud,
-                    )
-                }
-                snapReq.onResult(capture)
+            if (effectiveReq != null) {
+                snapshotReadback.captureFrame(
+                    width = w,
+                    height = h,
+                    includeHud = effectiveReq.includeHud,
+                    stopping = !running,
+                    onResult = effectiveReq.onResult,
+                )
             }
         }
 
@@ -918,7 +1284,12 @@ class View3DPanel(
         override fun disposeCanvas() {
             disposeOnce.run {
                 if (shouldFreeGlSurface(glSurfaceCreated, isDisplayable)) {
-                    runCatching { runInContext { renderer.releasePostProcessResources() } }
+                    runCatching {
+                        runInContext {
+                            snapshotReadback.releaseGlResources()
+                            renderer.releasePostProcessResources()
+                        }
+                    }
                     runCatching { super.disposeCanvas() }
                 } else {
                     AppLog.info(
@@ -1636,9 +2007,10 @@ class View3DPanel(
                 val w = canvas.width
                 val h = canvas.height
                 if (w > 0 && h > 0) {
-                    val hit = pickAtCanvasPoint(w * 0.5f, h * 0.5f)
-                    if (hit != null) {
-                        tryTouchWorldObject(hit, "object ${hit.localId}")
+                    pickAtCanvasPointAsync(w * 0.5f, h * 0.5f) { hit ->
+                        if (hit != null) {
+                            tryTouchWorldObject(hit, "object ${hit.localId}")
+                        }
                     }
                 }
             }
@@ -1651,23 +2023,34 @@ class View3DPanel(
         }
     }
 
-    private fun pickAtCanvasPoint(x: Float, y: Float): PcPickHit? {
+    private fun pickAtCanvasPointAsync(x: Float, y: Float, onResult: (PcPickHit?) -> Unit) {
         val w = canvas.width
         val h = canvas.height
-        if (w <= 0 || h <= 0) return null
+        if (w <= 0 || h <= 0) {
+            pickCoordinator.cancelPending()
+            return
+        }
         val view = camera.viewMatrix()
         val proj = renderer.currentProjectionMatrix(w, h)
-        return PcWorldPicker.pickFromScene(
-            session = session,
-            screenX = x,
-            screenY = y,
-            viewportWidth = w,
-            viewportHeight = h,
-            view = view,
-            projection = proj,
-            drawDistanceMeters = renderer.drawDistance.toFloat(),
-            hudLocalIds = renderer.currentHudLocalIds(),
-            excludeFullId = if (cameraMode == PcCameraMode.MOUSELOOK) session.selfId else null,
+        val drawDistance = renderer.drawDistance.toFloat()
+        val hudLocalIds = renderer.currentHudLocalIds()
+        val excludeFullId = if (cameraMode == PcCameraMode.MOUSELOOK) session.selfId else null
+        pickCoordinator.submit(
+            pickTask = {
+                PcWorldPicker.pickFromScene(
+                    session = session,
+                    screenX = x,
+                    screenY = y,
+                    viewportWidth = w,
+                    viewportHeight = h,
+                    view = view,
+                    projection = proj,
+                    drawDistanceMeters = drawDistance,
+                    hudLocalIds = hudLocalIds,
+                    excludeFullId = excludeFullId,
+                )
+            },
+            onResult = onResult,
         )
     }
 
@@ -1967,7 +2350,8 @@ class View3DPanel(
      */
     fun applyCameraState(state: CameraState) {
         rlvaGates?.let { gates ->
-            camera.applyDistanceLimits(gates.minCameraDistanceMeters(), gates.maxCameraDistanceMeters())
+            val snapshot = gates.renderSnapshot()
+            camera.applyDistanceLimits(snapshot.minCameraDistanceMeters, snapshot.maxCameraDistanceMeters)
         }
         camera.lookFrom(state.position, state.focus)
         renderer.fovRadians = state.fovRadians
@@ -2026,10 +2410,11 @@ class View3DPanel(
                     PcPointerOwner.NONE -> return
                     PcPointerOwner.WORLD_ALT_ORBIT -> {
                         lastX = e.x; lastY = e.y
-                        val hit = pickAtCanvasPoint(e.x.toFloat(), e.y.toFloat())
-                        if (hit != null) {
-                            camera.target = hit.hitPoint
-                            setPcCameraMode(PcCameraMode.FOCUS)
+                        pickAtCanvasPointAsync(e.x.toFloat(), e.y.toFloat()) { hit ->
+                            if (hit != null) {
+                                camera.target = hit.hitPoint
+                                setPcCameraMode(PcCameraMode.FOCUS)
+                            }
                         }
                     }
                     else -> {
@@ -2045,18 +2430,22 @@ class View3DPanel(
                 pointerRouter.release()
                 lastX = e.x; lastY = e.y
                 if (pointerRouter.lastReleaseWasRightTap) {
-                    val hit = pickAtCanvasPoint(e.x.toFloat(), e.y.toFloat())
-                    if (hit != null) {
-                        showWorldObjectContextMenu(hit, e.x, e.y)
+                    val clickX = e.x
+                    val clickY = e.y
+                    pickAtCanvasPointAsync(clickX.toFloat(), clickY.toFloat()) { hit ->
+                        if (hit != null && canvas.isShowing) {
+                            showWorldObjectContextMenu(hit, clickX, clickY)
+                        }
                     }
                 } else if (leftPressWasWorld && e.button == MouseEvent.BUTTON1 &&
                     abs(e.x - leftPressX) <= 6 && abs(e.y - leftPressY) <= 6
                 ) {
                     leftPressWasWorld = false
-                    val hit = pickAtCanvasPoint(e.x.toFloat(), e.y.toFloat())
-                    val fullId = hit?.fullId
-                    if (fullId != null && hasSharedMedia?.invoke(fullId) == true) {
-                        onOpenSharedMedia?.invoke(fullId, 0)
+                    pickAtCanvasPointAsync(e.x.toFloat(), e.y.toFloat()) { hit ->
+                        val fullId = hit?.fullId
+                        if (fullId != null && hasSharedMedia?.invoke(fullId) == true) {
+                            onOpenSharedMedia?.invoke(fullId, 0)
+                        }
                     }
                 }
                 leftPressWasWorld = false
@@ -2087,7 +2476,8 @@ class View3DPanel(
         })
         canvas.addMouseWheelListener { e: MouseWheelEvent ->
             rlvaGates?.let { gates ->
-                camera.applyDistanceLimits(gates.minCameraDistanceMeters(), gates.maxCameraDistanceMeters())
+                val snapshot = gates.renderSnapshot()
+                camera.applyDistanceLimits(snapshot.minCameraDistanceMeters, snapshot.maxCameraDistanceMeters)
             }
             camera.zoomBy(if (e.wheelRotation > 0) 1.12f else 1f / 1.12f)
             syncRlvaState()
@@ -2154,10 +2544,11 @@ class View3DPanel(
                     if (!centredOnAvatar) centreOnAvatar()
                     applyUnifiedInput(dt)
                     rlvaGates?.let { gates ->
-                        camera.applyDistanceLimits(gates.minCameraDistanceMeters(), gates.maxCameraDistanceMeters())
-                        val sphere = gates.visionSphereState()
+                        val snapshot = gates.renderSnapshot()
+                        camera.applyDistanceLimits(snapshot.minCameraDistanceMeters, snapshot.maxCameraDistanceMeters)
+                        val sphere = snapshot.visionSphere
                         val dist = camera.distance
-                        if (sphere.active || visionSphereOverlay.isVisible) {
+                        if (rlvaOverlayDispatchGate.shouldDispatch(sphere, dist, visionSphereOverlay.isVisible)) {
                             SwingUtilities.invokeLater { visionSphereOverlay.updateState(sphere, dist) }
                         }
                     }
@@ -2282,8 +2673,15 @@ class View3DPanel(
     /** True when the 3D canvas is running and currently showing on screen. */
     fun isViewportShowing(): Boolean = running && canvas.isDisplayable && canvas.isShowing
 
+    override fun removeNotify() {
+        pickCoordinator.cancelPending()
+        super.removeNotify()
+    }
+
     fun stop() {
         running = false
+        pickCoordinator.cancelPending()
+        rlvaOverlayDispatchGate.reset()
         resetPredictivePreloaderState()
         lastPreloadRegionHandle = null
         worldInput.worldActive = false
@@ -2293,6 +2691,9 @@ class View3DPanel(
         joystickSink.release(locomotionCoordinator.isFlying) { dispatch -> dispatchMovement(dispatch) }
         val thread = renderThread
         renderThread = null
+        pendingSnapshot.getAndSet(null)?.onResult(
+            Result.failure(IllegalStateException("3D viewport stopped before snapshot capture completed.")),
+        )
         if (thread != null) {
             // The interrupt is the loop's normal stop signal (its sleeps
             // read it as "exit quietly" via sleepUnlessStopped). Wait
