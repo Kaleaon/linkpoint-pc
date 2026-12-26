@@ -28654,6 +28654,146 @@ object SelfTest {
             }
         }
 
+        // c120-15b: switchDirectory cross-volume copy-and-delete fallback preserves bytes & mtime.
+        run {
+            val dirReloc = java.nio.file.Files.createTempDirectory("pc-cache-c120-reloc").toFile()
+            try {
+                val oldDir = File(dirReloc, "old")
+                val newDir = File(dirReloc, "new")
+                val cache = PcDiskByteCache(oldDir, 1024L * 1024L)
+                val tsOld = 1_700_000_000_000L
+                val tsNew = 1_700_000_120_000L
+                val oldBytes = "alpha-reloc-bytes".toByteArray()
+                val newBytes = "beta-reloc-payload".toByteArray()
+                cache.putImmediate("k_old", oldBytes, timestampMs = tsOld)
+                cache.putImmediate("k_new", newBytes, timestampMs = tsNew)
+                cache.switchDirectoryInternal(
+                    newDir = newDir,
+                    clearOld = true,
+                    tryFastMove = { _, _ -> false },
+                )
+                val destOld = File(newDir, pcCacheFileName("k_old"))
+                val destNew = File(newDir, pcCacheFileName("k_new"))
+                val mtimesPreserved = destOld.isFile && destNew.isFile &&
+                    abs(destOld.lastModified() - tsOld) <= 1_000L &&
+                    abs(destNew.lastModified() - tsNew) <= 1_000L
+                val oldCleared = oldDir.listFiles().orEmpty().isEmpty()
+                val readableOk = cache.entryCount == 2 &&
+                    cache.get("k_old")?.contentEquals(oldBytes) == true &&
+                    cache.get("k_new")?.contentEquals(newBytes) == true
+                c120("switchDirectory fallback: copy-and-delete preserves bytes and lastModified across volumes and removes moved files from oldDir",
+                    mtimesPreserved && oldCleared && readableOk)
+            } finally {
+                dirReloc.deleteRecursively()
+            }
+        }
+
+        // c120-15c: switchDirectory mid-file copy failure cleans partial dest and keeps source in oldDir even when clearOld is true.
+        run {
+            val dirFail = java.nio.file.Files.createTempDirectory("pc-cache-c120-reloc-fail").toFile()
+            try {
+                val oldDir = File(dirFail, "old")
+                val newDir = File(dirFail, "new")
+                val cache = PcDiskByteCache(oldDir, 1024L * 1024L)
+                val goodBytes = "good-reloc-data".toByteArray()
+                val failBytes = "precious-source-data".toByteArray()
+                cache.putImmediate("good_key", goodBytes, timestampMs = 1_700_000_010_000L)
+                cache.putImmediate("fail_key", failBytes, timestampMs = 1_700_000_020_000L)
+                val goodName = pcCacheFileName("good_key")
+                val failName = pcCacheFileName("fail_key")
+                cache.switchDirectoryInternal(
+                    newDir = newDir,
+                    clearOld = true,
+                    tryFastMove = { _, _ -> false },
+                    copyFile = { src, dst ->
+                        if (src.name == failName) {
+                            dst.writeBytes(byteArrayOf(1, 2, 3))
+                            throw java.io.IOException("simulated mid-file cross-volume copy failure")
+                        }
+                        src.copyTo(dst, overwrite = true)
+                    },
+                )
+                val goodMoved = File(newDir, goodName).isFile && !File(oldDir, goodName).exists()
+                val partialCleaned = !File(newDir, failName).exists()
+                val sourcePreserved = File(oldDir, failName).isFile &&
+                    File(oldDir, failName).readBytes().contentEquals(failBytes)
+                val cacheStateOk = cache.entryCount == 1 &&
+                    cache.get("good_key")?.contentEquals(goodBytes) == true
+                c120("switchDirectory copy failure: removes partial dest file and preserves original source in oldDir when clearOld is true",
+                    goodMoved && partialCleaned && sourcePreserved && cacheStateOk)
+            } finally {
+                dirFail.deleteRecursively()
+            }
+        }
+
+        // c120-15d: background cache engine startup + bounded flush-before-stop shutdown.
+        run {
+            val dirShutdown = java.nio.file.Files.createTempDirectory("pc-cache-c120-shutdown").toFile()
+            val scopeShutdown = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val blockedExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+            val releaseLatch = java.util.concurrent.CountDownLatch(1)
+            val enteredLatch = java.util.concurrent.CountDownLatch(1)
+            try {
+                val managerA = PcAssetCacheManager(
+                    rootDir = File(dirShutdown, "clean"),
+                    totalLimitBytes = 8L * 1024L * 1024L,
+                    freeSpaceProvider = { 2L * 1024L * 1024L * 1024L },
+                )
+                val engineA = PcBackgroundAssetCacheEngine(
+                    cacheManager = managerA,
+                    scope = scopeShutdown,
+                    sweepIntervalMs = 60_000L,
+                )
+                engineA.start()
+                val startedOk = engineA.telemetry.value.running && managerA.downloads.backgroundWriter != null
+                val payload = "shutdown-flush-payload".toByteArray()
+                managerA.downloads.put("shutdown_flush_key", payload)
+                shutdownBackgroundCacheEngine(engineA, flushTimeoutMs = 2_000L)
+                val flushedFile = File(
+                    File(managerA.rootDir(), PcCacheBucket.DOWNLOADS.dirName),
+                    pcCacheFileName("shutdown_flush_key"),
+                )
+                val cleanShutdownOk = startedOk &&
+                    !engineA.telemetry.value.running &&
+                    managerA.downloads.backgroundWriter == null &&
+                    flushedFile.isFile &&
+                    flushedFile.readBytes().contentEquals(payload)
+
+                val managerB = PcAssetCacheManager(
+                    rootDir = File(dirShutdown, "bounded"),
+                    totalLimitBytes = 8L * 1024L * 1024L,
+                    freeSpaceProvider = { 2L * 1024L * 1024L * 1024L },
+                )
+                val blockedDispatcher = blockedExec.asCoroutineDispatcher()
+                val engineB = PcBackgroundAssetCacheEngine(
+                    cacheManager = managerB,
+                    scope = scopeShutdown,
+                    ioDispatcher = blockedDispatcher,
+                    sweepIntervalMs = 60_000L,
+                )
+                engineB.start()
+                blockedExec.execute {
+                    enteredLatch.countDown()
+                    runCatching { releaseLatch.await(5L, java.util.concurrent.TimeUnit.SECONDS) }
+                }
+                enteredLatch.await(2L, java.util.concurrent.TimeUnit.SECONDS)
+                val t0 = System.nanoTime()
+                shutdownBackgroundCacheEngine(engineB, flushTimeoutMs = 60L)
+                val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+                val boundedShutdownOk = elapsedMs < 1_500L &&
+                    !engineB.telemetry.value.running &&
+                    managerB.downloads.backgroundWriter == null
+                c120("background cache shutdown: flushes queued writes before stop() and enforces bounded timeout when flush blocks",
+                    cleanShutdownOk && boundedShutdownOk,
+                    "clean=$cleanShutdownOk bounded=$boundedShutdownOk elapsedMs=$elapsedMs")
+            } finally {
+                releaseLatch.countDown()
+                blockedExec.shutdownNow()
+                scopeShutdown.cancel()
+                dirShutdown.deleteRecursively()
+            }
+        }
+
         // c120-16: bucket weights + purge order + policy coercion.
         val dir16 = java.nio.file.Files.createTempDirectory("pc-cache-c120-16").toFile()
         try {
@@ -29349,10 +29489,10 @@ object SelfTest {
                     readyLine.contains("Grid Ready") && readyLine.contains("L$120"))
         }
 
-        // c120-39: the whole vector set ran (count check: c120Run is 38
+        // c120-42: the whole vector set ran (count check: c120Run is 41
         // here — the argument evaluates before this call increments it,
         // the c112 R112-13 pattern).
-        c120("all 38 asset-upload vectors ran", c120Run == 38)
+        c120("all 41 asset-upload vectors ran", c120Run == 41)
     }
 
     /** Mirror cycle 455 — Android PR #113 HTTP response byte caps
