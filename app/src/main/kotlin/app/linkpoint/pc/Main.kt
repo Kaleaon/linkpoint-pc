@@ -57,6 +57,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Dimension
@@ -441,8 +443,50 @@ private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
  * public web images) only.
  */
 private lateinit var cacheManager: PcAssetCacheManager
+private lateinit var backgroundCacheEngine: PcBackgroundAssetCacheEngine
 private val http: Http = PcBoundedHttp()
 internal lateinit var publicCachingHttp: Http
+
+internal const val BACKGROUND_CACHE_SHUTDOWN_FLUSH_TIMEOUT_MS: Long = 5_000L
+
+/**
+ * Flush queued background cache writes with a bounded timeout before stopping
+ * [engine], so JVM shutdown drains pending writes without hanging process exit
+ * even if the underlying IO dispatcher is stalled.
+ */
+internal fun shutdownBackgroundCacheEngine(
+    engine: PcBackgroundAssetCacheEngine,
+    flushTimeoutMs: Long = BACKGROUND_CACHE_SHUTDOWN_FLUSH_TIMEOUT_MS,
+) {
+    val timeoutMs = flushTimeoutMs.coerceAtLeast(0L)
+    val done = java.util.concurrent.CountDownLatch(1)
+    val flushThread = Thread(
+        {
+            try {
+                runCatching {
+                    runBlocking {
+                        withTimeoutOrNull(timeoutMs) {
+                            engine.flushPendingWrites()
+                        }
+                    }
+                }
+            } finally {
+                done.countDown()
+            }
+        },
+        "linkpoint-cache-shutdown-flush",
+    ).apply { isDaemon = true }
+    try {
+        flushThread.start()
+        runCatching {
+            if (!done.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                flushThread.interrupt()
+            }
+        }
+    } finally {
+        runCatching { engine.stop() }
+    }
+}
 
 /**
  * Install a voice media engine on the core's voice controller, the
@@ -677,9 +721,24 @@ fun main(args: Array<String>) {
     // media playback, and bug reports never write to Cache/downloads/.
     cacheManager = PcAssetCacheManager.fromConfig(startupConfig, deferInitialScan = true)
     publicCachingHttp = PcCachingHttp(http, cacheManager.downloads)
+    backgroundCacheEngine = PcBackgroundAssetCacheEngine(
+        cacheManager = cacheManager,
+        scope = appScope,
+    )
+    backgroundCacheEngine.start()
+    runCatching {
+        Runtime.getRuntime().addShutdownHook(
+            Thread(
+                { shutdownBackgroundCacheEngine(backgroundCacheEngine) },
+                "linkpoint-cache-shutdown",
+            ),
+        )
+    }
     appScope.launch(Dispatchers.IO) {
-        runCatching { cacheManager.completeInitialScan() }
-            .onFailure { AppLog.error("cache startup index failed", it) }
+        runCatching {
+            cacheManager.completeInitialScan()
+            backgroundCacheEngine.runMaintenanceNow(forceSweep = false)
+        }.onFailure { AppLog.error("cache startup index failed", it) }
     }
     AppLog.info(startupLogLine())
     // Start the single-instance loopback IPC listener on 127.0.0.1 if no
