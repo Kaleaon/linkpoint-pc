@@ -11113,6 +11113,7 @@ object SelfTest {
                 "Visible labels update immediately when you click Apply." &&
                 !LANGUAGE_HONEST_LINE.contains("stays in English"))
         runI18nCatalogAndLiveBindingChecks()
+        runSettingsBackupServiceChecks()
 
         // Unified localization catalog + PcStrings resolver + Swing coverage guardrail.
         run {
@@ -34669,6 +34670,398 @@ object SelfTest {
         } finally {
             PcLocale.removeListener(listener)
             PcStrings.setLanguage(prevLang, "en-US")
+        }
+    }
+
+    /**
+     * Unified Settings Backup Service: fail-closed codec, Android cross-device round-trip,
+     * transactional import/reset/rollback across AppConfig + all 8 desktop stores, and Swing UI.
+     */
+    private fun runSettingsBackupServiceChecks() {
+        // 1. Codec fail-closed validation
+        val malformed = PcSettingsBackupCodec.decode("{not-valid-json")
+        check("backup-codec: malformed JSON fails closed",
+            malformed is PcSettingsBackupParseResult.Failure && malformed.error == PcSettingsBackupError.MALFORMED_JSON)
+
+        val emptyJson = PcSettingsBackupCodec.decode("   ")
+        check("backup-codec: empty JSON fails closed",
+            emptyJson is PcSettingsBackupParseResult.Failure && emptyJson.error == PcSettingsBackupError.MALFORMED_JSON)
+
+        val badVersion0 = PcSettingsBackupCodec.decode("""{"schemaVersion":0,"categories":{}}""")
+        val badVersion2 = PcSettingsBackupCodec.decode("""{"schemaVersion":2,"categories":{}}""")
+        check("backup-codec: unsupported schemaVersion (0 and 2) rejected",
+            badVersion0 is PcSettingsBackupParseResult.Failure && badVersion0.error == PcSettingsBackupError.UNSUPPORTED_SCHEMA_VERSION &&
+                badVersion2 is PcSettingsBackupParseResult.Failure && badVersion2.error == PcSettingsBackupError.UNSUPPORTED_SCHEMA_VERSION)
+
+        val missingCategories = PcSettingsBackupCodec.decode("""{"schemaVersion":1}""")
+        check("backup-codec: missing categories object rejected",
+            missingCategories is PcSettingsBackupParseResult.Failure && missingCategories.error == PcSettingsBackupError.MISSING_CATEGORIES)
+
+        val unknownCategory = PcSettingsBackupCodec.decode("""{"schemaVersion":1,"categories":{"bogus_cat":{}}}""")
+        check("backup-codec: unknown category rejected",
+            unknownCategory is PcSettingsBackupParseResult.Failure && unknownCategory.error == PcSettingsBackupError.UNKNOWN_CATEGORY)
+
+        val forbiddenKeys = listOf(
+            "deviceId",
+            "device",
+            "pwd:alice",
+            "mfa:agni",
+            "mfaHash",
+            "tosAcceptedGrids",
+            "tos_accepted_agni",
+            "updateLastCheckMs",
+            "updateSkippedTag",
+            "updatePendingVersion",
+            "updateAttempts",
+            "bugPromptAcknowledgedIds",
+            "bugGitHubSentIds",
+            "rlva_enabled",
+            "lovense_token",
+            "mcp_token",
+            "biometric_enabled",
+            "linden_spend_guardrails_limit",
+        )
+        var allForbiddenRejected = true
+        for (badKey in forbiddenKeys) {
+            val res = PcSettingsBackupCodec.decode(
+                """{"schemaVersion":1,"categories":{"advanced_storage":{"$badKey":{"type":"string","value":"x"}}}}""",
+            )
+            if (res !is PcSettingsBackupParseResult.Failure || res.error != PcSettingsBackupError.UNKNOWN_OR_FORBIDDEN_KEY) {
+                allForbiddenRejected = false
+            }
+        }
+        check("backup-codec: all excluded secret/device/ToS/update/RLVa keys rejected fail-closed", allForbiddenRejected)
+
+        val typeMismatchInt = PcSettingsBackupCodec.decode(
+            """{"schemaVersion":1,"categories":{"graphics_phototools":{"draw_distance_meters":{"type":"string","value":"256"}}}}""",
+        )
+        val typeMismatchBool = PcSettingsBackupCodec.decode(
+            """{"schemaVersion":1,"categories":{"appearance_ui":{"glass_effects_enabled":{"type":"int","value":1}}}}""",
+        )
+        check("backup-codec: primitive type mismatches rejected",
+            typeMismatchInt is PcSettingsBackupParseResult.Failure && typeMismatchInt.error == PcSettingsBackupError.TYPE_MISMATCH &&
+                typeMismatchBool is PcSettingsBackupParseResult.Failure && typeMismatchBool.error == PcSettingsBackupError.TYPE_MISMATCH)
+
+        val traversalStore = PcSettingsBackupCodec.decode(
+            """{"schemaVersion":1,"categories":{},"desktopStores":{"photo_settings":{"../escape.properties":"a=1"}}}""",
+        )
+        val excludedStoreFile = PcSettingsBackupCodec.decode(
+            """{"schemaVersion":1,"categories":{},"desktopStores":{"photo_settings":{"linkpoint-mfa-tokens.properties":"a=1"}}}""",
+        )
+        val wrongPrefixStoreFile = PcSettingsBackupCodec.decode(
+            """{"schemaVersion":1,"categories":{},"desktopStores":{"photo_settings":{"macros-alice.properties":"a=1"}}}""",
+        )
+        check("backup-codec: path traversal, excluded filenames, and mismatched store prefixes rejected",
+            traversalStore is PcSettingsBackupParseResult.Failure && traversalStore.error == PcSettingsBackupError.INVALID_DESKTOP_STORE &&
+                excludedStoreFile is PcSettingsBackupParseResult.Failure && excludedStoreFile.error == PcSettingsBackupError.INVALID_DESKTOP_STORE &&
+                wrongPrefixStoreFile is PcSettingsBackupParseResult.Failure && wrongPrefixStoreFile.error == PcSettingsBackupError.INVALID_DESKTOP_STORE)
+
+        val tempDir = java.nio.file.Files.createTempDirectory("lp-backup-selftest").toFile()
+        try {
+            val oversizedFile = java.io.File(tempDir, "too-big.json")
+            oversizedFile.outputStream().use { out ->
+                val chunk = ByteArray(65536) { ' '.code.toByte() }
+                var written = 0L
+                while (written <= PcSettingsBackupCodec.MAX_BACKUP_FILE_BYTES + 16L) {
+                    out.write(chunk)
+                    written += chunk.size
+                }
+            }
+            val oversizedRes = PcSettingsBackupCodec.decodeFile(oversizedFile)
+            check("backup-codec: > 2 MiB file rejected before JSON parsing",
+                oversizedRes is PcSettingsBackupParseResult.Failure && oversizedRes.error == PcSettingsBackupError.FILE_TOO_LARGE)
+
+            // 2. Android cross-device round-trip (schemaVersion 1 JSON with shared + Android-only keys)
+            val altPalette = PcPalettes.ALL.first { it.key != "ink" }.key
+            val altLayout = PcLayoutPacks.COMPACT.key
+            val androidJson = """
+                {
+                  "schemaVersion": 1,
+                  "exportedAtUtc": "2026-06-15T12:00:00Z",
+                  "appVersion": "1.0.0-android",
+                  "categories": {
+                    "appearance_ui": {
+                      "palette": {"type": "string", "value": "$altPalette"},
+                      "layout": {"type": "string", "value": "$altLayout"},
+                      "glass_effects_enabled": {"type": "boolean", "value": false},
+                      "crt_effects_enabled": {"type": "boolean", "value": false}
+                    },
+                    "graphics_phototools": {
+                      "draw_distance_meters": {"type": "float", "value": 320.0},
+                      "mesh_lod_factor": {"type": "float", "value": 2.5},
+                      "shadow_detail": {"type": "int", "value": 1},
+                      "xr_ipd_mm": {"type": "float", "value": 64.0},
+                      "pbr_materials_enabled": {"type": "boolean", "value": true}
+                    },
+                    "controls_audio": {
+                      "master_volume": {"type": "float", "value": 0.42},
+                      "sound_volume": {"type": "float", "value": 0.75},
+                      "master_muted": {"type": "boolean", "value": true},
+                      "thumbstick_placement": {"type": "string", "value": "left"},
+                      "world_haptics_enabled": {"type": "boolean", "value": true}
+                    },
+                    "grids_navigation": {
+                      "grid": {"type": "string", "value": "osgrid"},
+                      "start": {"type": "string", "value": "home"}
+                    },
+                    "social_ao": {
+                      "chat_logs_enabled": {"type": "boolean", "value": false},
+                      "ao_profile_alice": {"type": "string", "value": "stand=anim1"}
+                    },
+                    "advanced_storage": {
+                      "cache_total_limit_mb": {"type": "int", "value": 2048}
+                    }
+                  }
+                }
+            """.trimIndent()
+
+            val cfgFile = java.io.File(tempDir, "linkpoint-pc.properties")
+            val dataDir = java.io.File(tempDir, "data").apply { mkdirs() }
+            val initialConfig = AppConfig(
+                deviceId = "dev-keep-1234",
+                tosAcceptedGrids = setOf("agni", "aditi"),
+                updateLastCheckMs = 999999L,
+                updateSkippedTag = "v9.9.9",
+                updatePendingVersion = "v9.9.10",
+                updateAttempts = 3,
+                bugPromptAcknowledgedIds = setOf("bug-1"),
+                bugGitHubSentIds = setOf("bug-2"),
+                gridKey = "agni",
+                drawDistance = 128,
+                soundVolume = 100,
+            )
+            initialConfig.save(cfgFile, async = false)
+
+            var reloadCount = 0
+            var lastReloadedConfig: AppConfig? = null
+            var lastReloadedCategories: Set<PcSettingsCategory> = emptySet()
+            val service = PcSettingsBackupService(
+                configFileProvider = { cfgFile },
+                dataDirProvider = { dataDir },
+                appVersionProvider = { "1.2.3-test" },
+                onReloadLiveState = { cfg, cats ->
+                    reloadCount++
+                    lastReloadedConfig = cfg
+                    lastReloadedCategories = cats
+                },
+            )
+
+            val androidPreview = service.previewBackup(androidJson).getOrNull()
+            check("backup-android: Android schemaVersion 1 JSON decodes cleanly with skipped Android-only keys",
+                androidPreview != null &&
+                    androidPreview.totalSkippedAndroidOnlyKeys == 4 &&
+                    androidPreview.skippedAndroidOnlyKeys[PcSettingsCategory.GRAPHICS_PHOTOTOOLS]?.contains("xr_ipd_mm") == true &&
+                    androidPreview.skippedAndroidOnlyKeys[PcSettingsCategory.GRAPHICS_PHOTOTOOLS]?.contains("pbr_materials_enabled") == true &&
+                    androidPreview.skippedAndroidOnlyKeys[PcSettingsCategory.CONTROLS_AUDIO]?.contains("thumbstick_placement") == true &&
+                    androidPreview.skippedAndroidOnlyKeys[PcSettingsCategory.CONTROLS_AUDIO]?.contains("world_haptics_enabled") == true)
+
+            if (androidPreview != null) {
+                val importRes = service.importBackup(androidPreview.document, PcSettingsCategory.entries.toSet())
+                val reloaded = AppConfig.load(cfgFile)
+                check("backup-android: shared keys mapped into AppConfig with unit conversions and excluded fields preserved",
+                    importRes.skippedAndroidOnlyKeyCount == 4 &&
+                        reloaded.paletteKey == altPalette &&
+                        reloaded.layoutKey == altLayout &&
+                        !reloaded.glassEffectsEnabled &&
+                        !reloaded.crtEffectsEnabled &&
+                        reloaded.drawDistance == 320 &&
+                        kotlin.math.abs(reloaded.renderVolumeLodFactor - 2.5f) < 0.001f &&
+                        reloaded.shadowDetail == 1 &&
+                        reloaded.soundVolume == 42 &&
+                        reloaded.soundsVolume == 75 &&
+                        !reloaded.soundEnabled &&
+                        reloaded.gridKey == "osgrid" &&
+                        reloaded.startLocation == "home" &&
+                        !reloaded.chatLogsEnabled &&
+                        reloaded.aoProfiles["ao_profile_alice"] == "stand=anim1" &&
+                        reloaded.cacheTotalLimitMb == 2048 &&
+                        reloaded.deviceId == "dev-keep-1234" &&
+                        reloaded.tosAcceptedGrids == setOf("agni", "aditi") &&
+                        reloaded.updateLastCheckMs == 999999L &&
+                        reloaded.updateSkippedTag == "v9.9.9" &&
+                        reloaded.updatePendingVersion == "v9.9.10" &&
+                        reloaded.updateAttempts == 3 &&
+                        reloaded.bugPromptAcknowledgedIds == setOf("bug-1") &&
+                        reloaded.bugGitHubSentIds == setOf("bug-2"))
+
+                val androidExportJson = service.exportBackup(
+                    selectedCategories = PcSettingsCategory.entries.toSet(),
+                    mode = PcBackupExportMode.ANDROID_COMPATIBLE,
+                )
+                val androidExportParsed = PcSettingsBackupCodec.decode(androidExportJson)
+                val androidExportDoc = (androidExportParsed as? PcSettingsBackupParseResult.Success)?.document
+                val allAndroidAllowlisted = androidExportDoc != null &&
+                    androidExportDoc.desktopStores.isEmpty() &&
+                    !androidExportJson.contains("desktopStores") &&
+                    !androidExportJson.contains("dev-keep-1234") &&
+                    !androidExportJson.contains("updateSkippedTag") &&
+                    androidExportDoc.categories.values.all { map ->
+                        map.keys.all { k -> PcSettingsKeyRegistry.resolve(k)?.androidAllowlisted == true }
+                    }
+                check("backup-android: ANDROID_COMPATIBLE export emits strictly Android-allowlisted keys and omits desktopStores",
+                    allAndroidAllowlisted)
+            }
+
+            // 3. Transactional integration & Undo rollback across AppConfig + all 8 desktop stores
+            val photoFileName = "photo-settings-alice.properties"
+            val cameraFileName = CameraPresetStore.SETTINGS_FILE_NAME
+            val controlsFileName = "${PcControlsStore.FILE_PREFIX}alice${PcControlsStore.FILE_SUFFIX}"
+            val cmdLineFileName = "${CmdLineStore.FILE_PREFIX}alice${CmdLineStore.FILE_SUFFIX}"
+            val omnifilterFileName = "${OmnifilterStore.FILE_PREFIX}alice${OmnifilterStore.FILE_SUFFIX}"
+            val blacklistFileName = "asset-blacklist-alice.txt"
+            val macrosFileName = MacroStore.SETTINGS_FILE_NAME
+            val macroScriptFileName = "automation.macro"
+            val textModeFileName = TextModeStore.SETTINGS_FILE_NAME
+
+            val storeFixtures = mapOf(
+                photoFileName to "dof=true\nfov=60\n",
+                cameraFileName to "preset.0=front\n",
+                controlsFileName to "bind.jump=SPACE\n",
+                cmdLineFileName to "prefix=/\n",
+                omnifilterFileName to "rule.0=block_spam\n",
+                blacklistFileName to "00000000-0000-0000-0000-000000000001\n",
+                macrosFileName to "macro.0=wave\n",
+                macroScriptFileName to "wait 100\n",
+                textModeFileName to "enabled=true\n",
+            )
+            for ((name, body) in storeFixtures) {
+                AtomicFiles.writeText(java.io.File(dataDir, name), body)
+            }
+            // Also drop an excluded MFA store file to prove it is never exported, overwritten, or deleted.
+            val mfaFile = java.io.File(dataDir, "linkpoint-mfa-tokens.properties")
+            AtomicFiles.writeText(mfaFile, "mfa.agni=secret-token\n")
+
+            val fullExportJson = service.exportBackup(
+                selectedCategories = PcSettingsCategory.entries.toSet(),
+                mode = PcBackupExportMode.FULL_DESKTOP,
+            )
+            val fullPreview = service.previewBackup(fullExportJson).getOrNull()
+            check("backup-full: Full Desktop Backup captures all 8 desktop stores (9 files) and excludes MFA file",
+                fullPreview != null &&
+                    fullPreview.document.totalDesktopStoreFileCount == 9 &&
+                    !fullExportJson.contains("secret-token") &&
+                    !fullExportJson.contains("linkpoint-mfa-tokens.properties"))
+
+            // Mutate current state so selective import and rollback have observable diffs
+            val mutatedCfg = AppConfig.load(cfgFile).copy(
+                paletteKey = "ink",
+                drawDistance = 96,
+                soundVolume = 10,
+                gridKey = "aditi",
+            )
+            mutatedCfg.save(cfgFile, async = false)
+            AtomicFiles.writeText(java.io.File(dataDir, photoFileName), "dof=false\n")
+            java.io.File(dataDir, cameraFileName).delete()
+            AtomicFiles.writeText(java.io.File(dataDir, controlsFileName), "bind.jump=CTRL\n")
+
+            if (fullPreview != null) {
+                // Selective import of ONLY GRAPHICS_PHOTOTOOLS and APPEARANCE_UI
+                val selectiveCats = setOf(PcSettingsCategory.GRAPHICS_PHOTOTOOLS, PcSettingsCategory.APPEARANCE_UI)
+                val selectiveRes = service.importBackup(fullPreview.document, selectiveCats)
+                val afterSelective = AppConfig.load(cfgFile)
+                val photoRestored = AtomicFiles.readTextOrNull(java.io.File(dataDir, photoFileName))
+                val camRestored = AtomicFiles.readTextOrNull(java.io.File(dataDir, cameraFileName))
+                val controlsUntouched = AtomicFiles.readTextOrNull(java.io.File(dataDir, controlsFileName))
+                check("backup-selective: selective import restores chosen categories & stores while leaving unselected untouched",
+                    selectiveRes.appliedCategories == selectiveCats &&
+                        afterSelective.paletteKey == altPalette &&
+                        afterSelective.drawDistance == 320 &&
+                        afterSelective.soundVolume == 10 &&
+                        afterSelective.gridKey == "aditi" &&
+                        photoRestored == "dof=true\nfov=60\n" &&
+                        camRestored == "preset.0=front\n" &&
+                        controlsUntouched == "bind.jump=CTRL\n")
+
+                // Undo rollback must restore mutatedCfg, prior photo-settings, and delete newly created camera-presets
+                val undoOk = service.restoreRollback(selectiveRes.rollbackSnapshot)
+                val afterUndo = AppConfig.load(cfgFile)
+                val photoRolledBack = AtomicFiles.readTextOrNull(java.io.File(dataDir, photoFileName))
+                val camDeletedBack = !java.io.File(dataDir, cameraFileName).exists()
+                check("backup-rollback: Undo after selective import restores exact prior AppConfig and store files",
+                    undoOk &&
+                        afterUndo.paletteKey == "ink" &&
+                        afterUndo.drawDistance == 96 &&
+                        photoRolledBack == "dof=false\n" &&
+                        camDeletedBack)
+            }
+
+            // Scoped reset of CONTROLS_AUDIO and ADVANCED_STORAGE
+            val resetCats = setOf(PcSettingsCategory.CONTROLS_AUDIO, PcSettingsCategory.ADVANCED_STORAGE)
+            val resetRes = service.resetCategories(resetCats)
+            val afterReset = AppConfig.load(cfgFile)
+            val controlsReset = !java.io.File(dataDir, controlsFileName).exists() &&
+                !java.io.File(dataDir, cmdLineFileName).exists()
+            val advReset = !java.io.File(dataDir, macrosFileName).exists() &&
+                !java.io.File(dataDir, macroScriptFileName).exists() &&
+                !java.io.File(dataDir, textModeFileName).exists()
+            val socialUntouched = java.io.File(dataDir, omnifilterFileName).isFile &&
+                java.io.File(dataDir, blacklistFileName).isFile
+            val mfaUntouched = AtomicFiles.readTextOrNull(mfaFile) == "mfa.agni=secret-token\n"
+            check("backup-reset: scoped reset resets AppConfig + matching store files while preserving unselected & excluded",
+                resetRes.appliedStoreFileCount == 5 &&
+                    afterReset.soundVolume == AppConfig().soundVolume &&
+                    afterReset.cacheTotalLimitMb == AppConfig().cacheTotalLimitMb &&
+                    afterReset.gridKey == "aditi" &&
+                    afterReset.deviceId == "dev-keep-1234" &&
+                    afterReset.tosAcceptedGrids == setOf("agni", "aditi") &&
+                    controlsReset && advReset && socialUntouched && mfaUntouched)
+
+            // Undo after scoped reset must restore deleted store files and prior AppConfig
+            val undoResetOk = service.restoreRollback(resetRes.rollbackSnapshot)
+            val afterUndoReset = AppConfig.load(cfgFile)
+            check("backup-reset-undo: Undo after scoped reset restores exact prior AppConfig and deleted store files",
+                undoResetOk &&
+                    afterUndoReset.soundVolume == 10 &&
+                    afterUndoReset.cacheTotalLimitMb == 2048 &&
+                    AtomicFiles.readTextOrNull(java.io.File(dataDir, controlsFileName)) == "bind.jump=CTRL\n" &&
+                    AtomicFiles.readTextOrNull(java.io.File(dataDir, macroScriptFileName)) == "wait 100\n" &&
+                    AtomicFiles.readTextOrNull(java.io.File(dataDir, textModeFileName)) == "enabled=true\n")
+
+            // 4. Swing UI checks: Preferences panel mount, live search, preview dialog, reset confirmation, undo banner
+            val backupPanel = PcSettingsBackupPanel(service = service)
+            val backupSection = PcPreferenceSection(
+                id = "settings_backup_restore_reset",
+                category = PcPreferenceCategory.ADVANCED_CACHE,
+                title = "Backup, Restore & Reset",
+                keywords = PcSettingsBackupPanel.SECTION_KEYWORDS,
+                component = backupPanel,
+            )
+            val prefsPanel = PcPreferencesPanel(sections = listOf(backupSection))
+            val mountedInAdv = prefsPanel.sectionsInCategory(PcPreferenceCategory.ADVANCED_CACHE).size == 1
+            var searchMatchesAll = true
+            for (q in listOf("backup", "restore", "export", "import", "reset", "undo", "android")) {
+                if (prefsPanel.matchingSections(q).size != 1) searchMatchesAll = false
+            }
+            val searchExcludesNoise = prefsPanel.matchingSections("zzzz_nonexistent_query_xyz").isEmpty()
+            check("backup-ui: Backup, Restore & Reset mounts under ADVANCED_CACHE and matches all search keywords",
+                mountedInAdv && searchMatchesAll && searchExcludesNoise)
+
+            if (androidPreview != null) {
+                val (previewPanel, previewBoxes) = backupPanel.buildRestorePreviewContent(androidPreview)
+                check("backup-ui: restore preview content builds checkboxes for all 6 categories and shows skipped panel",
+                    previewBoxes.size == PcSettingsCategory.entries.size &&
+                        previewPanel.componentCount >= 3 &&
+                        previewBoxes.values.all { it.isSelected && it.isEnabled })
+
+                val reloadBefore = reloadCount
+                backupPanel.applyImportFromPreview(androidPreview, setOf(PcSettingsCategory.APPEARANCE_UI))
+                val bannerShownAfterImport = backupPanel.isUndoBannerVisible &&
+                    reloadCount == reloadBefore + 1 &&
+                    lastReloadedCategories == setOf(PcSettingsCategory.APPEARANCE_UI) &&
+                    lastReloadedConfig?.paletteKey == altPalette
+                val panelUndoOk = backupPanel.performUndo()
+                val bannerHiddenAfterUndo = !backupPanel.isUndoBannerVisible && reloadCount == reloadBefore + 2
+                check("backup-ui: applyImportFromPreview shows inline Undo banner, fires live reload, and Undo hides banner",
+                    bannerShownAfterImport && panelUndoOk && bannerHiddenAfterUndo)
+            }
+
+            val confirmMsg = backupPanel.buildResetConfirmationMessage(setOf(PcSettingsCategory.CONTROLS_AUDIO, PcSettingsCategory.SOCIAL_AO))
+            check("backup-ui: reset confirmation message lists selected categories and security exclusion notice",
+                confirmMsg.contains(PcSettingsCategory.CONTROLS_AUDIO.displayName) &&
+                    confirmMsg.contains(PcSettingsCategory.SOCIAL_AO.displayName) &&
+                    confirmMsg.contains("Passwords"))
+        } finally {
+            tempDir.deleteRecursively()
         }
     }
 }
