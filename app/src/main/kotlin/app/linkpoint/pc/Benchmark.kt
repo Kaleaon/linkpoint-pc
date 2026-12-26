@@ -1,5 +1,6 @@
 package app.linkpoint.pc
 
+import app.linkpoint.core.scene.PrimParams
 import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.Vec3
 import java.io.File
@@ -12,8 +13,11 @@ import java.util.Locale
  * Measures JVM cold-start uptime, peak heap memory usage, and deterministic
  * median-of-N microbenchmarks over core bridge rendering math ([Mat4]),
  * codec/XML routines ([PcLlsdBinary], [PcXmlSupport]), CPU OBB ray picking
- * ([PcWorldPicker]), and cached settings reads ([AppConfig]). No network,
- * no Swing windows, and no OpenGL context required.
+ * ([PcWorldPicker]), cached settings reads ([AppConfig]), COLLADA mesh
+ * parsing ([PcColladaGeometryParser]), bounded LRU prim/GPU cache churn
+ * ([BoundedGpuGeometryCache]), disk cache I/O ([PcDiskByteCache]),
+ * and RLVa restriction evaluation ([PcRlvaEngine]). No network, no Swing
+ * windows, and no OpenGL context required.
  */
 object Benchmark {
 
@@ -61,9 +65,9 @@ object Benchmark {
         val jvmStartupMs = ManagementFactory.getRuntimeMXBean().uptime.toDouble()
         var peakHeapBytes = currentHeapBytes()
 
-        val warmup = 5
+        val warmup = 12
         val samples = 15
-        val benchmarks = ArrayList<SampleResult>(5)
+        val benchmarks = ArrayList<SampleResult>(9)
 
         // 1. 4x4 matrix multiplication, cofactor inverse, and point transform (View3DMath.kt).
         benchmarks += runMicrobenchmark("mat4_multiply_inverse_ms", 2000, warmup, samples) { iter ->
@@ -163,6 +167,22 @@ object Benchmark {
         }
         peakHeapBytes = maxOf(peakHeapBytes, currentHeapBytes())
 
+        // 6. Streaming COLLADA 1.4.1 mesh geometry parsing (PcColladaGeometryParser.kt).
+        benchmarks += runColladaGeometryParseBenchmark(warmup, samples)
+        peakHeapBytes = maxOf(peakHeapBytes, currentHeapBytes())
+
+        // 7. Bounded LRU prim/GPU cache hit, miss, and eviction churn (TextureEviction.kt).
+        benchmarks += runPrimMeshCacheChurnBenchmark(warmup, samples)
+        peakHeapBytes = maxOf(peakHeapBytes, currentHeapBytes())
+
+        // 8. On-disk LRU byte cache put/get/eviction I/O in java.io.tmpdir (PcDiskByteCache.kt).
+        benchmarks += runDiskByteCacheIoBenchmark(warmup, samples)
+        peakHeapBytes = maxOf(peakHeapBytes, currentHeapBytes())
+
+        // 9. RLVa command parsing and restriction gate evaluation (PcRlvaEngine.kt).
+        benchmarks += runRlvaRestrictionEvalBenchmark(warmup, samples)
+        peakHeapBytes = maxOf(peakHeapBytes, currentHeapBytes())
+
         val peakHeapMb = peakHeapBytes.toDouble() / (1024.0 * 1024.0)
         val json = buildJsonReport(jvmStartupMs, peakHeapMb, benchmarks)
 
@@ -198,6 +218,231 @@ object Benchmark {
         val rtUsed = rt.totalMemory() - rt.freeMemory()
         val mxUsed = runCatching { ManagementFactory.getMemoryMXBean().heapMemoryUsage.used }.getOrDefault(0L)
         return maxOf(rtUsed, mxUsed)
+    }
+
+    private fun runColladaGeometryParseBenchmark(warmup: Int, samples: Int): SampleResult {
+        val colladaBytes = buildDeterministicColladaXml(gridCells = 8).toByteArray(Charsets.UTF_8)
+        val probe = PcColladaGeometryParser.parseColladaDocument(
+            xmlBytes = colladaBytes,
+            convertToYUp = true,
+            applyUnitScale = true,
+        )
+        check(probe.geometries.isNotEmpty() && probe.geometries[0].submesh.indices.isNotEmpty()) {
+            "Benchmark COLLADA fixture produced empty geometry"
+        }
+        return runMicrobenchmark("collada_geometry_parse_ms", 20, warmup, samples) {
+            val doc = PcColladaGeometryParser.parseColladaDocument(
+                xmlBytes = colladaBytes,
+                convertToYUp = true,
+                applyUnitScale = true,
+            )
+            doc.geometries.size.toLong() * 31L + doc.geometries[0].submesh.indices.size.toLong()
+        }
+    }
+
+    private fun buildDeterministicColladaXml(gridCells: Int): String {
+        val vertsPerSide = gridCells + 1
+        val vertCount = vertsPerSide * vertsPerSide
+        val positions = StringBuilder(vertCount * 20)
+        val normals = StringBuilder(vertCount * 12)
+        val uvs = StringBuilder(vertCount * 12)
+        for (row in 0 until vertsPerSide) {
+            for (col in 0 until vertsPerSide) {
+                val x = col.toFloat() / gridCells.toFloat()
+                val y = row.toFloat() / gridCells.toFloat()
+                val z = ((row * 3 + col * 5) % 7) * 0.02f
+                if (positions.isNotEmpty()) {
+                    positions.append(' ')
+                    normals.append(' ')
+                    uvs.append(' ')
+                }
+                positions.append(String.format(Locale.ROOT, "%.3f %.3f %.3f", x, y, z))
+                normals.append("0.0 0.0 1.0")
+                uvs.append(String.format(Locale.ROOT, "%.3f %.3f", x, y))
+            }
+        }
+        val triCount = gridCells * gridCells * 2
+        val indices = StringBuilder(triCount * 30)
+        for (row in 0 until gridCells) {
+            for (col in 0 until gridCells) {
+                val v0 = row * vertsPerSide + col
+                val v1 = v0 + 1
+                val v2 = v0 + vertsPerSide
+                val v3 = v2 + 1
+                if (indices.isNotEmpty()) indices.append(' ')
+                indices.append("$v0 $v0 $v0 $v1 $v1 $v1 $v2 $v2 $v2 ")
+                indices.append("$v1 $v1 $v1 $v3 $v3 $v3 $v2 $v2 $v2")
+            }
+        }
+        return buildString(positions.length + normals.length + uvs.length + indices.length + 1200) {
+            append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
+            append("<COLLADA xmlns=\"http://www.collada.org/2005/11/COLLADASchema\" version=\"1.4.1\">\n")
+            append("  <asset>\n")
+            append("    <contributor><authoring_tool>LinkpointBenchmark</authoring_tool></contributor>\n")
+            append("    <unit name=\"centimeter\" meter=\"0.01\"/>\n")
+            append("    <up_axis>Z_UP</up_axis>\n")
+            append("  </asset>\n")
+            append("  <library_effects>\n")
+            append("    <effect id=\"mat0-effect\"><profile_COMMON><technique sid=\"common\">\n")
+            append("      <phong><diffuse><color>0.8 0.6 0.4 1.0</color></diffuse></phong>\n")
+            append("    </technique></profile_COMMON></effect>\n")
+            append("  </library_effects>\n")
+            append("  <library_materials>\n")
+            append("    <material id=\"mat0\" name=\"BenchMat\"><instance_effect url=\"#mat0-effect\"/></material>\n")
+            append("  </library_materials>\n")
+            append("  <library_geometries>\n")
+            append("    <geometry id=\"grid-mesh\" name=\"BenchGrid\">\n")
+            append("      <mesh>\n")
+            append("        <source id=\"grid-pos\">\n")
+            append("          <float_array id=\"grid-pos-arr\" count=\"").append(vertCount * 3).append("\">")
+            append(positions)
+            append("</float_array>\n")
+            append("          <technique_common><accessor source=\"#grid-pos-arr\" count=\"")
+            append(vertCount)
+            append("\" stride=\"3\"><param name=\"X\" type=\"float\"/><param name=\"Y\" type=\"float\"/>")
+            append("<param name=\"Z\" type=\"float\"/></accessor></technique_common>\n")
+            append("        </source>\n")
+            append("        <source id=\"grid-norm\">\n")
+            append("          <float_array id=\"grid-norm-arr\" count=\"").append(vertCount * 3).append("\">")
+            append(normals)
+            append("</float_array>\n")
+            append("          <technique_common><accessor source=\"#grid-norm-arr\" count=\"")
+            append(vertCount)
+            append("\" stride=\"3\"><param name=\"X\" type=\"float\"/><param name=\"Y\" type=\"float\"/>")
+            append("<param name=\"Z\" type=\"float\"/></accessor></technique_common>\n")
+            append("        </source>\n")
+            append("        <source id=\"grid-uv\">\n")
+            append("          <float_array id=\"grid-uv-arr\" count=\"").append(vertCount * 2).append("\">")
+            append(uvs)
+            append("</float_array>\n")
+            append("          <technique_common><accessor source=\"#grid-uv-arr\" count=\"")
+            append(vertCount)
+            append("\" stride=\"2\"><param name=\"S\" type=\"float\"/><param name=\"T\" type=\"float\"/>")
+            append("</accessor></technique_common>\n")
+            append("        </source>\n")
+            append("        <vertices id=\"grid-verts\"><input semantic=\"POSITION\" source=\"#grid-pos\"/></vertices>\n")
+            append("        <triangles material=\"mat0\" count=\"").append(triCount).append("\">\n")
+            append("          <input semantic=\"VERTEX\" source=\"#grid-verts\" offset=\"0\"/>\n")
+            append("          <input semantic=\"NORMAL\" source=\"#grid-norm\" offset=\"1\"/>\n")
+            append("          <input semantic=\"TEXCOORD\" source=\"#grid-uv\" offset=\"2\" set=\"0\"/>\n")
+            append("          <p>").append(indices).append("</p>\n")
+            append("        </triangles>\n")
+            append("      </mesh>\n")
+            append("    </geometry>\n")
+            append("  </library_geometries>\n")
+            append("</COLLADA>\n")
+        }
+    }
+
+    private fun runPrimMeshCacheChurnBenchmark(warmup: Int, samples: Int): SampleResult {
+        val keyCount = 192
+        val primKeys = Array(keyCount) { idx ->
+            PrimParams(
+                pathCurve = if ((idx and 1) == 0) 0x10 else 0x20,
+                profileCurve = idx % 6,
+                pathBegin = (idx % 10) * 0.02f,
+                pathEnd = 1f - (idx % 5) * 0.03f,
+                twist = (idx % 12) * 0.1f,
+                taperX = (idx % 7) * 0.05f,
+                profileHollow = (idx % 8) * 0.05f,
+            )
+        }
+        val gpuKeys = Array(keyCount) { idx -> Pair(idx, "lod_${idx % 4}") }
+        val primFaces = Array(keyCount) { idx -> listOf(idx + 1) }
+        val gpuFaces = Array(keyCount) { idx -> listOf((idx + 1) * 3) }
+        return runMicrobenchmark("prim_mesh_cache_churn_ms", 80, warmup, samples) { iter ->
+            var evicted = 0L
+            val primCache = BoundedGpuGeometryCache<PrimParams, Int>(
+                maxEntries = 64,
+                maxEstimatedBytes = 64L * 1024L,
+                onEvictKey = { evicted++ },
+                estimateFaceBytes = { 64L },
+            )
+            val gpuCache = BoundedGpuGeometryCache<Pair<Int, String>, Int>(
+                maxEntries = 64,
+                maxEstimatedBytes = 64L * 1024L,
+                onEvictKey = { evicted++ },
+                estimateFaceBytes = { 64L },
+            )
+            var hits = 0L
+            val offset = (iter * 13) % keyCount
+            for (step in 0 until 128) {
+                val idx = (offset + step) % keyCount
+                hits += (primCache.getOrPut(primKeys[idx]) { primFaces[idx] }?.firstOrNull() ?: 0).toLong()
+                hits += (gpuCache.getOrPut(gpuKeys[idx]) { gpuFaces[idx] }?.firstOrNull() ?: 0).toLong()
+            }
+            for (step in 0 until 128) {
+                val hotIdx = (offset + 64 + (step and 63)) % keyCount
+                hits += (primCache[primKeys[hotIdx]]?.firstOrNull() ?: 0).toLong()
+                hits += (gpuCache[gpuKeys[hotIdx]]?.firstOrNull() ?: 0).toLong()
+            }
+            primCache.destroyAll { evicted += it.toLong() }
+            gpuCache.destroyAll { evicted += it.toLong() }
+            hits xor evicted
+        }
+    }
+
+    private fun runDiskByteCacheIoBenchmark(warmup: Int, samples: Int): SampleResult {
+        val benchCacheDir = kotlin.io.path.createTempDirectory("lp-bench-disk-cache").toFile()
+        val payloads = Array(16) { idx ->
+            ByteArray(2048) { byteIdx -> ((idx * 31 + byteIdx) and 0xFF).toByte() }
+        }
+        val keys = Array(48) { idx -> "mesh_bench_asset_$idx" }
+        try {
+            val cache = PcDiskByteCache(initialDir = benchCacheDir, maxBytes = 48L * 1024L)
+            return runMicrobenchmark("disk_byte_cache_io_ms", 12, warmup, samples) { iter ->
+                var bytesTotal = 0L
+                val base = (iter * 6) % keys.size
+                for (slot in 0 until 6) {
+                    val keyIdx = (base + slot) % keys.size
+                    val key = keys[keyIdx]
+                    if (cache.put(key, payloads[keyIdx % payloads.size])) {
+                        bytesTotal += payloads[keyIdx % payloads.size].size.toLong()
+                    }
+                    val readBack = cache.get(key)
+                    if (readBack != null) {
+                        bytesTotal += readBack.size.toLong()
+                    }
+                }
+                bytesTotal + cache.statsSnapshot().entryCount.toLong()
+            }
+        } finally {
+            benchCacheDir.deleteRecursively()
+        }
+    }
+
+    private fun runRlvaRestrictionEvalBenchmark(warmup: Int, samples: Int): SampleResult {
+        val commands = arrayOf(
+            "@sit=n,unsit=n,tplm=n,tploc=n,tplure=n,sendchat=n,sendim=n,showinv=n,showworldmap=n,shownames=n",
+            "@tplure:friend-1=add,sendim:friend-1=add,attach:/Outfits/Formal/=n,detach:Outfits=n",
+            "@camdistmin:1.5=n,camdistmax:6.0=n,setsphere=n,setsphere_distmin:2.0=n,setsphere_distmax:8.0=n",
+            "@getstatus=42,getstatusall:outfits=43,versionnum=44",
+        )
+        return runMicrobenchmark("rlva_restriction_eval_ms", 100, warmup, samples) { iter ->
+            val engine = PcRlvaEngine().apply { enabled = true }
+            var acc = 0L
+            for (cIdx in commands.indices) {
+                val objId = "bench-obj-${(iter + cIdx) and 3}"
+                acc += engine.processCommand(objId, "BenchCollar", commands[cIdx]).size.toLong()
+            }
+            if (!engine.canSit()) acc += 1L
+            if (!engine.canUnsit()) acc += 2L
+            if (!engine.canTeleportLandmark()) acc += 4L
+            if (!engine.canTeleportLocation()) acc += 8L
+            if (engine.canAcceptTeleportLure("friend-1")) acc += 16L
+            if (!engine.canAcceptTeleportLure("stranger")) acc += 32L
+            if (engine.canSendIm("friend-1")) acc += 64L
+            if (!engine.canSendIm("stranger")) acc += 128L
+            if (!engine.canSendChat(0) && engine.canSendChat(9)) acc += 256L
+            if (!engine.canOpenInventory() && !engine.canOpenWorldMap() && !engine.canShowNames()) acc += 512L
+            if (!engine.canAttachSharedFolder("Outfits/Formal/Sub")) acc += 1024L
+            if (!engine.canDetachSharedFolder("Outfits/Casual")) acc += 2048L
+            if ((engine.maxCameraDistanceMeters() ?: 0f) <= 6.0f) acc += 4096L
+            if (engine.visionSphereState().active) acc += 8192L
+            acc += engine.activeCount().toLong() + engine.auditFlags().size.toLong()
+            engine.processCommand("bench-obj-${iter and 3}", "BenchCollar", "@clear")
+            acc
+        }
     }
 
     private inline fun runMicrobenchmark(

@@ -158,20 +158,111 @@ object PcDynamicCubemap {
         }
     }
 
-    /** Sky direction for texel (u, v) on [face], OpenGL cubemap convention (see header). */
-    fun faceDirection(face: Int, u: Double, v: Double): DoubleArray {
+    /**
+     * Reusable off-heap staging buffer holding all 6 level-0 faces packed
+     * contiguously as R11F_G11F_B10F 32-bit native-order words (+X -X +Y -Y +Z -Z).
+     *
+     * Face [face] occupies bytes `[face * faceBytes, (face + 1) * faceBytes)`
+     * inside [buffer]. [faceView] returns a pre-sliced direct view over [buffer]
+     * with position=0 and limit=[faceBytes], avoiding per-upload allocations.
+     */
+    class Level0CubemapBuffer(val size: Int = BASE_SIZE) {
+        init {
+            require(size >= 1 && size and (size - 1) == 0) {
+                "cubemap size must be a power of two >= 1, got $size"
+            }
+        }
+
+        /** Bytes of one level-0 face (4 bytes per R11F_G11F_B10F texel). */
+        val faceBytes: Int = size * size * 4
+
+        /** Total bytes of all 6 level-0 faces. */
+        val totalBytes: Int = FACE_COUNT * faceBytes
+
+        /** Single contiguous off-heap direct buffer in native byte order. */
+        val buffer: ByteBuffer = ByteBuffer.allocateDirect(totalBytes).order(ByteOrder.nativeOrder())
+
+        /** Pre-sliced per-face direct views over [buffer] — zero allocations per upload. */
+        private val faceSlices: Array<ByteBuffer> = Array(FACE_COUNT) { face ->
+            buffer.position(face * faceBytes)
+            buffer.limit((face + 1) * faceBytes)
+            buffer.slice().order(ByteOrder.nativeOrder())
+        }.also {
+            buffer.clear()
+        }
+
+        /**
+         * Returns a reusable direct ByteBuffer view of [face] positioned at 0
+         * with limit [faceBytes], ready for `GL11.glTexImage2D`.
+         */
+        fun faceView(face: Int): ByteBuffer {
+            val slice = faceSlices[face]
+            slice.position(0)
+            slice.limit(faceBytes)
+            return slice
+        }
+    }
+
+    /**
+     * Writes the normalized sky direction for texel (u, v) on [face] (OpenGL
+     * cubemap convention) into [out] (length >= 3) without allocating any
+     * `DoubleArray`.
+     */
+    fun faceDirectionInto(face: Int, u: Double, v: Double, out: DoubleArray): DoubleArray {
         val sc = 2.0 * u - 1.0
         val tc = 2.0 * v - 1.0
-        val d = when (face) {
-            FACE_POS_X -> doubleArrayOf(1.0, -tc, -sc)
-            FACE_NEG_X -> doubleArrayOf(-1.0, -tc, sc)
-            FACE_POS_Y -> doubleArrayOf(sc, 1.0, tc)
-            FACE_NEG_Y -> doubleArrayOf(sc, -1.0, -tc)
-            FACE_POS_Z -> doubleArrayOf(sc, -tc, 1.0)
-            else -> doubleArrayOf(-sc, -tc, -1.0) // FACE_NEG_Z
+        val dx: Double
+        val dy: Double
+        val dz: Double
+        when (face) {
+            FACE_POS_X -> { dx = 1.0; dy = -tc; dz = -sc }
+            FACE_NEG_X -> { dx = -1.0; dy = -tc; dz = sc }
+            FACE_POS_Y -> { dx = sc; dy = 1.0; dz = tc }
+            FACE_NEG_Y -> { dx = sc; dy = -1.0; dz = -tc }
+            FACE_POS_Z -> { dx = sc; dy = -tc; dz = 1.0 }
+            else -> { dx = -sc; dy = -tc; dz = -1.0 } // FACE_NEG_Z
         }
-        val len = sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
-        return doubleArrayOf(d[0] / len, d[1] / len, d[2] / len)
+        val len = sqrt(dx * dx + dy * dy + dz * dz)
+        out[0] = dx / len
+        out[1] = dy / len
+        out[2] = dz / len
+        return out
+    }
+
+    /** Sky direction for texel (u, v) on [face], OpenGL cubemap convention (see header). */
+    fun faceDirection(face: Int, u: Double, v: Double): DoubleArray =
+        faceDirectionInto(face, u, v, DoubleArray(3))
+
+    /**
+     * Evaluates only level-0 (6 faces x [Level0CubemapBuffer.size] x [Level0CubemapBuffer.size])
+     * of the resolved sky into [target], packing each texel directly as a native-order
+     * R11F_G11F_B10F 32-bit word. Reuses [dirScratch] (length >= 3) so zero `DoubleArray`
+     * objects are allocated inside [faceDirectionInto], and skips CPU mip-chain box
+     * filtering (the GPU generates mipmaps via `GL30.glGenerateMipmap`).
+     */
+    fun generateLevel0Packed(
+        sky: Sky,
+        state: SkyState,
+        target: Level0CubemapBuffer,
+        dirScratch: DoubleArray = DoubleArray(3),
+        radiance: (DoubleArray) -> DoubleArray = { dir -> Env.atmosphereColor(sky, state, dir) },
+    ): Level0CubemapBuffer {
+        val size = target.size
+        val buf = target.buffer
+        buf.clear()
+        for (face in 0 until FACE_COUNT) {
+            for (y in 0 until size) {
+                val v = (y + 0.5) / size
+                for (x in 0 until size) {
+                    val u = (x + 0.5) / size
+                    faceDirectionInto(face, u, v, dirScratch)
+                    val r = radiance(dirScratch)
+                    buf.putInt(packPixel(r[0].toFloat(), r[1].toFloat(), r[2].toFloat()))
+                }
+            }
+        }
+        buf.flip()
+        return target
     }
 
     /**
@@ -201,12 +292,14 @@ object PcDynamicCubemap {
             Array(FACE_COUNT) { FloatArray(s * s * 3) }
         }
         // Level 0: the sky function (already linear pre-tonemap radiance — D93-2).
+        val dirScratch = DoubleArray(3)
         for (face in 0 until FACE_COUNT) {
             val dst = data[0][face]
             for (y in 0 until size) {
+                val v = (y + 0.5) / size
                 for (x in 0 until size) {
-                    val dir = faceDirection(face, (x + 0.5) / size, (y + 0.5) / size)
-                    val r = radiance(dir)
+                    faceDirectionInto(face, (x + 0.5) / size, v, dirScratch)
+                    val r = radiance(dirScratch)
                     val i = (y * size + x) * 3
                     dst[i] = r[0].toFloat()
                     dst[i + 1] = r[1].toFloat()

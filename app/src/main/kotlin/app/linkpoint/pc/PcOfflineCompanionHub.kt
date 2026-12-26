@@ -62,12 +62,6 @@ data class PcOfflineAccountKey(
     fun displayLabel(): String = "$accountName — $gridLabel"
 }
 
-enum class PcOfflineHubTab {
-    CHAT_LOGS,
-    LANDMARKS,
-    OUTFITS,
-}
-
 data class PcOfflineConnectHandoffRequest(
     val gridKey: String,
     val accountName: String,
