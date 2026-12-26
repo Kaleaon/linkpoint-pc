@@ -142,6 +142,41 @@ class VerifyWinUINegativeFixtureTests(unittest.TestCase):
             self.assertIn("FAIL: localization:", proc.stdout)
             self.assertIn("%N$", proc.stdout)
 
+    def test_duplicate_package_reference_in_nuget_props_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = self._copy_winui(Path(td))
+            props_path = root / "winui" / "NuGetPackages.props"
+            original = props_path.read_text(encoding="utf-8")
+            dup_line = '    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.0" />\n'
+            self.assertIn(dup_line, original)
+            props_path.write_text(original.replace(dup_line, dup_line + dup_line, 1), encoding="utf-8")
+
+            proc = _run_verify(root, "manifest")
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("FAIL: manifest:", proc.stdout)
+            self.assertIn("duplicate PackageReference", proc.stdout)
+
+    def test_missing_nuget_props_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = self._copy_winui(Path(td))
+            (root / "winui" / "NuGetPackages.props").unlink()
+
+            proc = _run_verify(root, "manifest")
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("FAIL: manifest:", proc.stdout)
+            self.assertIn("NuGetPackages.props", proc.stdout)
+
+    def test_stray_props_under_winui_still_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = self._copy_winui(Path(td))
+            (root / "winui" / "Extra.props").write_text("<Project />\n", encoding="utf-8")
+
+            proc = _run_verify(root, "manifest")
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("FAIL: manifest:", proc.stdout)
+            self.assertIn("stray build manifest", proc.stdout)
+            self.assertIn("Extra.props", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
