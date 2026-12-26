@@ -91,6 +91,21 @@ object BugReports {
             customReportsDir = if (value == AppDataPaths.file("bug-reports")) null else value
         }
 
+    /** Maximum number of queued report JSON files retained on disk (<= 0 disables count cap). */
+    @Volatile
+    var maxFiles: Int = 50
+
+    /** Maximum total byte size of queued report JSON files retained on disk (<= 0 disables byte cap). */
+    @Volatile
+    var maxTotalBytes: Long = 5L * 1024L * 1024L
+
+    /** Maximum age in milliseconds for queued report JSON files retained on disk (<= 0 disables age cap). */
+    @Volatile
+    var maxAgeMs: Long = 30L * 24L * 60L * 60L * 1000L
+
+    private val retentionLock = Any()
+    private val evictedIds: LinkedHashSet<String> = LinkedHashSet()
+
     /**
      * Where the popup's acknowledged/sent id sets live (mirror cycle
      * 84). The default reads/writes the real properties file; tests
@@ -150,6 +165,7 @@ object BugReports {
     /** (Re)build the reporter from the stored settings — call after Apply, and at startup via [install]. */
     fun configure(http: Http, config: AppConfig) {
         sendEnabled = config.bugReportsOn
+        synchronized(retentionLock) { evictedIds.clear() }
         reporter = DiagnosticsReporter(
             http = http,
             endpoint = endpointFor(config),
@@ -461,22 +477,110 @@ object BugReports {
         }
     }
 
-    /** Write every queued report to `bug-reports/<id>.json` (no-op for reports already on disk). */
+    private data class RetainedReportFile(
+        val file: File,
+        val id: String,
+        val timestampMs: Long,
+        val sizeBytes: Long,
+    )
+
+    /**
+     * Enforce bounded on-disk retention for `bug-reports/<id>.json` files:
+     * deletes unreadable/corrupt JSON files, expired files older than [maxAgeMs],
+     * and oldest files above [maxFiles] or [maxTotalBytes].
+     *
+     * Never touches `unacknowledged-crash-id.txt` and skips evicting its target
+     * crash file for count/byte caps while that file is within [maxAgeMs].
+     * Evicted IDs are recorded in memory so [persistPending] does not re-write
+     * files still held in [DiagnosticsReporter]'s in-memory queue. Never throws.
+     */
+    fun pruneRetention(nowMs: Long = System.currentTimeMillis()): Int {
+        return runCatching {
+            synchronized(retentionLock) {
+                if (!reportsDir.isDirectory) return@synchronized 0
+                val jsonFiles = reportsDir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
+                    ?: return@synchronized 0
+                if (jsonFiles.isEmpty()) return@synchronized 0
+
+                val limitFiles = maxFiles
+                val limitBytes = maxTotalBytes
+                val limitAgeMs = maxAgeMs
+                val protectedCrashId = readUnacknowledgedCrashId()
+
+                var deleted = 0
+                val retained = ArrayList<RetainedReportFile>(jsonFiles.size)
+
+                for (file in jsonFiles) {
+                    val fallbackId = file.name.removeSuffix(".json")
+                    val decoded = runCatching { BugReportJson.decode(file.readText()) }.getOrNull()
+                    if (decoded == null) {
+                        if (runCatching { file.delete() }.getOrDefault(false)) {
+                            deleted++
+                            evictedIds.add(fallbackId)
+                        }
+                        continue
+                    }
+                    val mtime = runCatching { file.lastModified() }.getOrDefault(0L)
+                    val ts = when {
+                        decoded.epochMs > 0L && mtime > 0L -> minOf(decoded.epochMs, mtime)
+                        decoded.epochMs > 0L -> decoded.epochMs
+                        else -> mtime
+                    }
+                    if (limitAgeMs > 0L && ts > 0L && nowMs - ts > limitAgeMs) {
+                        if (runCatching { file.delete() }.getOrDefault(false)) {
+                            deleted++
+                            evictedIds.add(decoded.id)
+                            evictedIds.add(fallbackId)
+                        }
+                        continue
+                    }
+                    val size = runCatching { file.length() }.getOrDefault(0L).coerceAtLeast(0L)
+                    retained.add(RetainedReportFile(file = file, id = decoded.id, timestampMs = ts, sizeBytes = size))
+                }
+
+                retained.sortWith(compareBy<RetainedReportFile>({ it.timestampMs }, { it.file.name }))
+
+                var remainingCount = retained.size
+                var totalBytes = retained.sumOf { it.sizeBytes }
+
+                for (entry in retained) {
+                    val overCount = limitFiles > 0 && remainingCount > limitFiles
+                    val overBytes = limitBytes > 0L && totalBytes > limitBytes
+                    if (!overCount && !overBytes) break
+                    if (protectedCrashId != null && entry.id == protectedCrashId) continue
+                    if (runCatching { entry.file.delete() }.getOrDefault(false)) {
+                        deleted++
+                        remainingCount--
+                        totalBytes -= entry.sizeBytes
+                        evictedIds.add(entry.id)
+                        evictedIds.add(entry.file.name.removeSuffix(".json"))
+                    }
+                }
+                deleted
+            }
+        }.getOrDefault(0)
+    }
+
+    /** Write every queued report to `bug-reports/<id>.json` (no-op for reports already on disk or evicted). */
     fun persistPending() {
         val r = reporter ?: return
         runCatching {
             reportsDir.mkdirs()
             for (text in r.pendingJson()) {
                 val id = runCatching { BugReportJson.decode(text).id }.getOrNull() ?: continue
+                val evicted = synchronized(retentionLock) { id in evictedIds }
+                if (evicted) continue
                 val file = File(reportsDir, "$id.json")
                 if (!file.isFile) runCatching { AtomicFiles.writeText(file, text) }
             }
         }
+        pruneRetention()
     }
 
     /** Reload the on-disk queue at launch (a crashed run's reports go out first). */
     fun restorePendingFromDisk() {
         val r = reporter ?: return
+        pruneRetention()
         runCatching {
             if (!reportsDir.isDirectory) return
             val texts = reportsDir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
