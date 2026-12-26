@@ -223,3 +223,14 @@ foreach ($f in @("LinkpointWinUI.exe", "LinkpointWinUI.pri", "Microsoft.UI.Xaml.
   Test-Path (Join-Path "winui\LinkpointWinUI\bin\x64\Release" $f)
 }
 ```
+
+---
+
+## 7. Automated Dependency Updates (`.github/dependabot.yml`)
+
+`.github/dependabot.yml` configures Dependabot (`package-ecosystem: "github-actions"`, `directory: "/"`) to open weekly pull requests updating both tagged and SHA-pinned actions across all workflows in `.github/workflows/`. Routine `minor` and `patch` bumps are grouped into a single PR, while `major` updates open separate PRs for review (capped at 5 open PRs to avoid saturating `windows-latest` runners).
+
+- **Release workflow note:** `.github/workflows/build-release.yml` triggers only on `v*` tags and `workflow_dispatch`, so Dependabot PRs touching `build-release.yml` do not run release jobs automatically and require manual review or a `workflow_dispatch` test run.
+- **Manually maintained dependencies:**
+  - `winui/LinkpointWinUI/LinkpointWinUI.vcxproj` NuGet `PackageReference` items (`Microsoft.WindowsAppSDK`, `Microsoft.Windows.CppWinRT`, `Microsoft.Web.WebView2`) are manually maintained because Dependabot NuGet does not support `.vcxproj` files (`dependabot/dependabot-core#9711`).
+  - `app/deps.sha256` is manually maintained because it is a custom SHA-256 checksum manifest for the standalone Kotlin compiler and Maven Central JARs.
