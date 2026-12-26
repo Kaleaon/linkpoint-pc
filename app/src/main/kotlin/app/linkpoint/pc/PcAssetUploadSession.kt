@@ -30,13 +30,29 @@ interface PcAssetUploadSession {
     /** True when the session is CONNECTED and the region advertises `NewFileAgentInventory`. */
     fun hasUploadCapability(): Boolean
 
+    suspend fun uploadAsset(
+        spec: PcUploadVerbSpec,
+        name: String,
+        payloadBytes: ByteArray,
+        description: String = "Uploaded from Linkpoint",
+        targetFolderId: UUID? = null,
+        nextOwnerMask: Int = 581632,
+    ): UUID
+
     suspend fun uploadTexture(
         name: String,
         imageBytes: ByteArray,
         description: String = "Uploaded from Linkpoint",
         targetFolderId: UUID? = null,
         nextOwnerMask: Int = 581632,
-    ): UUID
+    ): UUID = uploadAsset(
+        PcNewFileAgentInventoryProtocol.VERB_TEXTURE,
+        name,
+        imageBytes,
+        description,
+        targetFolderId,
+        nextOwnerMask,
+    )
 
     suspend fun uploadMeshModel(
         name: String,
@@ -44,7 +60,14 @@ interface PcAssetUploadSession {
         description: String = "Uploaded from Linkpoint",
         targetFolderId: UUID? = null,
         nextOwnerMask: Int = 581632,
-    ): UUID
+    ): UUID = uploadAsset(
+        PcNewFileAgentInventoryProtocol.VERB_MESH,
+        name,
+        llMeshBytes,
+        description,
+        targetFolderId,
+        nextOwnerMask,
+    )
 
     suspend fun uploadSoundAsset(
         name: String,
@@ -52,7 +75,14 @@ interface PcAssetUploadSession {
         description: String = "Uploaded from Linkpoint",
         targetFolderId: UUID? = null,
         nextOwnerMask: Int = 581632,
-    ): UUID
+    ): UUID = uploadAsset(
+        PcNewFileAgentInventoryProtocol.VERB_SOUND,
+        name,
+        wavBytes,
+        description,
+        targetFolderId,
+        nextOwnerMask,
+    )
 
     suspend fun uploadAnimationAsset(
         name: String,
@@ -60,7 +90,14 @@ interface PcAssetUploadSession {
         description: String = "Uploaded from Linkpoint",
         targetFolderId: UUID? = null,
         nextOwnerMask: Int = 581632,
-    ): UUID
+    ): UUID = uploadAsset(
+        PcNewFileAgentInventoryProtocol.VERB_ANIMATION,
+        name,
+        animBytes,
+        description,
+        targetFolderId,
+        nextOwnerMask,
+    )
 
     suspend fun uploadMaterialAsset(
         name: String,
@@ -68,7 +105,14 @@ interface PcAssetUploadSession {
         description: String = "Uploaded from Linkpoint",
         targetFolderId: UUID? = null,
         nextOwnerMask: Int = 581632,
-    ): UUID
+    ): UUID = uploadAsset(
+        PcNewFileAgentInventoryProtocol.VERB_MATERIAL,
+        name,
+        gltfMaterialBytes,
+        description,
+        targetFolderId,
+        nextOwnerMask,
+    )
 
     suspend fun uploadNotecardAsset(
         name: String,
@@ -76,7 +120,14 @@ interface PcAssetUploadSession {
         description: String = "Uploaded from Linkpoint",
         targetFolderId: UUID? = null,
         nextOwnerMask: Int = 581632,
-    ): UUID
+    ): UUID = uploadAsset(
+        PcNewFileAgentInventoryProtocol.VERB_NOTECARD,
+        name,
+        notecardBytes,
+        description,
+        targetFolderId,
+        nextOwnerMask,
+    )
 
     suspend fun uploadScriptAsset(
         name: String,
@@ -84,7 +135,14 @@ interface PcAssetUploadSession {
         description: String = "Uploaded from Linkpoint",
         targetFolderId: UUID? = null,
         nextOwnerMask: Int = 581632,
-    ): UUID
+    ): UUID = uploadAsset(
+        PcNewFileAgentInventoryProtocol.VERB_SCRIPT,
+        name,
+        scriptBytes,
+        description,
+        targetFolderId,
+        nextOwnerMask,
+    )
 }
 
 /**
@@ -102,57 +160,10 @@ object UnavailablePcAssetUploadSession : PcAssetUploadSession {
 
     override fun hasUploadCapability(): Boolean = false
 
-    override suspend fun uploadTexture(
+    override suspend fun uploadAsset(
+        spec: PcUploadVerbSpec,
         name: String,
-        imageBytes: ByteArray,
-        description: String,
-        targetFolderId: UUID?,
-        nextOwnerMask: Int,
-    ): UUID = throw IllegalStateException(UNAVAILABLE_REASON)
-
-    override suspend fun uploadMeshModel(
-        name: String,
-        llMeshBytes: ByteArray,
-        description: String,
-        targetFolderId: UUID?,
-        nextOwnerMask: Int,
-    ): UUID = throw IllegalStateException(UNAVAILABLE_REASON)
-
-    override suspend fun uploadSoundAsset(
-        name: String,
-        wavBytes: ByteArray,
-        description: String,
-        targetFolderId: UUID?,
-        nextOwnerMask: Int,
-    ): UUID = throw IllegalStateException(UNAVAILABLE_REASON)
-
-    override suspend fun uploadAnimationAsset(
-        name: String,
-        animBytes: ByteArray,
-        description: String,
-        targetFolderId: UUID?,
-        nextOwnerMask: Int,
-    ): UUID = throw IllegalStateException(UNAVAILABLE_REASON)
-
-    override suspend fun uploadMaterialAsset(
-        name: String,
-        gltfMaterialBytes: ByteArray,
-        description: String,
-        targetFolderId: UUID?,
-        nextOwnerMask: Int,
-    ): UUID = throw IllegalStateException(UNAVAILABLE_REASON)
-
-    override suspend fun uploadNotecardAsset(
-        name: String,
-        notecardBytes: ByteArray,
-        description: String,
-        targetFolderId: UUID?,
-        nextOwnerMask: Int,
-    ): UUID = throw IllegalStateException(UNAVAILABLE_REASON)
-
-    override suspend fun uploadScriptAsset(
-        name: String,
-        scriptBytes: ByteArray,
+        payloadBytes: ByteArray,
         description: String,
         targetFolderId: UUID?,
         nextOwnerMask: Int,
@@ -437,63 +448,7 @@ class DesktopCapabilityAssetUploadSession(
 
     override fun hasUploadCapability(): Boolean = capabilityStatus() == PcUploadCapabilityStatus.READY
 
-    override suspend fun uploadTexture(
-        name: String,
-        imageBytes: ByteArray,
-        description: String,
-        targetFolderId: UUID?,
-        nextOwnerMask: Int,
-    ): UUID = uploadViaCapability(PcNewFileAgentInventoryProtocol.VERB_TEXTURE, name, imageBytes, description, targetFolderId, nextOwnerMask)
-
-    override suspend fun uploadMeshModel(
-        name: String,
-        llMeshBytes: ByteArray,
-        description: String,
-        targetFolderId: UUID?,
-        nextOwnerMask: Int,
-    ): UUID = uploadViaCapability(PcNewFileAgentInventoryProtocol.VERB_MESH, name, llMeshBytes, description, targetFolderId, nextOwnerMask)
-
-    override suspend fun uploadSoundAsset(
-        name: String,
-        wavBytes: ByteArray,
-        description: String,
-        targetFolderId: UUID?,
-        nextOwnerMask: Int,
-    ): UUID = uploadViaCapability(PcNewFileAgentInventoryProtocol.VERB_SOUND, name, wavBytes, description, targetFolderId, nextOwnerMask)
-
-    override suspend fun uploadAnimationAsset(
-        name: String,
-        animBytes: ByteArray,
-        description: String,
-        targetFolderId: UUID?,
-        nextOwnerMask: Int,
-    ): UUID = uploadViaCapability(PcNewFileAgentInventoryProtocol.VERB_ANIMATION, name, animBytes, description, targetFolderId, nextOwnerMask)
-
-    override suspend fun uploadMaterialAsset(
-        name: String,
-        gltfMaterialBytes: ByteArray,
-        description: String,
-        targetFolderId: UUID?,
-        nextOwnerMask: Int,
-    ): UUID = uploadViaCapability(PcNewFileAgentInventoryProtocol.VERB_MATERIAL, name, gltfMaterialBytes, description, targetFolderId, nextOwnerMask)
-
-    override suspend fun uploadNotecardAsset(
-        name: String,
-        notecardBytes: ByteArray,
-        description: String,
-        targetFolderId: UUID?,
-        nextOwnerMask: Int,
-    ): UUID = uploadViaCapability(PcNewFileAgentInventoryProtocol.VERB_NOTECARD, name, notecardBytes, description, targetFolderId, nextOwnerMask)
-
-    override suspend fun uploadScriptAsset(
-        name: String,
-        scriptBytes: ByteArray,
-        description: String,
-        targetFolderId: UUID?,
-        nextOwnerMask: Int,
-    ): UUID = uploadViaCapability(PcNewFileAgentInventoryProtocol.VERB_SCRIPT, name, scriptBytes, description, targetFolderId, nextOwnerMask)
-
-    private suspend fun uploadViaCapability(
+    override suspend fun uploadAsset(
         spec: PcUploadVerbSpec,
         name: String,
         payloadBytes: ByteArray,
@@ -532,61 +487,61 @@ class DesktopCapabilityAssetUploadSession(
             nextOwnerMask = nextOwnerMask,
         )
 
-        val step1Response = try {
+        val step1Body = postUploadPayload(
+            url = capUrl,
+            body = requestXml.encodeToByteArray(),
+            contentType = PcNewFileAgentInventoryProtocol.LLSD_CONTENT_TYPE,
+            transportErrorPrefix = "Capability negotiation failed",
+            httpErrorPrefix = "Capability negotiation failed",
+        )
+
+        val uploaderUrl = PcNewFileAgentInventoryProtocol.parseUploaderUrl(step1Body)
+
+        val step2Body = postUploadPayload(
+            url = uploaderUrl,
+            body = payloadBytes,
+            contentType = PcNewFileAgentInventoryProtocol.BINARY_CONTENT_TYPE,
+            transportErrorPrefix = "Asset upload transfer failed",
+            httpErrorPrefix = "Asset upload failed",
+        )
+
+        return PcNewFileAgentInventoryProtocol.parseCompletedAssetId(step2Body)
+    }
+
+    private suspend fun postUploadPayload(
+        url: String,
+        body: ByteArray,
+        contentType: String,
+        transportErrorPrefix: String,
+        httpErrorPrefix: String,
+    ): ByteArray {
+        val response = try {
             http.post(
-                url = capUrl,
-                body = requestXml.encodeToByteArray(),
-                contentType = PcNewFileAgentInventoryProtocol.LLSD_CONTENT_TYPE,
+                url = url,
+                body = body,
+                contentType = contentType,
                 headers = mapOf("Accept" to PcNewFileAgentInventoryProtocol.LLSD_CONTENT_TYPE),
                 timeoutMs = PcNewFileAgentInventoryProtocol.UPLOAD_TIMEOUT_MS,
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            throw IllegalStateException("Capability negotiation failed: ${e.message ?: e.javaClass.simpleName}", e)
+            throw IllegalStateException("$transportErrorPrefix: ${e.message ?: e.javaClass.simpleName}", e)
         }
 
-        if (!step1Response.ok) {
-            val detail = PcNewFileAgentInventoryProtocol.extractErrorDetailFromBody(step1Response.body)
-                ?: "HTTP ${step1Response.status}"
+        if (!response.ok) {
+            val detail = PcNewFileAgentInventoryProtocol.extractErrorDetailFromBody(response.body)
+                ?: "HTTP ${response.status}"
             throw IllegalStateException(
                 PcNewFileAgentInventoryProtocol.formatUploadError(
-                    prefix = "Capability negotiation failed",
+                    prefix = httpErrorPrefix,
                     detail = detail,
-                    httpStatus = step1Response.status,
+                    httpStatus = response.status,
                 ),
             )
         }
 
-        val uploaderUrl = PcNewFileAgentInventoryProtocol.parseUploaderUrl(step1Response.body)
-
-        val step2Response = try {
-            http.post(
-                url = uploaderUrl,
-                body = payloadBytes,
-                contentType = PcNewFileAgentInventoryProtocol.BINARY_CONTENT_TYPE,
-                headers = mapOf("Accept" to PcNewFileAgentInventoryProtocol.LLSD_CONTENT_TYPE),
-                timeoutMs = PcNewFileAgentInventoryProtocol.UPLOAD_TIMEOUT_MS,
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            throw IllegalStateException("Asset upload transfer failed: ${e.message ?: e.javaClass.simpleName}", e)
-        }
-
-        if (!step2Response.ok) {
-            val detail = PcNewFileAgentInventoryProtocol.extractErrorDetailFromBody(step2Response.body)
-                ?: "HTTP ${step2Response.status}"
-            throw IllegalStateException(
-                PcNewFileAgentInventoryProtocol.formatUploadError(
-                    prefix = "Asset upload failed",
-                    detail = detail,
-                    httpStatus = step2Response.status,
-                ),
-            )
-        }
-
-        return PcNewFileAgentInventoryProtocol.parseCompletedAssetId(step2Response.body)
+        return response.body
     }
 
     companion object {

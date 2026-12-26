@@ -1,5 +1,7 @@
 package app.linkpoint.pc
 
+import com.sun.jna.platform.win32.Advapi32Util
+import com.sun.jna.platform.win32.WinReg
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -148,6 +150,164 @@ interface WindowsRegistryBackend {
     fun queryCommand(root: String, scheme: String): String?
     fun importRegFile(regContent: String): Boolean
     fun deleteHkcuScheme(scheme: String): Boolean
+
+    /**
+     * Registers [schemes] under `HKCU\Software\Classes` pointing at [exePath].
+     * Defaults to delegating to [importRegFile] so existing test fakes keep working;
+     * live JNA backends override this to write keys directly in-process.
+     */
+    fun registerSchemes(exePath: String, schemes: List<String>): Boolean =
+        importRegFile(PcProtocolRegistrar.buildRegisterRegFile(exePath, schemes))
+}
+
+/**
+ * In-process Windows Registry backend using bundled JNA (`Advapi32Util` and
+ * `WinReg`) with zero `reg.exe` subprocesses or temporary `.reg` files.
+ */
+object JnaWindowsRegistryBackend : WindowsRegistryBackend {
+    private const val HKCU_CLASSES_SUBKEY = "Software\\Classes"
+
+    override val isWindows: Boolean
+        get() = System.getProperty("os.name", "").contains("Windows", ignoreCase = true)
+
+    override fun queryCommand(root: String, scheme: String): String? {
+        if (!isWindows || scheme.isBlank() || scheme.contains('\\')) return null
+        val (hkey, subKey) = when (root) {
+            PcProtocolRegistrar.HKCU_CLASSES_ROOT ->
+                WinReg.HKEY_CURRENT_USER to "$HKCU_CLASSES_SUBKEY\\$scheme\\shell\\open\\command"
+            PcProtocolRegistrar.HKCR_ROOT ->
+                WinReg.HKEY_CLASSES_ROOT to "$scheme\\shell\\open\\command"
+            else -> return null
+        }
+        return try {
+            val value = Advapi32Util.registryGetValue(hkey, subKey, "")
+            (value as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        } catch (_: LinkageError) {
+            null
+        }
+    }
+
+    override fun registerSchemes(exePath: String, schemes: List<String>): Boolean {
+        if (!isWindows) return false
+        if (schemes.isEmpty()) return true
+        val command = PcProtocolRegistrar.formatRegistryCommand(exePath)
+        val icon = "$exePath,0"
+        return try {
+            for (scheme in schemes) {
+                if (scheme.isBlank() || scheme.contains('\\')) continue
+                val baseKey = "$HKCU_CLASSES_SUBKEY\\$scheme"
+                val desc = PcProtocolRegistrar.schemeDescription(scheme)
+                Advapi32Util.registryCreateKey(WinReg.HKEY_CURRENT_USER, baseKey)
+                Advapi32Util.registrySetStringValue(WinReg.HKEY_CURRENT_USER, baseKey, "", desc)
+                Advapi32Util.registrySetStringValue(WinReg.HKEY_CURRENT_USER, baseKey, "URL Protocol", "")
+
+                val iconKey = "$baseKey\\DefaultIcon"
+                Advapi32Util.registryCreateKey(WinReg.HKEY_CURRENT_USER, iconKey)
+                Advapi32Util.registrySetStringValue(WinReg.HKEY_CURRENT_USER, iconKey, "", icon)
+
+                val commandKey = "$baseKey\\shell\\open\\command"
+                Advapi32Util.registryCreateKey(WinReg.HKEY_CURRENT_USER, commandKey)
+                Advapi32Util.registrySetStringValue(WinReg.HKEY_CURRENT_USER, commandKey, "", command)
+            }
+            true
+        } catch (e: Exception) {
+            AppLog.error("protocol: JNA registry write failed", e)
+            false
+        } catch (e: LinkageError) {
+            AppLog.error("protocol: JNA registry native linkage failed on write", e)
+            false
+        }
+    }
+
+    override fun importRegFile(regContent: String): Boolean {
+        if (!isWindows) return false
+        return try {
+            var currentSubKey: String? = null
+            for (rawLine in regContent.lineSequence()) {
+                val line = rawLine.trim()
+                if (line.isEmpty() || line.startsWith(";") || line.startsWith("Windows Registry Editor")) {
+                    continue
+                }
+                if (line.startsWith("[") && line.endsWith("]")) {
+                    val section = line.substring(1, line.length - 1)
+                    if (section.startsWith("HKEY_CURRENT_USER\\", ignoreCase = true)) {
+                        currentSubKey = section.substring("HKEY_CURRENT_USER\\".length)
+                        Advapi32Util.registryCreateKey(WinReg.HKEY_CURRENT_USER, currentSubKey)
+                    } else {
+                        currentSubKey = null
+                    }
+                    continue
+                }
+                val subKey = currentSubKey ?: continue
+                when {
+                    line.startsWith("@=\"") && line.endsWith("\"") -> {
+                        val value = unescapeRegString(line.substring(3, line.length - 1))
+                        Advapi32Util.registrySetStringValue(WinReg.HKEY_CURRENT_USER, subKey, "", value)
+                    }
+                    line.startsWith("\"") && line.endsWith("\"") -> {
+                        val eqIdx = line.indexOf("\"=\"")
+                        if (eqIdx > 0) {
+                            val name = unescapeRegString(line.substring(1, eqIdx))
+                            val value = unescapeRegString(line.substring(eqIdx + 3, line.length - 1))
+                            Advapi32Util.registrySetStringValue(WinReg.HKEY_CURRENT_USER, subKey, name, value)
+                        }
+                    }
+                }
+            }
+            true
+        } catch (e: Exception) {
+            AppLog.error("protocol: JNA reg import failed", e)
+            false
+        } catch (e: LinkageError) {
+            AppLog.error("protocol: JNA reg import native linkage failed", e)
+            false
+        }
+    }
+
+    override fun deleteHkcuScheme(scheme: String): Boolean {
+        if (!isWindows || scheme.isBlank() || scheme.contains('\\')) return false
+        val keyPath = "$HKCU_CLASSES_SUBKEY\\$scheme"
+        return try {
+            if (!Advapi32Util.registryKeyExists(WinReg.HKEY_CURRENT_USER, keyPath)) return false
+            deleteKeyTree(WinReg.HKEY_CURRENT_USER, keyPath)
+            true
+        } catch (e: Exception) {
+            AppLog.error("protocol: JNA registry delete failed for $scheme", e)
+            false
+        } catch (e: LinkageError) {
+            AppLog.error("protocol: JNA registry native linkage failed on delete for $scheme", e)
+            false
+        }
+    }
+
+    private fun deleteKeyTree(root: WinReg.HKEY, keyPath: String) {
+        if (!Advapi32Util.registryKeyExists(root, keyPath)) return
+        for (child in Advapi32Util.registryGetKeys(root, keyPath)) {
+            deleteKeyTree(root, "$keyPath\\$child")
+        }
+        Advapi32Util.registryDeleteKey(root, keyPath)
+    }
+
+    internal fun unescapeRegString(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (ch == '\\' && i + 1 < raw.length) {
+                val next = raw[i + 1]
+                if (next == '\\' || next == '"') {
+                    sb.append(next)
+                    i += 2
+                    continue
+                }
+            }
+            sb.append(ch)
+            i += 1
+        }
+        return sb.toString()
+    }
 }
 
 /**
@@ -175,11 +335,25 @@ object RegExeRegistryBackend : WindowsRegistryBackend {
         }.getOrNull()
     }
 
-    override fun importRegFile(regContent: String): Boolean {
-        if (!isWindows) return false
-        var temp: File? = null
-        return try {
-            temp = File.createTempFile("linkpoint-protocols-", ".reg")
+    internal fun resolveRegTempDir(): File {
+        val preferred = AppDataPaths.file("temp")
+        if (!preferred.exists()) {
+            preferred.mkdirs()
+        }
+        if (preferred.isDirectory) {
+            return preferred
+        }
+        val fallback = AppDataPaths.dataDir()
+        if (!fallback.exists()) {
+            fallback.mkdirs()
+        }
+        return fallback
+    }
+
+    internal fun writeTempRegFile(regContent: String): File {
+        val tempDir = resolveRegTempDir()
+        val temp = File.createTempFile("linkpoint-protocols-", ".reg", tempDir)
+        try {
             val crlf = regContent.replace("\r\n", "\n").replace("\n", "\r\n")
             val utf16 = crlf.toByteArray(Charsets.UTF_16LE)
             temp.outputStream().use { out ->
@@ -188,6 +362,18 @@ object RegExeRegistryBackend : WindowsRegistryBackend {
                 out.write(0xFE)
                 out.write(utf16)
             }
+            return temp
+        } catch (e: Exception) {
+            runCatching { temp.delete() }
+            throw e
+        }
+    }
+
+    override fun importRegFile(regContent: String): Boolean {
+        if (!isWindows) return false
+        var temp: File? = null
+        return try {
+            temp = writeTempRegFile(regContent)
             val proc = ProcessBuilder("reg", "import", temp.absolutePath)
                 .redirectErrorStream(true)
                 .start()
@@ -248,6 +434,9 @@ object PcProtocolRegistrar {
         "hop" to "URL:Hypergrid Protocol",
     )
 
+    internal fun schemeDescription(scheme: String): String =
+        SCHEME_DESCRIPTIONS[scheme] ?: "URL:Linkpoint PC $scheme Protocol"
+
     /** Resolves `<install-dir>\LinkpointPC.exe` from the current process or `user.dir`. */
     fun resolveExecutablePath(
         userDir: File = File(System.getProperty("user.dir") ?: "."),
@@ -277,7 +466,7 @@ object PcProtocolRegistrar {
             appendLine("Windows Registry Editor Version 5.00")
             appendLine()
             for (scheme in schemes) {
-                val desc = escapeRegString(SCHEME_DESCRIPTIONS[scheme] ?: "URL:Linkpoint PC $scheme Protocol")
+                val desc = escapeRegString(schemeDescription(scheme))
                 appendLine("[HKEY_CURRENT_USER\\Software\\Classes\\$scheme]")
                 appendLine("@=\"$desc\"")
                 appendLine("\"URL Protocol\"=\"\"")
@@ -305,7 +494,7 @@ object PcProtocolRegistrar {
     /** Inspects the current registration state of all schemes. */
     fun inspectStatus(
         exePath: String = resolveExecutablePath(),
-        backend: WindowsRegistryBackend = RegExeRegistryBackend,
+        backend: WindowsRegistryBackend = JnaWindowsRegistryBackend,
     ): PcProtocolStatusReport {
         if (!backend.isWindows) {
             return PcProtocolStatusReport(
@@ -341,7 +530,7 @@ object PcProtocolRegistrar {
     /** Registers all schemes (`secondlife`, `sl`, `hop`) under `HKCU\Software\Classes`. */
     fun registerAll(
         exePath: String = resolveExecutablePath(),
-        backend: WindowsRegistryBackend = RegExeRegistryBackend,
+        backend: WindowsRegistryBackend = JnaWindowsRegistryBackend,
     ): PcProtocolOpResult {
         if (!backend.isWindows) {
             return PcProtocolOpResult(
@@ -351,8 +540,7 @@ object PcProtocolRegistrar {
                 message = "Protocol registration is only supported on Windows.",
             )
         }
-        val regContent = buildRegisterRegFile(exePath, SCHEMES)
-        val ok = backend.importRegFile(regContent)
+        val ok = backend.registerSchemes(exePath, SCHEMES)
         return if (ok) {
             PcProtocolOpResult(
                 ok = true,
@@ -375,7 +563,7 @@ object PcProtocolRegistrar {
      */
     fun registerUnclaimed(
         exePath: String = resolveExecutablePath(),
-        backend: WindowsRegistryBackend = RegExeRegistryBackend,
+        backend: WindowsRegistryBackend = JnaWindowsRegistryBackend,
     ): PcProtocolOpResult {
         if (!backend.isWindows) {
             return PcProtocolOpResult(
@@ -396,7 +584,7 @@ object PcProtocolRegistrar {
                 message = "No unclaimed protocol schemes to register.",
             )
         }
-        val ok = backend.importRegFile(buildRegisterRegFile(exePath, toRegister))
+        val ok = backend.registerSchemes(exePath, toRegister)
         return if (ok) {
             PcProtocolOpResult(
                 ok = true,
@@ -419,7 +607,7 @@ object PcProtocolRegistrar {
      * leaving other viewers (e.g. Firestorm, Official Viewer) untouched.
      */
     fun unregisterOwned(
-        backend: WindowsRegistryBackend = RegExeRegistryBackend,
+        backend: WindowsRegistryBackend = JnaWindowsRegistryBackend,
     ): PcProtocolOpResult {
         if (!backend.isWindows) {
             return PcProtocolOpResult(

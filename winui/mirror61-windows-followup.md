@@ -114,15 +114,15 @@ the user flips it.
 
 ## §6 — File location on Windows
 
-The bridge stores the file next to the app (`user.dir`). The
-WinUI 3 shell stores it per account under the app's
-`ApplicationData` local folder instead (the WinUI convention;
-a portable no-install shell keeps the bridge's next-to-the-app
-path — the choice is the packaging chunk's, recorded here so
-it is decided once, not per file). Either way the file name
-keeps the same slug (`viewer-mode-<grid>-<user>.txt`) and the
-core's `linkpoint-viewer-mode v1` format verbatim, so a user
-moving between the bridge and the native shell keeps one mode.
+Both the bridge and the WinUI 3 shell store the file relative to
+the executable directory (parent directory of `LinkpointWinUI.exe`
+via `GetModuleFileNameW`, governed by
+`docs/WINUI-TRANSITION-CONTRACT.md` and `PortableStoragePolicy.h`
+— never an `ApplicationData` local folder or OS-global AppData
+root). The file name keeps the same slug
+(`viewer-mode-<grid>-<user>.txt`) and the core's
+`linkpoint-viewer-mode v1` format verbatim, so a user upgrading in
+place or moving the portable folder keeps one mode.
 
 ## §7 — What is NOT in this chunk
 
@@ -143,8 +143,9 @@ moving between the bridge and the native shell keeps one mode.
   `viewerModeText`, the mode state snapshot, the first-login
   flag) need a C-ABI claim before the native shell can call
   them; names proposed-only, never used here.
-- O-M61-2 (file home): next-to-the-app vs ApplicationData
-  (§6) — the packaging chunk decides.
+- O-M61-2 (file home): **Closed** — resolved in favor of
+  executable-relative storage beside `LinkpointWinUI.exe` (§6,
+  `docs/WINUI-TRANSITION-CONTRACT.md`, `PortableStoragePolicy.h`).
 - O-M61-3 (trim scope): status-bar / camera-floater trim
   (O297.6) — open scope call.
 - O-M61-4 (restart): whether a mode flip should offer an
