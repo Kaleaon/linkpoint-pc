@@ -13,13 +13,13 @@ package app.linkpoint.pc
 
 import app.linkpoint.core.scene.GltfMaterial
 import app.linkpoint.core.scene.Vec3
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
 import kotlin.math.max
 import kotlin.math.sqrt
 import kotlin.math.tan
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 
 /** Camera pose (trunk `CameraRig.kt` `CameraPose`, same shape). */
 data class PcCameraPose(
@@ -83,8 +83,6 @@ class PcFrustumCuller private constructor(
 
             return PcFrustumCuller(arrayOf(nearP, farP, leftP, rightP, topP, bottomP))
         }
-
-        private operator fun Vec3.times(s: Float) = Vec3(x * s, y * s, z * s)
 
         private fun planeFromPointNormal(point: Vec3, normal: Vec3): Plane {
             val n = normalize(normal)
@@ -264,7 +262,6 @@ class PcPredictiveTexturePreloader(
         lastPassMs = 0L
         lastDisabledTelemetryMs = Long.MIN_VALUE
     }
-
 
     private fun updateCameraMotion(pose: PcCameraPose, nowMs: Long): PcCameraMotion {
         val fwd = normalize(pose.center - pose.eye)

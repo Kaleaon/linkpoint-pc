@@ -239,6 +239,29 @@ Nothing here pretends to be that shell.
   temporary files, the settings round-trip, and log rotation) printing
   PASS/FAIL and ending in `ALL CHECKS PASSED`.
 
+## Installation (Windows)
+
+- **First install (recommended):** Download
+  `linkpoint-pc-portable-<version>.zip` from
+  [GitHub Releases](https://github.com/Kaleaon/linkpoint-pc/releases/latest),
+  extract it to any folder or drive you choose, and run `LinkpointPC.exe`.
+- **Self-contained portable state:** The portable archive includes a
+  `portable.txt` marker at the root next to `LinkpointPC.exe`. Because
+  `portable.txt` is present, Linkpoint PC stores all settings, caches,
+  and logs inside the extracted folder and writes nothing to
+  `%LOCALAPPDATA%\Linkpoint` or Windows Installer registration.
+- **Moving or backing up your installation:** Close Linkpoint PC, then
+  move or copy the entire extracted folder to another directory, drive,
+  or backup location. Launching `LinkpointPC.exe` from the new path
+  preserves all settings, caches, and logs automatically.
+- **In-app updates:** Clicking **Check for Updates** downloads the
+  allowlisted updater archive (`linkpoint-pc-app-<version>.zip`, which
+  omits `portable.txt`) via `update.json` and swaps only `app/`,
+  `runtime/`, `LinkpointPC.exe`, `LinkpointPC.bat`, and `README.txt`.
+  Portable installs keep their `portable.txt` and folder-local data, and
+  existing `%LOCALAPPDATA%\Linkpoint` installs keep their existing data
+  directory.
+
 ## Build
 
 `./build.sh` — standalone kotlinc 2.4.21 + JDK 21 against a base-seed

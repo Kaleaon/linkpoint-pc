@@ -85,25 +85,38 @@ inline std::string notifyLocalChatSummary(bool on) {
 // window hides to tray only while keep-connection is on and a session
 // is wanted; with it off, close ends the session like a normal app.
 
-enum class Presence { Foreground, BackgroundTray, Closed };
+enum class Presence { Foreground,
+                      BackgroundTray,
+                      Closed };
 
-inline bool appInForeground(Presence p) { return p == Presence::Foreground; }
+inline bool appInForeground(Presence p) {
+    return p == Presence::Foreground;
+}
 
-enum class CloseAction { HideToTray, EndSession };
+enum class CloseAction { HideToTray,
+                         EndSession };
 inline CloseAction closeWindowAction(const Prefs& prefs, bool userWantsConnected) {
     return (prefs.keepConnection && userWantsConnected) ? CloseAction::HideToTray
                                                         : CloseAction::EndSession;
 }
 // Minimise never ends the session on either platform.
-inline bool minimiseKeepsSession() { return true; }
+inline bool minimiseKeepsSession() {
+    return true;
+}
 // Explicit Quit and explicit Logout always end it, keep-connection
 // notwithstanding (Android: logout stops ViewerService).
-inline bool explicitQuitEndsSession() { return true; }
+inline bool explicitQuitEndsSession() {
+    return true;
+}
 // OS session-end/shutdown: stop cleanly (Android 15 dataSync
 // onTimeout analogue); never claim a sticky restart afterwards —
 // the next login restarts background presence.
-inline bool osSessionEndStopsCleanly() { return true; }
-inline bool stickyRestartAfterOsStop() { return false; }
+inline bool osSessionEndStopsCleanly() {
+    return true;
+}
+inline bool stickyRestartAfterOsStop() {
+    return false;
+}
 
 // Tray status text (Android ongoing-notification status parts, in
 // order): status override ("Reconnecting\xE2\x80\xA6") else "Connected",
@@ -126,16 +139,22 @@ inline constexpr const char* kStatusReconnecting = "Reconnecting\xE2\x80\xA6";
 // notifyLocalChat, SYSTEM never notifies, outgoing never notifies.
 // Group chat follows notifyImGroup.
 
-enum class ChatKind { Im, ObjectIm, Local, System };
+enum class ChatKind { Im,
+                      ObjectIm,
+                      Local,
+                      System };
 
 inline bool shouldNotify(ChatKind kind, bool outgoing, Presence presence,
                          bool sessionAlive, const Prefs& prefs) {
     if (outgoing || !sessionAlive || appInForeground(presence)) return false;
     switch (kind) {
-        case ChatKind::Im:
-        case ChatKind::ObjectIm: return prefs.notifyImGroup;
-        case ChatKind::Local: return prefs.notifyLocalChat;
-        case ChatKind::System: return false;
+    case ChatKind::Im:
+    case ChatKind::ObjectIm:
+        return prefs.notifyImGroup;
+    case ChatKind::Local:
+        return prefs.notifyLocalChat;
+    case ChatKind::System:
+        return false;
     }
     return false;
 }
@@ -219,8 +238,12 @@ inline int toastId(std::int64_t hash) {
     return 2000 + static_cast<int>(hash & 0x3FF);
 }
 inline constexpr std::int64_t kMissingSessionHash = 100;
-inline bool toastActivationRestoresWindow() { return true; }
-inline bool toastDismissedOnActivation() { return true; }
+inline bool toastActivationRestoresWindow() {
+    return true;
+}
+inline bool toastDismissedOnActivation() {
+    return true;
+}
 
 // --- Auto-relogin (final fallback behind PR72 handover) ---------------------
 // PR72 handover recovery (NetworkRecoveryPolicy.h) runs first and
@@ -246,7 +269,7 @@ struct RetainedCredentials {
     bool userWantsConnected = false;
     std::optional<std::string> gridKey;
     std::string name;
-    std::string secret;  // memory-only; see clear()
+    std::string secret; // memory-only; see clear()
 
     void retain(std::string grid, std::string residentName, std::string password) {
         userWantsConnected = true;
@@ -292,7 +315,7 @@ struct AutoReloginAttempt {
     bool remember = true;
     bool tosAccepted = true;
     bool mfaTokenEmpty = true;
-    bool savePassword = false;  // set from the opt-in pref
+    bool savePassword = false; // set from the opt-in pref
     std::int64_t resolveWaitMs = kAutoReloginResolveWaitMs;
     std::int64_t pollMs = kAutoReloginPollMs;
 };
@@ -303,12 +326,12 @@ inline AutoReloginAttempt autoReloginAttempt(bool savePasswordEnabled) {
 }
 
 enum class ReloginDecision {
-    Continue,        // proceed / keep waiting
-    StopConnected,   // success
-    StopUnwanted,    // logout, alt-switch, or pref turned off
-    StopNeedsMfa,    // MFA demanded: never guess a token
-    NextAttempt,     // attempt failed while DISCONNECTED
-    GiveUp,          // 10 attempts exhausted
+    Continue,      // proceed / keep waiting
+    StopConnected, // success
+    StopUnwanted,  // logout, alt-switch, or pref turned off
+    StopNeedsMfa,  // MFA demanded: never guess a token
+    NextAttempt,   // attempt failed while DISCONNECTED
+    GiveUp,        // 10 attempts exhausted
 };
 
 // Before each attempt (and after its 3 s delay): stop if no longer
@@ -331,7 +354,7 @@ inline ReloginDecision reloginResolve(bool connected, bool needsMfa, bool loginF
 }
 inline ReloginDecision reloginAfterAttempts(int attemptsDone) {
     return attemptsDone >= kAutoReloginMaxAttempts ? ReloginDecision::GiveUp
-                                                  : ReloginDecision::NextAttempt;
+                                                   : ReloginDecision::NextAttempt;
 }
 inline constexpr const char* kAutoReloginGaveUp =
     "Auto-reconnect gave up after 10 attempts";
@@ -345,8 +368,12 @@ struct SessionEndPlan {
     bool clearRetainedSecret = true;
     bool cancelAutoRelogin = true;
 };
-inline SessionEndPlan logoutPlan() { return {}; }
-inline SessionEndPlan altSwitchPlan() { return {}; }
+inline SessionEndPlan logoutPlan() {
+    return {};
+}
+inline SessionEndPlan altSwitchPlan() {
+    return {};
+}
 
 // --- Self-test ----------------------------------------------------------------
 
@@ -393,11 +420,11 @@ inline int runBackgroundSessionPolicySelfTest() {
     const Presence fg = Presence::Foreground;
     check(shouldNotify(ChatKind::Im, false, bg, true, p));
     check(shouldNotify(ChatKind::ObjectIm, false, bg, true, p));
-    check(!shouldNotify(ChatKind::Local, false, bg, true, p));  // default off
+    check(!shouldNotify(ChatKind::Local, false, bg, true, p)); // default off
     check(!shouldNotify(ChatKind::System, false, bg, true, p));
-    check(!shouldNotify(ChatKind::Im, true, bg, true, p));      // outgoing
-    check(!shouldNotify(ChatKind::Im, false, fg, true, p));     // foreground
-    check(!shouldNotify(ChatKind::Im, false, bg, false, p));    // session dead
+    check(!shouldNotify(ChatKind::Im, true, bg, true, p));   // outgoing
+    check(!shouldNotify(ChatKind::Im, false, fg, true, p));  // foreground
+    check(!shouldNotify(ChatKind::Im, false, bg, false, p)); // session dead
     Prefs localOn = p;
     localOn.notifyLocalChat = true;
     check(shouldNotify(ChatKind::Local, false, bg, true, localOn));
@@ -446,13 +473,13 @@ inline int runBackgroundSessionPolicySelfTest() {
     check(creds.userWantsConnected && creds.effectiveSecret("saved") == "secret");
     creds.clear();
     check(!creds.userWantsConnected && creds.secret.empty());
-    check(creds.effectiveSecret("saved") == "saved");  // saved fallback only
+    check(creds.effectiveSecret("saved") == "saved"); // saved fallback only
 
     // Scheduling gate.
     creds.retain("agni", "Test Resident", "secret");
     check(scheduleAutoRelogin(true, creds, p, false, ""));
-    check(!scheduleAutoRelogin(false, creds, p, false, ""));   // never connected
-    check(!scheduleAutoRelogin(true, creds, p, true, ""));     // already active
+    check(!scheduleAutoRelogin(false, creds, p, false, "")); // never connected
+    check(!scheduleAutoRelogin(true, creds, p, true, ""));   // already active
     Prefs noAuto = p;
     noAuto.autoReconnect = false;
     check(!scheduleAutoRelogin(true, creds, noAuto, false, ""));
@@ -502,4 +529,4 @@ inline int runBackgroundSessionPolicySelfTest() {
     return failures;
 }
 
-}  // namespace linkpoint::background_session
+} // namespace linkpoint::background_session

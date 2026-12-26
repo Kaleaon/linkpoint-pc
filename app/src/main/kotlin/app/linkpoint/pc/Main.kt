@@ -1,9 +1,13 @@
 package app.linkpoint.pc
 
+import app.linkpoint.base.Uuid
+import app.linkpoint.base.systemLanguage
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.audio.Listener
 import app.linkpoint.core.audio.SoundFetcher
 import app.linkpoint.core.audio.SoundScene
+import app.linkpoint.core.i18n.LanguagePreference
+import app.linkpoint.core.i18n.LanguageResolver
 import app.linkpoint.core.im.ChatHistoryProtocol
 import app.linkpoint.core.login.Grid
 import app.linkpoint.core.login.JoinFlow
@@ -11,10 +15,9 @@ import app.linkpoint.core.login.LoginClient
 import app.linkpoint.core.login.LoginFailure
 import app.linkpoint.core.login.LoginRequest
 import app.linkpoint.core.login.LoginResult
-import app.linkpoint.core.mode.ViewerMode
-import app.linkpoint.core.render.RenderSettings
 import app.linkpoint.core.macro.MacroSettings
 import app.linkpoint.core.macro.MacroSource
+import app.linkpoint.core.mode.ViewerMode
 import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.ConnectionState
@@ -30,7 +33,7 @@ import app.linkpoint.core.model.ViewerNotice
 import app.linkpoint.core.mute.MuteFlags
 import app.linkpoint.core.names.PeopleHit
 import app.linkpoint.core.net.Http
-import app.linkpoint.core.net.UrlConnectionHttp
+import app.linkpoint.core.render.RenderSettings
 import app.linkpoint.core.scene.Vec3
 import app.linkpoint.core.tools.Ics
 import app.linkpoint.core.voice.VoiceController
@@ -46,6 +49,14 @@ import app.linkpoint.pc.layout.swing.PcExitGuard
 import app.linkpoint.pc.layout.swing.PcSessionMenuBar
 import app.linkpoint.pc.layout.swing.PcSessionShellActions
 import app.linkpoint.pc.layout.swing.PcSessionShortcuts
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Dimension
@@ -62,21 +73,9 @@ import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
-import app.linkpoint.base.Uuid
-import app.linkpoint.base.systemLanguage
-import app.linkpoint.core.i18n.LanguagePreference
-import app.linkpoint.core.i18n.LanguageResolver
 import javax.swing.*
 import javax.swing.text.SimpleAttributeSet
 import javax.swing.text.StyleConstants
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /**
  * Linkpoint PC — Milestone 1+2 bridge app.
@@ -309,7 +308,7 @@ fun diagnosticsSummaryLines(
     "Region: ${regionName.ifBlank { "not connected" }}",
     "Queued bug reports: $pendingReports (crash reports: $pendingCrashes)",
     "Asset cache limit: $cacheLimitMb MB",
-    "Log file: $logFileName (${logBytes} bytes, rotates at 1 MiB)",
+    "Log file: $logFileName ($logBytes bytes, rotates at 1 MiB)",
     "Simulator statistics (ping / packet loss / frame time): NOT CONNECTED — " +
         "the shared core has no SimStats surface yet, so nothing here is estimated.",
     "3D renderer: LWJGL OpenGL (bridge). The Filament/Vulkan renderer belongs to the native shell.",
@@ -619,7 +618,7 @@ fun main(args: Array<String>) {
     }
     // Read startup configuration once and reuse the snapshot across
     // BugReports, update attempt tracking, appearance, and cache setup.
-    var startupConfig = AppConfig.load()
+    val startupConfig = AppConfig.load()
     // Bug reporting (mirror cycle 64, Joe's order Dec 1, 2026): the
     // uncaught handler that captures + queues a report (chaining to
     // AppLog's handler), reloads the on-disk queue, and flushes on a
@@ -641,11 +640,13 @@ fun main(args: Array<String>) {
     // First-run per-user HKCU protocol registration (Windows only): claim
     // unclaimed secondlife://, sl://, and hop:// handlers without admin
     // rights, never overwriting another viewer's existing registration.
-    if (RegExeRegistryBackend.isWindows && !startupConfig.protocolAutoRegisterDone) {
-        val regResult = runCatching { PcProtocolRegistrar.registerUnclaimed() }.getOrNull()
-        if (regResult != null) AppLog.info("protocol: first-run — ${regResult.message}")
-        startupConfig = startupConfig.copy(protocolAutoRegisterDone = true)
-        runCatching { startupConfig.save() }
+    // Dispatched off the main thread so LoginWindow opens immediately.
+    if (JnaWindowsRegistryBackend.isWindows && !startupConfig.protocolAutoRegisterDone) {
+        appScope.launch(Dispatchers.IO) {
+            val regResult = runCatching { PcProtocolRegistrar.registerUnclaimed() }.getOrNull()
+            if (regResult != null) AppLog.info("protocol: first-run — ${regResult.message}")
+            runCatching { AppConfig.load().copy(protocolAutoRegisterDone = true).save() }
+        }
     }
     val startupA11y = AccessibilityStore.loadSettings(startupConfig.gridKey, startupConfig.username)
     PcUiFontScale.currentScale = startupA11y.textScale
@@ -1452,7 +1453,7 @@ class LoginWindow(
                 }
             }
             frame.layeredPane.add(crtOverlay, JLayeredPane.PALETTE_LAYER)
-            crtOverlay!!.setBounds(0, 0, frame.layeredPane.width, frame.layeredPane.height)
+            crtOverlay.setBounds(0, 0, frame.layeredPane.width, frame.layeredPane.height)
             frame.layeredPane.revalidate()
             frame.layeredPane.repaint()
         }
@@ -3033,8 +3034,8 @@ class SessionWindow(
 
     // Per-user Windows HKCU protocol registration controls (Settings tab).
     private val protocolStatusLabel = JLabel(" ")
-    private val protocolRegisterButton = JButton("Register / Re-register")
-    private val protocolUnregisterButton = JButton("Unregister")
+    private val protocolRegisterButton = JButton("Register / Re-register").apply { isEnabled = false }
+    private val protocolUnregisterButton = JButton("Unregister").apply { isEnabled = false }
 
     // Text mode tab (U-60): the object/landmark/gesture verb UI —
     // created in show().
@@ -4895,16 +4896,44 @@ class SessionWindow(
         // ---- Advanced and Cache: SLurl protocol handlers (HKCU) ----
         refreshProtocolStatus()
         protocolRegisterButton.addActionListener {
-            val res = PcProtocolRegistrar.registerAll()
-            AppLog.info("protocol ui register: ${res.message}")
-            runCatching { AppConfig.load().copy(protocolAutoRegisterDone = true).save() }
-            refreshProtocolStatus(res.message)
+            protocolRegisterButton.isEnabled = false
+            protocolUnregisterButton.isEnabled = false
+            sessionScope.launch(Dispatchers.IO) {
+                val res = runCatching { PcProtocolRegistrar.registerAll() }.getOrElse { e ->
+                    AppLog.error("protocol ui register failed", e)
+                    PcProtocolOpResult(
+                        ok = false,
+                        affectedSchemes = emptyList(),
+                        message = "Failed to register protocol handlers.",
+                    )
+                }
+                AppLog.info("protocol ui register: ${res.message}")
+                runCatching { AppConfig.load().copy(protocolAutoRegisterDone = true).save() }
+                val report = runCatching { PcProtocolRegistrar.inspectStatus() }.getOrNull()
+                SwingUtilities.invokeLater {
+                    applyProtocolStatusOnEdt(report, res.message)
+                }
+            }
         }
         protocolUnregisterButton.addActionListener {
-            val res = PcProtocolRegistrar.unregisterOwned()
-            AppLog.info("protocol ui unregister: ${res.message}")
-            runCatching { AppConfig.load().copy(protocolAutoRegisterDone = true).save() }
-            refreshProtocolStatus(res.message)
+            protocolRegisterButton.isEnabled = false
+            protocolUnregisterButton.isEnabled = false
+            sessionScope.launch(Dispatchers.IO) {
+                val res = runCatching { PcProtocolRegistrar.unregisterOwned() }.getOrElse { e ->
+                    AppLog.error("protocol ui unregister failed", e)
+                    PcProtocolOpResult(
+                        ok = false,
+                        affectedSchemes = emptyList(),
+                        message = "Failed to unregister protocol handlers.",
+                    )
+                }
+                AppLog.info("protocol ui unregister: ${res.message}")
+                runCatching { AppConfig.load().copy(protocolAutoRegisterDone = true).save() }
+                val report = runCatching { PcProtocolRegistrar.inspectStatus() }.getOrNull()
+                SwingUtilities.invokeLater {
+                    applyProtocolStatusOnEdt(report, res.message)
+                }
+            }
         }
         val protocolButtonsRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
             add(protocolRegisterButton)
@@ -6657,14 +6686,34 @@ class SessionWindow(
     }
 
     private fun refreshProtocolStatus(overrideMessage: String? = null) {
-        val report = PcProtocolRegistrar.inspectStatus()
-        protocolStatusLabel.text = if (overrideMessage != null) {
-            "Status: ${report.summaryLine()} ($overrideMessage)"
-        } else {
-            "Status: ${report.summaryLine()}"
+        sessionScope.launch(Dispatchers.IO) {
+            val report = runCatching { PcProtocolRegistrar.inspectStatus() }.getOrNull()
+            SwingUtilities.invokeLater {
+                applyProtocolStatusOnEdt(report, overrideMessage)
+            }
         }
-        protocolRegisterButton.isEnabled = report.supportedOnOs
-        protocolUnregisterButton.isEnabled = report.supportedOnOs
+    }
+
+    private fun applyProtocolStatusOnEdt(
+        report: PcProtocolStatusReport?,
+        overrideMessage: String? = null,
+    ) {
+        if (report != null) {
+            protocolStatusLabel.text = if (overrideMessage != null) {
+                "Status: ${report.summaryLine()} ($overrideMessage)"
+            } else {
+                "Status: ${report.summaryLine()}"
+            }
+            protocolRegisterButton.isEnabled = report.supportedOnOs
+            protocolUnregisterButton.isEnabled = report.supportedOnOs
+        } else {
+            if (overrideMessage != null) {
+                protocolStatusLabel.text = "Status: $overrideMessage"
+            }
+            val supported = JnaWindowsRegistryBackend.isWindows
+            protocolRegisterButton.isEnabled = supported
+            protocolUnregisterButton.isEnabled = supported
+        }
     }
 
     /**
@@ -6736,13 +6785,9 @@ class SessionWindow(
         }
     }
 
-    /** Route any [PcMoreScreen] (including [PcMoreScreen.GESTURES]) to its desktop panel. */
+    /** Route any [PcMoreScreen] to its canonical desktop panel. */
     fun selectMoreScreen(screen: PcMoreScreen) {
-        val targetPanelId = when (screen) {
-            PcMoreScreen.GESTURES -> "gestures"
-            else -> PcMoreScreenRoute.panelIdFor(screen)
-        }
-        selectSessionPanel(targetPanelId)
+        selectSessionPanel(screen.panelId)
     }
 
     private fun selectSessionPanel(id: String) {
@@ -7112,6 +7157,7 @@ class SessionWindow(
                     if (state == ConnectionState.DISCONNECTED) {
                         statusLabel.announceError("Disconnected.", assertive = true)
                     } else {
+                        @Suppress("REDUNDANT_ELSE_IN_WHEN")
                         statusLabel.text = when (state) {
                             ConnectionState.CONNECTED -> "Connected."
                             ConnectionState.CONNECTING -> "Connecting to the region…"
@@ -9531,10 +9577,10 @@ class SessionWindow(
         cachedProps: app.linkpoint.core.scene.ObjectProperties?,
     ) {
         val existing = cachedProps ?: session.propertiesStore[fullId]
-        val hasMetadata = existing != null &&
+        if (existing != null &&
             existing.name.isNotBlank() &&
             (existing.ownerId != Uuid.ZERO || existing.groupId != Uuid.ZERO)
-        if (hasMetadata && existing != null) {
+        ) {
             openPaymentDialog(
                 PcPaymentTarget.InWorldObject(
                     id = fullId,

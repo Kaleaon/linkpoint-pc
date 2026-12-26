@@ -379,9 +379,9 @@ object DefaultTeleportDestinationResolver : TeleportDestinationResolver {
         if (sim.isEmpty()) {
             return TeleportResolution.Unavailable("This pick does not include a region name.")
         }
-        val lx = (((detail.posGlobal.x.toDouble() % 256.0) + 256.0) % 256.0).toInt()
+        val lx = (((detail.posGlobal.x % 256.0) + 256.0) % 256.0).toInt()
             .coerceIn(PcSlurlParser.MIN_XY, PcSlurlParser.MAX_XY)
-        val ly = (((detail.posGlobal.y.toDouble() % 256.0) + 256.0) % 256.0).toInt()
+        val ly = (((detail.posGlobal.y % 256.0) + 256.0) % 256.0).toInt()
             .coerceIn(PcSlurlParser.MIN_XY, PcSlurlParser.MAX_XY)
         val lz = detail.posGlobal.z.toInt().coerceIn(PcSlurlParser.MIN_Z, PcSlurlParser.MAX_Z)
         return TeleportResolution.Target(

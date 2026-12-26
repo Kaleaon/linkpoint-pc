@@ -48,6 +48,7 @@ class ConnectionRecoveryController {
 
     @Synchronized
     fun onConnectionState(connectionState: ConnectionState): ConnectionBannerState {
+        @Suppress("REDUNDANT_ELSE_IN_WHEN")
         state = when (connectionState) {
             ConnectionState.CONNECTED -> {
                 loggingOut = false

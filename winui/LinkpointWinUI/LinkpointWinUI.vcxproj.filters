@@ -175,9 +175,6 @@
     <PRIResource Include="..\Strings\ja\Resources.resw">
       <Filter>Resource Files</Filter>
     </PRIResource>
-    <Midl Include="App.idl">
-      <Filter>Source Files</Filter>
-    </Midl>
     <Midl Include="MainWindow.idl">
       <Filter>Source Files</Filter>
     </Midl>

@@ -6,6 +6,8 @@ import app.linkpoint.core.mute.MuteType
 import app.linkpoint.core.scene.ObjectProperties
 import app.linkpoint.core.scene.SimObject
 import app.linkpoint.core.scene.Vec3
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import java.awt.BorderLayout
 import java.awt.FlowLayout
 import java.util.Locale
@@ -21,8 +23,6 @@ import javax.swing.JScrollPane
 import javax.swing.JTextField
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 
 /** One selectable row in [PcObjectsPanel]. */
 data class PcObjectRow(

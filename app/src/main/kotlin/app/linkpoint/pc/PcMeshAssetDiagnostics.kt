@@ -466,7 +466,7 @@ object PcMeshAssetDiagnostics {
         appendLine()
         for (r in summary.reports.take(40)) {
             val statusTag = if (r.isHealthy) "OK" else "FLAGGED (${r.anomalies.joinToString { it.label }})"
-            appendLine("## [${statusTag}] ${r.name}")
+            appendLine("## [$statusTag] ${r.name}")
             appendLine("- **Asset ID:** `${r.assetId}` · **Type:** ${r.sourceKind.label} · **LOD:** `${r.lod}`")
             appendLine(
                 "- **Geometry:** ${r.faceReports.size} face(s), ${r.totalVertices} vertices, ${r.totalTriangles} triangles · " +

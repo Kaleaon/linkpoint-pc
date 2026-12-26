@@ -7,33 +7,33 @@ winui/LinkpointWinUI/LocalizationCatalogPolicy.h (Android PR #115 guardrail).
 Usage:
   python3 tools/check-swing-localization-coverage.py [--min-coverage 0.95] [--verbose]
 """
+
 import argparse
+import importlib.util
 import re
 import sys
 from pathlib import Path
+from types import ModuleType
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PC_SRC_DIR = REPO_ROOT / "app" / "src" / "main" / "kotlin" / "app" / "linkpoint" / "pc"
 
-EXEMPT_EXACT_TOKENS = {
-    "L$", "FPS", "HUD", "GLES", "PBR", "UUID", "SLURL",
-    "MCP", "AO", "RLVa", "EEP", "BOM", "LSL", "LOD",
-    "VRAM", "RGB", "XYZ", "X", "Y", "Z", "W", "2D", "3D",
-    "360°", "UI", "IM", "ID", "IP", "URL", "HTTP",
-    "HTTPS", "UDP", "TCP", "DNS", "API", "JSON", "GLSL",
-    "GLB", "DAE", "PNG", "JPEG", "J2K", "WAV", "OGG",
-    "BVH", "ANIM", "COLLADA", "glTF", "MFA", "TOTP",
-    "1x", "2x", "4x", "MS", "KB", "MB", "GB", "Hz", "dB",
-    "m", "km", "s", "A", "B", "C", "D", "L1", "L2", "R1",
-    "R2", "LB", "RB", "LT", "RT", "D-Pad", "L3", "R3",
-    "Start", "Select", "Linkpoint", "OpenGL", "WebRTC",
-    "SL", "OK", "UTC", "FOV", "DOF", "HDR", "RGB", "HSV",
-}
 
-EXEMPT_UNITS = {
-    "m", "s", "ms", "px", "dp", "KB", "MB", "GB", "FPS",
-    "Hz", "dB", "x", "X", "Y", "Z", "L", "deg",
-}
+def _load_guardrail_common() -> ModuleType:
+    module_path = REPO_ROOT / "tools" / "localization_guardrail_common.py"
+    spec = importlib.util.spec_from_file_location("localization_guardrail_common", module_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Unable to load shared localization helper from {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_GUARDRAIL_COMMON = _load_guardrail_common()
+EXEMPT_EXACT_TOKENS = _GUARDRAIL_COMMON.load_exempt_tokens("swing")
+EXEMPT_UNITS = _GUARDRAIL_COMMON.load_exempt_units("swing")
+strip_c_style_comments = _GUARDRAIL_COMMON.strip_c_style_comments
 
 LOCALIZED_CALL_RE = re.compile(
     r"\b(?:PcStrings\.(?:base|shell|plural|desktop|desktopFmt|resolve)|StringsTable\.text)\s*\("
@@ -48,46 +48,6 @@ INTERP_RE = re.compile(r"\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*")
 WORD_RE = re.compile(r"[A-Za-z]+")
 
 
-def strip_comments(source: str) -> str:
-    # Remove /* ... */ block comments and // line comments (outside strings).
-    out = []
-    i = 0
-    n = len(source)
-    in_str = False
-    while i < n:
-        c = source[i]
-        if in_str:
-            out.append(c)
-            if c == "\\" and i + 1 < n:
-                out.append(source[i + 1])
-                i += 2
-                continue
-            if c == '"':
-                in_str = False
-            i += 1
-            continue
-        if c == '"':
-            in_str = True
-            out.append(c)
-            i += 1
-            continue
-        if c == "/" and i + 1 < n and source[i + 1] == "/":
-            while i < n and source[i] != "\n":
-                i += 1
-            continue
-        if c == "/" and i + 1 < n and source[i + 1] == "*":
-            i += 2
-            while i + 1 < n and not (source[i] == "*" and source[i + 1] == "/"):
-                if source[i] == "\n":
-                    out.append("\n")
-                i += 1
-            i += 2
-            continue
-        out.append(c)
-        i += 1
-    return "".join(out)
-
-
 def is_non_exempt_english_literal(raw_literal: str) -> bool:
     has_interp = bool(INTERP_RE.search(raw_literal))
     literal_only = INTERP_RE.sub(" ", raw_literal).strip()
@@ -98,9 +58,7 @@ def is_non_exempt_english_literal(raw_literal: str) -> bool:
     words = WORD_RE.findall(literal_only)
     if not words:
         return False
-    if has_interp and all(w in EXEMPT_UNITS for w in words):
-        return False
-    return True
+    return not (has_interp and all(w in EXEMPT_UNITS for w in words))
 
 
 def scan_directory(src_dir: Path, verbose: bool = False):
@@ -115,7 +73,7 @@ def scan_directory(src_dir: Path, verbose: bool = False):
         if "javax.swing" not in raw:
             continue
         swing_files += 1
-        cleaned = strip_comments(raw)
+        cleaned = strip_c_style_comments(raw, track_single_quotes=False)
         loc_count = len(LOCALIZED_CALL_RE.findall(cleaned))
         hardcoded = []
         for m in WIDGET_LITERAL_RE.finditer(cleaned):
@@ -146,15 +104,13 @@ def main(argv) -> int:
     if args.verbose or cov < args.min_coverage:
         for h_cnt, l_cnt, rel, samples in sorted(per_file, reverse=True):
             if h_cnt > 0 or args.verbose:
-                print(f"  {rel}: localized={l_cnt}, hardcoded={h_cnt}"
-                      + (f" (e.g. {samples[:3]})" if samples else ""))
+                print(f"  {rel}: localized={l_cnt}, hardcoded={h_cnt}" + (f" (e.g. {samples[:3]})" if samples else ""))
     if swing_files < 20:
         print(f"FAIL: expected at least 20 Swing UI files, found {swing_files}", file=sys.stderr)
         return 1
     if cov < args.min_coverage:
         print(
-            f"FAIL: Swing localization coverage {cov * 100:.2f}% is below "
-            f"required {args.min_coverage * 100:.1f}%",
+            f"FAIL: Swing localization coverage {cov * 100:.2f}% is below required {args.min_coverage * 100:.1f}%",
             file=sys.stderr,
         )
         return 1

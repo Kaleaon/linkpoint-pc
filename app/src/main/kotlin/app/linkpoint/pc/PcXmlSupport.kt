@@ -1,5 +1,9 @@
 package app.linkpoint.pc
 
+import org.w3c.dom.Document
+import org.w3c.dom.Element
+import org.w3c.dom.Node
+import org.xml.sax.SAXParseException
 import java.io.ByteArrayInputStream
 import javax.xml.parsers.DocumentBuilder
 import javax.xml.parsers.DocumentBuilderFactory
@@ -8,10 +12,6 @@ import javax.xml.stream.XMLStreamConstants
 import javax.xml.stream.XMLStreamException
 import javax.xml.stream.XMLStreamReader
 import javax.xml.stream.util.StreamReaderDelegate
-import org.w3c.dom.Document
-import org.w3c.dom.Element
-import org.w3c.dom.Node
-import org.xml.sax.SAXParseException
 
 /**
  * Shared XXE-hardened DOM parsing, child-element traversal, and XML

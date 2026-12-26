@@ -9,6 +9,12 @@ import app.linkpoint.core.model.InventoryState
 import app.linkpoint.core.net.Messages
 import app.linkpoint.core.net.WearableEntry
 import app.linkpoint.core.scene.AvatarAttachment
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Dimension
@@ -23,12 +29,6 @@ import javax.swing.JScrollPane
 import javax.swing.JSplitPane
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 
 /**
  * Interactive Outfits & Wearables controller + Swing panel (O4 parity).
@@ -336,7 +336,7 @@ suspend fun ViewerSession.wearOutfitFolder(folderId: Uuid, replace: Boolean): St
     } else if (plan.attachmentsToDetach.isNotEmpty()) {
         for (att in plan.attachmentsToDetach) {
             when {
-                att.itemId != null -> detachAttachment(att.itemId!!)
+                att.itemId != null -> detachAttachment(att.itemId)
                 att.objectLocalId != 0L -> detachObject(att.objectLocalId)
             }
         }
@@ -379,7 +379,7 @@ fun ViewerSession.detachInventoryItem(item: InventoryItem): String {
             val self = selfId
             val att = self?.let { attachments.attachmentsFor(it).values.firstOrNull { a -> a.itemId == item.id } }
             when {
-                att?.itemId != null -> detachAttachment(att.itemId!!)
+                att?.itemId != null -> detachAttachment(att.itemId)
                 att != null && att.objectLocalId != 0L -> detachObject(att.objectLocalId)
                 else -> detachAttachment(item.id)
             }
@@ -401,7 +401,7 @@ fun ViewerSession.detachWornEntry(entry: PcWornEntry): String {
         is PcWornEntry.Attachment -> {
             val att = entry.attachment
             when {
-                att.itemId != null -> detachAttachment(att.itemId!!)
+                att.itemId != null -> detachAttachment(att.itemId)
                 att.objectLocalId != 0L -> detachObject(att.objectLocalId)
                 else -> error("Attachment \"${entry.displayName}\" has neither an item ID nor a scene local ID.")
             }

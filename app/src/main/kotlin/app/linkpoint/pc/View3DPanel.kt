@@ -11,6 +11,17 @@ import app.linkpoint.core.scene.CameraState
 import app.linkpoint.core.scene.ObjectProperties
 import app.linkpoint.core.scene.SculptFetcher
 import app.linkpoint.core.scene.Vec3
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import org.lwjgl.BufferUtils
+import org.lwjgl.opengl.GL
+import org.lwjgl.opengl.GL11
+import org.lwjgl.opengl.GL15
+import org.lwjgl.opengl.GL21
+import org.lwjgl.opengl.awt.AWTGLCanvas
+import org.lwjgl.opengl.awt.GLData
 import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.FlowLayout
@@ -23,6 +34,7 @@ import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.MouseWheelEvent
+import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -41,13 +53,249 @@ import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import org.lwjgl.opengl.GL
-import org.lwjgl.opengl.awt.AWTGLCanvas
-import org.lwjgl.opengl.awt.GLData
+
+/**
+ * Abstraction over OpenGL pixel-pack-buffer and synchronous readback calls so
+ * [PcSnapshotReadback] can be verified headlessly in [SelfTest] without a GL context.
+ */
+internal interface PcSnapshotGlOps {
+    fun isPboSupported(): Boolean
+    fun genBuffer(): Int
+    fun deleteBuffer(bufferId: Int)
+    fun bindPixelPackBuffer(bufferId: Int)
+    fun allocatePixelPackBuffer(byteCount: Int)
+    fun setPackAlignmentOne()
+    fun readPixelsAsyncToBoundPbo(width: Int, height: Int)
+    fun mapBoundPboReadOnly(): ByteBuffer?
+    fun unmapBoundPbo(): Boolean
+    fun readPixelsSync(width: Int, height: Int, dst: ByteBuffer)
+}
+
+internal object LwjglSnapshotGlOps : PcSnapshotGlOps {
+    override fun isPboSupported(): Boolean =
+        runCatching { GL.getCapabilities().OpenGL21 }.getOrDefault(false)
+
+    override fun genBuffer(): Int = GL15.glGenBuffers()
+
+    override fun deleteBuffer(bufferId: Int) {
+        GL15.glDeleteBuffers(bufferId)
+    }
+
+    override fun bindPixelPackBuffer(bufferId: Int) {
+        GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, bufferId)
+    }
+
+    override fun allocatePixelPackBuffer(byteCount: Int) {
+        GL15.glBufferData(GL21.GL_PIXEL_PACK_BUFFER, byteCount.toLong(), GL15.GL_STREAM_READ)
+    }
+
+    override fun setPackAlignmentOne() {
+        GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 1)
+    }
+
+    override fun readPixelsAsyncToBoundPbo(width: Int, height: Int) {
+        GL11.glReadPixels(0, 0, width, height, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, 0L)
+    }
+
+    override fun mapBoundPboReadOnly(): ByteBuffer? =
+        GL15.glMapBuffer(GL21.GL_PIXEL_PACK_BUFFER, GL15.GL_READ_ONLY)
+
+    override fun unmapBoundPbo(): Boolean =
+        GL15.glUnmapBuffer(GL21.GL_PIXEL_PACK_BUFFER)
+
+    override fun readPixelsSync(width: Int, height: Int, dst: ByteBuffer) {
+        GL11.glReadPixels(0, 0, width, height, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, dst)
+    }
+}
+
+/**
+ * Asynchronous OpenGL Pixel Pack Buffer (`GL_PIXEL_PACK_BUFFER`) snapshot readback controller.
+ *
+ * Initiates a non-blocking DMA transfer on frame N and maps/copies the pixel buffer on
+ * frame N+1 before any viewport resize affects the PBO allocation. Falls back cleanly to
+ * synchronous `GL11.glReadPixels` using a reusable direct [ByteBuffer] when PBOs are
+ * unavailable, mapping fails, or the canvas is stopping.
+ */
+internal class PcSnapshotReadback(
+    private val gl: PcSnapshotGlOps = LwjglSnapshotGlOps,
+) {
+    internal class InFlightCapture(
+        val width: Int,
+        val height: Int,
+        val byteCount: Int,
+        val includeHud: Boolean,
+        val onResult: (Result<PcCapturedSnapshot>) -> Unit,
+    )
+
+    var pboId: Int = 0
+        private set
+    var pboCapacityBytes: Int = 0
+        private set
+    var pboFallbackActive: Boolean = false
+        private set
+    internal var syncReadBuffer: ByteBuffer? = null
+        private set
+    private var inFlight: InFlightCapture? = null
+
+    val hasInFlightCapture: Boolean
+        get() = inFlight != null
+
+    /** Forget stale GL handles when a new context is created without calling `glDeleteBuffers`. */
+    fun onContextCreated() {
+        val stale = inFlight
+        inFlight = null
+        pboId = 0
+        pboCapacityBytes = 0
+        pboFallbackActive = false
+        stale?.onResult(Result.failure(IllegalStateException("OpenGL context recreated during snapshot readback.")))
+    }
+
+    /**
+     * Complete an in-flight PBO readback initiated on the previous frame (N -> N+1).
+     * Returns the failed [InFlightCapture] only when PBO mapping failed so the caller
+     * can retry synchronously on the current frame; otherwise returns `null`.
+     */
+    fun completeInFlightIfAny(): InFlightCapture? {
+        val pending = inFlight ?: return null
+        inFlight = null
+        if (pboId == 0) {
+            pboFallbackActive = true
+            return pending
+        }
+        return try {
+            gl.bindPixelPackBuffer(pboId)
+            val mapped = try {
+                gl.mapBoundPboReadOnly()
+            } catch (_: Throwable) {
+                null
+            }
+            if (mapped != null && mapped.remaining() >= pending.byteCount) {
+                val bytes = ByteArray(pending.byteCount)
+                mapped.get(bytes)
+                runCatching { gl.unmapBoundPbo() }
+                pending.onResult(
+                    Result.success(
+                        PcCapturedSnapshot(
+                            rgbaBottomUp = bytes,
+                            width = pending.width,
+                            height = pending.height,
+                            includeHud = pending.includeHud,
+                        ),
+                    ),
+                )
+                null
+            } else {
+                if (mapped != null) {
+                    runCatching { gl.unmapBoundPbo() }
+                }
+                pboFallbackActive = true
+                pending
+            }
+        } catch (_: Throwable) {
+            pboFallbackActive = true
+            pending
+        } finally {
+            runCatching { gl.bindPixelPackBuffer(0) }
+        }
+    }
+
+    /**
+     * Initiate a snapshot capture for the just-rendered [width] x [height] frame.
+     * Uses asynchronous PBO transfer when supported and not [stopping]; otherwise falls back
+     * immediately to synchronous `glReadPixels` using a reusable direct [ByteBuffer].
+     */
+    fun captureFrame(
+        width: Int,
+        height: Int,
+        includeHud: Boolean,
+        stopping: Boolean,
+        onResult: (Result<PcCapturedSnapshot>) -> Unit,
+    ) {
+        val byteCount = width * height * 4
+        if (!stopping && !pboFallbackActive && gl.isPboSupported()) {
+            val startedAsync = try {
+                if (pboId == 0) {
+                    pboId = gl.genBuffer()
+                }
+                if (pboId == 0) {
+                    pboFallbackActive = true
+                    false
+                } else {
+                    gl.bindPixelPackBuffer(pboId)
+                    try {
+                        if (pboCapacityBytes != byteCount) {
+                            gl.allocatePixelPackBuffer(byteCount)
+                            pboCapacityBytes = byteCount
+                        }
+                        gl.setPackAlignmentOne()
+                        gl.readPixelsAsyncToBoundPbo(width, height)
+                    } finally {
+                        gl.bindPixelPackBuffer(0)
+                    }
+                    inFlight = InFlightCapture(
+                        width = width,
+                        height = height,
+                        byteCount = byteCount,
+                        includeHud = includeHud,
+                        onResult = onResult,
+                    )
+                    true
+                }
+            } catch (_: Throwable) {
+                pboFallbackActive = true
+                false
+            }
+            if (startedAsync) return
+        }
+        captureSync(width, height, byteCount, includeHud, onResult)
+    }
+
+    private fun captureSync(
+        width: Int,
+        height: Int,
+        byteCount: Int,
+        includeHud: Boolean,
+        onResult: (Result<PcCapturedSnapshot>) -> Unit,
+    ) {
+        val capture = runCatching {
+            val existing = syncReadBuffer
+            val buf = if (existing != null && existing.capacity() >= byteCount) {
+                existing.clear()
+                existing.limit(byteCount)
+                existing
+            } else {
+                BufferUtils.createByteBuffer(byteCount).also { syncReadBuffer = it }
+            }
+            gl.setPackAlignmentOne()
+            gl.readPixelsSync(width, height, buf)
+            val bytes = ByteArray(byteCount)
+            buf.position(0)
+            buf.get(bytes)
+            PcCapturedSnapshot(
+                rgbaBottomUp = bytes,
+                width = width,
+                height = height,
+                includeHud = includeHud,
+            )
+        }
+        onResult(capture)
+    }
+
+    /**
+     * Release the OpenGL PBO handle and complete/fail any in-flight capture.
+     * MUST only be called while the GL context is current.
+     */
+    fun releaseGlResources() {
+        val retry = completeInFlightIfAny()
+        retry?.onResult(Result.failure(IllegalStateException("3D canvas disposed before snapshot readback completed.")))
+        if (pboId != 0) {
+            runCatching { gl.deleteBuffer(pboId) }
+            pboId = 0
+        }
+        pboCapacityBytes = 0
+        syncReadBuffer = null
+    }
+}
 
 /**
  * Run [block] at most once, ever; later calls do nothing and return
@@ -495,6 +743,7 @@ class View3DPanel(
     )
 
     private val pendingSnapshot = java.util.concurrent.atomic.AtomicReference<PendingSnapshotRequest?>(null)
+    private val snapshotReadback = PcSnapshotReadback()
 
     /** Wired by Main: focus the local chat composer and engage text-input focus gate. */
     var onFocusChat: (() -> Unit)? = null
@@ -857,48 +1106,51 @@ class View3DPanel(
 
     private val swapInterval = 1
 
-    private val canvas: AWTGLCanvas = object : AWTGLCanvas(GLData().apply { swapInterval = this@View3DPanel.swapInterval }) {
+    private val canvas: AWTGLCanvas = object : AWTGLCanvas(
+        GLData().apply {
+            majorVersion = 3
+            minorVersion = 3
+            profile = GLData.Profile.CORE
+            forwardCompatible = true
+            depthSize = 24
+            swapInterval = this@View3DPanel.swapInterval
+        },
+    ) {
         private val disposeOnce = OnceOnly()
 
         override fun initGL() {
             GL.createCapabilities()
             glSurfaceCreated = true
+            snapshotReadback.onContextCreated()
             renderer.init()
         }
 
         override fun paintGL() {
             val w = framebufferWidth.coerceAtLeast(1)
             val h = framebufferHeight.coerceAtLeast(1)
+            // Complete any PBO transfer initiated on the previous frame before resizing or starting a new one.
+            val retrySync = snapshotReadback.completeInFlightIfAny()
             val snapReq = pendingSnapshot.getAndSet(null)
+            val effectiveReq = snapReq ?: retrySync?.let { PendingSnapshotRequest(it.includeHud, it.onResult) }
+            if (snapReq != null && retrySync != null) {
+                retrySync.onResult(Result.failure(IllegalStateException("Snapshot request superseded by a newer capture.")))
+            }
             renderer.frame(
                 session = session,
                 camera = camera,
                 width = w,
                 height = h,
-                includeHudOverride = snapReq?.includeHud,
-                forceRender = snapReq != null,
+                includeHudOverride = effectiveReq?.includeHud,
+                forceRender = effectiveReq != null,
             )
-            if (snapReq != null) {
-                val capture = runCatching {
-                    val byteCount = w * h * 4
-                    val buf = org.lwjgl.BufferUtils.createByteBuffer(byteCount)
-                    org.lwjgl.opengl.GL11.glPixelStorei(org.lwjgl.opengl.GL11.GL_PACK_ALIGNMENT, 1)
-                    org.lwjgl.opengl.GL11.glReadPixels(
-                        0, 0, w, h,
-                        org.lwjgl.opengl.GL11.GL_RGBA,
-                        org.lwjgl.opengl.GL11.GL_UNSIGNED_BYTE,
-                        buf,
-                    )
-                    val bytes = ByteArray(byteCount)
-                    buf.get(bytes)
-                    PcCapturedSnapshot(
-                        rgbaBottomUp = bytes,
-                        width = w,
-                        height = h,
-                        includeHud = snapReq.includeHud,
-                    )
-                }
-                snapReq.onResult(capture)
+            if (effectiveReq != null) {
+                snapshotReadback.captureFrame(
+                    width = w,
+                    height = h,
+                    includeHud = effectiveReq.includeHud,
+                    stopping = !running,
+                    onResult = effectiveReq.onResult,
+                )
             }
         }
 
@@ -924,7 +1176,12 @@ class View3DPanel(
         override fun disposeCanvas() {
             disposeOnce.run {
                 if (shouldFreeGlSurface(glSurfaceCreated, isDisplayable)) {
-                    runCatching { runInContext { renderer.releasePostProcessResources() } }
+                    runCatching {
+                        runInContext {
+                            snapshotReadback.releaseGlResources()
+                            renderer.releasePostProcessResources()
+                        }
+                    }
                     runCatching { super.disposeCanvas() }
                 } else {
                     AppLog.info(
@@ -1868,11 +2125,9 @@ class View3DPanel(
                 isEnabled = avail.canRestore
                 toolTipText = if (avail.canRestore) null else missingIdTip
                 addActionListener {
-                    fullId?.let { id ->
-                        session.underender(id)
-                        onObjectVisibilityChanged?.invoke()
-                        onStatusMessage?.invoke("Restored $objName.")
-                    }
+                    session.underender(fullId)
+                    onObjectVisibilityChanged?.invoke()
+                    onStatusMessage?.invoke("Restored $objName.")
                 }
             })
         } else {
@@ -2491,6 +2746,9 @@ class View3DPanel(
         joystickSink.release(locomotionCoordinator.isFlying) { dispatch -> dispatchMovement(dispatch) }
         val thread = renderThread
         renderThread = null
+        pendingSnapshot.getAndSet(null)?.onResult(
+            Result.failure(IllegalStateException("3D viewport stopped before snapshot capture completed.")),
+        )
         if (thread != null) {
             // The interrupt is the loop's normal stop signal (its sleeps
             // read it as "exit quietly" via sleepUnlessStopped). Wait

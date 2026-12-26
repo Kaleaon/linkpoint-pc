@@ -210,7 +210,9 @@ struct VisionSphereState {
         return std::clamp(vMin + (vMax - vMin) * t, 0.0f, 0.94f);
     }
 };
-inline VisionSphereState inactiveSphere() { return VisionSphereState{}; }
+inline VisionSphereState inactiveSphere() {
+    return VisionSphereState{};
+}
 
 // Radial overlay geometry (WorldScreen): non-hit-test layer.
 struct SphereOverlay {
@@ -1077,7 +1079,9 @@ class Engine {
 };
 
 // CameraRig distance clamp contract.
-enum class CameraMode { Orbit, Mouselook, Focus };
+enum class CameraMode { Orbit,
+                        Mouselook,
+                        Focus };
 struct CameraDistanceClamp {
     float distance = 7.5f;
     CameraMode mode = CameraMode::Orbit;
@@ -1133,7 +1137,9 @@ struct CameraDistanceClamp {
 };
 
 // Session/UI gate helpers (desktop translation).
-inline bool isHudPoint(int point) { return point >= 31 && point <= 38; }
+inline bool isHudPoint(int point) {
+    return point >= 31 && point <= 38;
+}
 inline bool touchBlockedByFartouch(std::optional<float> maxTouchMeters,
                                    float distanceMeters,
                                    bool hudOrSelfAttached,
@@ -1352,7 +1358,7 @@ inline SelfTestResult rlvaSelfTest() {
                                "setsphere_valuemax:0.8=force,"
                                "setsphere_tint:0.2/0.3/0.4=force,"
                                "setsphere_mode:9=force");
-    check(!s.visionSphereState().active);  // params alone do not activate
+    check(!s.visionSphereState().active); // params alone do not activate
     s.processCommand("o1", "", "@setsphere=n");
     VisionSphereState sphere = s.visionSphereState();
     check(sphere.active && sphere.mode == 2);
@@ -1390,13 +1396,17 @@ inline SelfTestResult rlvaSelfTest() {
     Inventory inv;
     inv.rootId = "root";
     inv.folders = {
-        {"rlv", "root", "#RLV"},       {"outfits", "rlv", "Outfits"},
-        {"formal", "outfits", "Formal"}, {"casual", "outfits", "Casual"},
-        {"empty", "rlv", "Empty"},     {"secret", "rlv", ".secret"},
+        {"rlv", "root", "#RLV"},
+        {"outfits", "rlv", "Outfits"},
+        {"formal", "outfits", "Formal"},
+        {"casual", "outfits", "Casual"},
+        {"empty", "rlv", "Empty"},
+        {"secret", "rlv", ".secret"},
         {"hidden", "secret", "Hidden"},
     };
     inv.itemsByFolder["formal"] = {
-        {"i1", "Gown", 5, "i1"}, {"i2", "Hat", 6, "i2"},
+        {"i1", "Gown", 5, "i1"},
+        {"i2", "Hat", 6, "i2"},
         {"i3", "Note", 7, "i3"},
     };
     inv.itemsByFolder["casual"] = {{"link1", "Jeans link", 5, "jeans"}};
@@ -1476,4 +1486,4 @@ inline SelfTestResult rlvaSelfTest() {
     return r;
 }
 
-}  // namespace linkpoint::rlva
+} // namespace linkpoint::rlva
