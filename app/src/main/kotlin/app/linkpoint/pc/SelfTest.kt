@@ -9066,7 +9066,6 @@ object SelfTest {
         runSwingDocumentListenerChecks()
         runPersistenceChecks()
         runRecoverySurfaceChecks()
-        runPrimMeshCacheChecks()
         runRenderLoopModernizationChecks()
         runTeleportNavigationChecks()
         runSettingsTabScrollChecks()
@@ -31322,115 +31321,10 @@ object SelfTest {
                 lockedBeforeClear && unlockedAfterEmergencyClear && relocked && unlockedAfterDisable)
     }
 
-    /** Bounded LRU prim-mesh cache regression checks and 10-frame two-pass
-     *  JVM benchmark (replaces the old 512-entry clear-all primCache). */
-    private fun runPrimMeshCacheChecks() {
-        check("prim cache: default capacity is 3072 and exceeds MAX_DRAWN_OBJECTS",
-            PrimMeshCache.DEFAULT_CAPACITY == 3072 &&
-                PrimMeshCache.DEFAULT_CAPACITY > PcRenderOptimization.MAX_DRAWN_OBJECTS)
-
-        // 1. Two passes (opaque + transparent) of 2,500 unique PrimParams must
-        //    build each shape once and trigger zero evictions at default capacity.
-        val maxDrawn = PcRenderOptimization.MAX_DRAWN_OBJECTS
-        val shapes2500 = List(maxDrawn) { i ->
-            PrimParams(
-                twist = (i % 250) * 0.004f,
-                taperX = (i / 250) * 0.05f,
-            )
-        }
-        val evicted2500 = ArrayList<Int>()
-        val cache2500 = PrimMeshCache<Int> { evicted2500 += it }
-        var builds2500 = 0
-        for (pass in 0 until 2) {
-            for (params in shapes2500) {
-                cache2500.getOrPut(params) { ++builds2500 }
-            }
-        }
-        check("prim cache: two passes of 2,500 unique PrimParams build once each with zero evictions",
-            builds2500 == maxDrawn && cache2500.size == maxDrawn && evicted2500.isEmpty())
-
-        // 2. Single-entry LRU eviction with onEvict and access-order promotion.
-        val a = PrimParams(twist = 0.1f)
-        val b = PrimParams(twist = 0.2f)
-        val c = PrimParams(twist = 0.3f)
-        val d = PrimParams(twist = 0.4f)
-        val e = PrimParams(twist = 0.5f)
-        val evictedLru = ArrayList<Int>()
-        val lru = PrimMeshCache<Int>(maxEntries = 3) { evictedLru += it }
-        lru[a] = 1
-        lru[b] = 2
-        lru[c] = 3
-        // Touch 'a' so it becomes most-recently-used; 'b' is now the eldest.
-        val hitA = lru[a]
-        lru[d] = 4
-        check("prim cache: inserting past capacity evicts only the single LRU entry via onEvict",
-            hitA == 1 && lru.size == 3 && evictedLru == listOf(2) &&
-                lru[b] == null && lru[a] == 1 && lru[c] == 3 && lru[d] == 4)
-        // After reading a, c, d in that order, 'a' is now eldest.
-        lru[e] = 5
-        check("prim cache: subsequent eviction drops only the new LRU entry",
-            lru.size == 3 && evictedLru == listOf(2, 1) &&
-                lru[a] == null && lru[c] == 3 && lru[d] == 4 && lru[e] == 5)
-
-        // 3. Silent clear() drops all entries without invoking onEvict (context rebuild).
-        val evictedBeforeClear = evictedLru.size
-        lru.clear()
-        check("prim cache: silent clear() empties the cache without calling onEvict",
-            lru.size == 0 && lru[c] == null && lru[d] == null && lru[e] == null &&
-                evictedLru.size == evictedBeforeClear)
-
-        // 4. destroy() invokes onEvict for all live entries and empties the cache.
-        val destroyed = ArrayList<Int>()
-        val destroyCache = PrimMeshCache<Int>(maxEntries = 4) { destroyed += it }
-        destroyCache[a] = 10
-        destroyCache[b] = 20
-        destroyCache.destroy()
-        check("prim cache: destroy() frees all live entries via onEvict",
-            destroyCache.size == 0 && destroyed == listOf(10, 20))
-
-        // 5. JVM benchmark: 10 two-pass frames of 1,000 unique PrimParams.
-        val benchCount = PcRenderOptimization.DEFAULT_DRAWN_OBJECTS
-        val benchFrames = 10
-        val benchParams = List(benchCount) { i ->
-            PrimParams(
-                twist = (i % 100) * 0.01f,
-                profileHollow = (i / 100) * 0.05f,
-            )
-        }
-        var benchBuilds = 0
-        var benchAllocated = 0
-        var benchFreed = 0
-        val benchCache = PrimMeshCache<Int> { freedFaces -> benchFreed += freedFaces }
-        val startNs = System.nanoTime()
-        for (frame in 0 until benchFrames) {
-            for (pass in 0 until 2) {
-                for (params in benchParams) {
-                    benchCache.getOrPut(params) {
-                        benchBuilds++
-                        val mesh = PrimVolume.build(params, 16)
-                        val faceCount = mesh.faces.size
-                        benchAllocated += faceCount
-                        faceCount
-                    }
-                }
-            }
-        }
-        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
-        benchCache.destroy()
-        val leakedEntries = benchAllocated - benchFreed
-        println(
-            "  [BENCH] PrimMeshCache 10x2-pass x $benchCount prims: " +
-                "builds=$benchBuilds allocatedFaces=$benchAllocated freedFaces=$benchFreed " +
-                "leaked=$leakedEntries elapsed=${"%.1f".format(elapsedMs)}ms",
-        )
-        check("prim cache benchmark: 10 two-pass frames of 1,000 prims build each shape once with zero leaked entries",
-            benchBuilds == benchCount && benchAllocated > 0 && leakedEntries == 0)
-    }
-
     /**
-     * Render-loop modernization checks: deadline-based frame pacer, bounded LRU
-     * mesh/sculpt caches, in-place Mat4 writers, Gribb-Hartmann ViewFrustum
-     * culling, and reusable off-heap punctual-light FloatBuffers.
+     * Render-loop modernization checks: deadline-based frame pacer, in-place
+     * Mat4 writers, Gribb-Hartmann ViewFrustum culling, and reusable off-heap
+     * punctual-light FloatBuffers.
      */
     private fun runRenderLoopModernizationChecks() {
         // 1. Deadline-based frame pacer (replaces unconditional 10 ms post-VSync sleep).
@@ -31446,38 +31340,7 @@ object SelfTest {
         check("frame pacer: VSync disabled sleeps remaining 60 Hz budget and 0 when past deadline",
             noVsyncFast in 11L..13L && noVsyncOver == 0L)
 
-        // 2. BoundedGpuCache for meshCache (Pair<Uuid, String>) and sculptCache (String).
-        val evictedMeshes = ArrayList<String>()
-        val meshLru = BoundedGpuCache<Pair<Uuid, String>, List<String>>(maxEntries = 2) { faces ->
-            evictedMeshes.addAll(faces)
-        }
-        val u1 = Uuid.parse("00000000-0000-0000-0000-000000000001")!!
-        val u2 = Uuid.parse("00000000-0000-0000-0000-000000000002")!!
-        val u3 = Uuid.parse("00000000-0000-0000-0000-000000000003")!!
-        meshLru[u1 to "high"] = listOf("m1_f0", "m1_f1")
-        meshLru[u2 to "high"] = listOf("m2_f0")
-        // Touch u1 so u2 becomes LRU.
-        meshLru[u1 to "high"]
-        meshLru[u3 to "medium"] = listOf("m3_f0")
-        check("mesh cache LRU: evicts least-recently-used mesh and frees every face via onEvict",
-            meshLru.size == 2 && evictedMeshes == listOf("m2_f0") && meshLru[u2 to "high"] == null)
-        meshLru.destroy()
-        check("mesh cache destroy: frees all remaining mesh faces via onEvict",
-            meshLru.size == 0 && evictedMeshes.containsAll(listOf("m2_f0", "m1_f0", "m1_f1", "m3_f0")) &&
-                evictedMeshes.size == 4)
-
-        val evictedSculpts = ArrayList<Int>()
-        val sculptLru = BoundedGpuCache<String, Int>(maxEntries = 2) { evictedSculpts += it }
-        sculptLru["s1:1"] = 101
-        sculptLru["s2:1"] = 102
-        sculptLru["s3:2"] = 103
-        check("sculpt cache LRU: evicts eldest sculpt entry via onEvict",
-            sculptLru.size == 2 && evictedSculpts == listOf(101))
-        sculptLru.destroy()
-        check("sculpt cache destroy: frees remaining sculpt entries",
-            sculptLru.size == 0 && evictedSculpts == listOf(101, 102, 103))
-
-        // 3. In-place Mat4.writeModel & Mat4.writeNormalMatrix parity within 1e-5f.
+        // 2. In-place Mat4.writeModel & Mat4.writeNormalMatrix parity within 1e-5f.
         val scratchM = FloatArray(16)
         val scratchN = FloatArray(9)
         val testCases = listOf(
@@ -31510,7 +31373,7 @@ object SelfTest {
         val mulMatch = (0 until 16).all { kotlin.math.abs(refMul.m[it] - scratchVp[it]) <= 1e-5f }
         check("in-place Mat4.writeMultiply matches Mat4.times within 1e-5f", mulMatch)
 
-        // 4. ViewFrustum plane extraction and sphere/AABB culling.
+        // 3. ViewFrustum plane extraction and sphere/AABB culling.
         val frustum = ViewFrustum()
         frustum.extractFromViewProj(scratchVp)
         check("view frustum: point directly in front of camera is visible (sphere & AABB)",
@@ -31527,7 +31390,7 @@ object SelfTest {
         check("view frustum: large sphere straddling near plane remains visible",
             frustum.intersectsSphere(0f, -10.5f, 2f, 2f))
 
-        // 5. SceneRenderer pooled punctual-light FloatBuffers reuse without reallocation.
+        // 4. SceneRenderer pooled punctual-light FloatBuffers reuse without reallocation.
         val sr = SceneRenderer(
             textureRequest = {}, texturePeek = { null }, textureUploaded = {},
             meshRequest = { _, _ -> }, meshPeek = { _, _ -> null },
@@ -32466,6 +32329,9 @@ object SelfTest {
                 PcInstancedEffectsGl.GRASS_VERTEX.startsWith("#version 330 core"))
 
         // 8. Dynamic host-RAM memory budget + BoundedGpuGeometryCache LRU & deferred retirement.
+        check("gl33: default prim cache capacity is 3072 and exceeds MAX_DRAWN_OBJECTS",
+            PcRenderMemoryBudget.DEFAULT_PRIM_CACHE_CAPACITY == 3072 &&
+                PcRenderMemoryBudget.DEFAULT_PRIM_CACHE_CAPACITY > PcRenderOptimization.MAX_DRAWN_OBJECTS)
         val lowRamMb = PcRenderMemoryBudget.effectiveVramBudgetMb(
             requestedMb = 512,
             memoryProfile = HostMemoryProfile(
