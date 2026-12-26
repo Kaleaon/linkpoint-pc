@@ -1077,9 +1077,13 @@ class LoginWindow(
         // Mirror cycle 343 (alt switcher): preselect the profile the
         // session window's Switch asked for, filling name/grid/start
         // and any remembered DPAPI password.
+        var preselectCredentialLoaded = false
         preselectProfile?.let { wanted ->
             config.loginProfiles.firstOrNull { it.name == wanted.name && it.gridKey == wanted.gridKey }
-                ?.let { refreshProfileCombo(select = it); applySelectedProfile() }
+                ?.let {
+                    refreshProfileCombo(select = it)
+                    preselectCredentialLoaded = applySelectedProfile()
+                }
         }
         profileCombo.addActionListener { if (!syncingProfileCombo) applySelectedProfile() }
         // Mirror cycle 345 (a60b1d1c login remainder — Android's chip
@@ -1575,7 +1579,7 @@ class LoginWindow(
         frame.isVisible = true
         PcActiveSlurlRouter.attachLogin(this)
         AppLog.info("login window open")
-        if (autoLogin && preselectProfile != null && config.tosAccepted(currentGrid().key)) {
+        if (autoLogin && preselectProfile != null && preselectCredentialLoaded && config.tosAccepted(currentGrid().key)) {
             val prefilled = passwordField.password
             val hasPassword = prefilled.isNotEmpty()
             prefilled.fill('\u0000')
@@ -1760,24 +1764,27 @@ class LoginWindow(
         updateConditionalFields()
     }
 
+    private var unreadableCredentialKey: String? = null
+
     /** Selecting a profile fills avatar name, grid, custom URI and
      *  start location — never the password (none is stored, O3 §6). */
-    private fun applySelectedProfile() {
+    private fun applySelectedProfile(): Boolean {
         applyingProfile = true
-        try {
+        return try {
             applySelectedProfileBody()
         } finally {
             applyingProfile = false
         }
     }
 
-    private fun applySelectedProfileBody() {
+    private fun applySelectedProfileBody(): Boolean {
         val profile = selectedProfile()
         removeProfileButton.isEnabled = profile != null
         if (profile == null) {
+            unreadableCredentialKey = null
             passwordField.text = ""
             rememberPasswordBox.isSelected = false
-            return
+            return false
         }
         // Clear any password typed for the previous account when switching saved profiles.
         passwordField.text = ""
@@ -1800,17 +1807,19 @@ class LoginWindow(
         updateLinksRow()
         refreshTosRow()
         refreshLoginButton()
-        loadRememberedPasswordFor(profile.gridKey, profile.name)
+        return loadRememberedPasswordFor(profile.gridKey, profile.name)
     }
 
     private fun loadRememberedPasswordFor(gridKey: String, residentName: String): Boolean {
         if (!credentialStore.isAvailable || gridKey.isBlank() || residentName.isBlank()) {
+            unreadableCredentialKey = null
             passwordField.text = ""
             rememberPasswordBox.isSelected = false
             return false
         }
         return when (val result = credentialStore.load(gridKey, residentName)) {
             is PcCredentialStore.LoadResult.Found -> {
+                unreadableCredentialKey = null
                 try {
                     passwordField.text = String(result.password)
                 } finally {
@@ -1820,14 +1829,25 @@ class LoginWindow(
                 true
             }
             PcCredentialStore.LoadResult.Missing -> {
+                unreadableCredentialKey = null
                 passwordField.text = ""
                 rememberPasswordBox.isSelected = false
                 false
             }
             PcCredentialStore.LoadResult.Corrupted -> {
+                unreadableCredentialKey = null
                 passwordField.text = ""
                 rememberPasswordBox.isSelected = false
                 statusLabel.text = "Saved password could not be decrypted and was cleared. Please re-enter your password."
+                loginLiveRegion.announceCurrent(assertive = true)
+                false
+            }
+            PcCredentialStore.LoadResult.UnreadableOnHost -> {
+                unreadableCredentialKey = PcCredentialStore.credentialKey(gridKey, residentName)
+                passwordField.text = ""
+                rememberPasswordBox.isSelected = false
+                statusLabel.text =
+                    "Saved password belongs to another PC or Windows account. Please re-enter your password to sign in on this PC."
                 loginLiveRegion.announceCurrent(assertive = true)
                 false
             }
@@ -1904,6 +1924,9 @@ class LoginWindow(
         )
         config.save()
         credentialStore.delete(profile.gridKey, profile.name)
+        if (unreadableCredentialKey == PcCredentialStore.credentialKey(profile.gridKey, profile.name)) {
+            unreadableCredentialKey = null
+        }
         if (currentGrid().key.equals(profile.gridKey, ignoreCase = true) &&
             usernameField.text.trim().equals(profile.name, ignoreCase = true)
         ) {
@@ -2246,7 +2269,12 @@ class LoginWindow(
             if (rememberPassword) {
                 credentialStore.save(grid.key, username, passwordChars)
             } else {
-                credentialStore.delete(grid.key, username)
+                val loginKey = PcCredentialStore.credentialKey(grid.key, username)
+                val preserveUnreadable = loginKey == unreadableCredentialKey ||
+                    credentialStore.isUnreadableOnHost(grid.key, username)
+                if (!preserveUnreadable) {
+                    credentialStore.delete(grid.key, username)
+                }
             }
         }
         // Bug reporting (mirror cycle 64): the session context for

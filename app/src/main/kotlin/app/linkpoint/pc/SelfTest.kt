@@ -488,6 +488,63 @@ object SelfTest {
                 val failReadStore = PcMfaTokenStore(storeFile = encFile, requireEncryption = true, protector = failingProtector)
                 check("encrypted mfa store fails closed on load when protector fails",
                     failReadStore.loadToken("agni", Grid.AGNI.loginUrl, "Alice Resident").isEmpty())
+
+                // WindowsDpapiMfaProtector fails closed on non-Windows hosts without spawning external processes.
+                if (!PcMfaTokenStore.isWindowsOs()) {
+                    check("WindowsDpapiMfaProtector fails closed on non-Windows hosts",
+                        WindowsDpapiMfaProtector.protect("tok".toByteArray(), "scope".toByteArray()) == null &&
+                            WindowsDpapiMfaProtector.unprotect("tok".toByteArray(), "scope".toByteArray()) == null)
+                }
+
+                // Dynamic AppDataPaths routing: defaultStore follows AppDataPaths.withDataDirOverride and portable mode.
+                val overrideDirA = java.io.File(mfaDir, "override-a").also { it.mkdirs() }
+                val overrideDirB = java.io.File(mfaDir, "override-b").also { it.mkdirs() }
+                val routedA = AppDataPaths.withDataDirOverride(overrideDirA) {
+                    val expectedFile = java.io.File(overrideDirA, "mfa-tokens.dat")
+                    val pathMatches = PcMfaTokenStore.defaultStoreFile() == expectedFile
+                    val savedAndLoaded = if (!PcMfaTokenStore.isWindowsOs()) {
+                        PcMfaTokenStore.saveToken("agni", Grid.AGNI.loginUrl, "Alice Resident", "tok-dir-a") &&
+                            expectedFile.isFile &&
+                            PcMfaTokenStore.loadToken("agni", Grid.AGNI.loginUrl, "Alice Resident") == "tok-dir-a"
+                    } else {
+                        true
+                    }
+                    pathMatches && savedAndLoaded
+                }
+                val routedB = AppDataPaths.withDataDirOverride(overrideDirB) {
+                    val expectedFile = java.io.File(overrideDirB, "mfa-tokens.dat")
+                    val pathMatches = PcMfaTokenStore.defaultStoreFile() == expectedFile
+                    val isolated = PcMfaTokenStore.loadToken("agni", Grid.AGNI.loginUrl, "Alice Resident").isEmpty()
+                    pathMatches && isolated
+                }
+                val portableDir = java.io.File(mfaDir, "portable-root").also { it.mkdirs() }
+                java.io.File(portableDir, "portable.txt").writeText("portable\n")
+                val portableResolved = AppDataPaths.resolveDataDir(
+                    installDir = portableDir,
+                    osName = "Linux",
+                    env = mapOf("XDG_DATA_HOME" to java.io.File(mfaDir, "ignored-xdg").path),
+                    props = emptyMap(),
+                    cliPortable = false,
+                )
+                val portableRouted = AppDataPaths.withDataDirOverride(portableResolved) {
+                    PcMfaTokenStore.defaultStoreFile() ==
+                        java.io.File(java.io.File(portableDir, AppDataPaths.DATA_SUBDIR_NAME), "mfa-tokens.dat")
+                }
+                check("mfa defaultStore routes dynamically through AppDataPaths overrides and portable mode",
+                    routedA && routedB && portableRouted)
+
+                // Non-Windows legacy config migration copies once without deleting the legacy file.
+                val legacyCfgFile = java.io.File(mfaDir, "legacy-config/linkpoint/mfa-tokens.dat")
+                val migratedTarget = java.io.File(mfaDir, "new-appdata/mfa-tokens.dat")
+                val legacyWriter = PcMfaTokenStore(storeFile = legacyCfgFile, requireEncryption = false, protector = null)
+                val migratedStore = PcMfaTokenStore(storeFile = migratedTarget, requireEncryption = false, protector = null)
+                val legacyMigrated = legacyWriter.saveToken("agni", Grid.AGNI.loginUrl, "Alice Resident", "legacy-mfa-tok") &&
+                    migratedStore.migrateLegacyConfigIfNeeded(migratedTarget, legacyCfgFile) &&
+                    migratedTarget.isFile &&
+                    legacyCfgFile.isFile &&
+                    migratedStore.loadToken("agni", Grid.AGNI.loginUrl, "Alice Resident") == "legacy-mfa-tok" &&
+                    !migratedStore.migrateLegacyConfigIfNeeded(migratedTarget, legacyCfgFile)
+                check("mfa store migrates legacy non-Windows config file once and keeps legacy intact", legacyMigrated)
             } finally {
                 mfaDir.deleteRecursively()
             }
@@ -8667,9 +8724,12 @@ object SelfTest {
                             throw IllegalStateException("DPAPI profile reset")
                     }
                     val failStore = PcCredentialStore(credFile, failingCipher)
-                    check("credstore: decryption exception returns Corrupted and removes entry",
+                    check("credstore: decryption exception returns UnreadableOnHost and preserves entry for roaming",
                         failStore.save("osgrid", "Bob", "pass123".toCharArray()) &&
-                            failStore.load("osgrid", "Bob") == PcCredentialStore.LoadResult.Corrupted &&
+                            failStore.load("osgrid", "Bob") == PcCredentialStore.LoadResult.UnreadableOnHost &&
+                            failStore.hasCredential("osgrid", "Bob") &&
+                            failStore.isUnreadableOnHost("osgrid", "Bob") &&
+                            failStore.delete("osgrid", "Bob") &&
                             !failStore.hasCredential("osgrid", "Bob"))
                     // Non-Windows / unavailable fallback never throws and is a safe no-op.
                     val unavailableStore = PcCredentialStore(credFile, UnavailableCredentialCipher)
@@ -27255,7 +27315,8 @@ object SelfTest {
                     val slug = languagePreferenceSlug("agni", "Alice Resident")
                     val userFiles = listOf(
                         "linkpoint-pc.properties" to "deviceId=dev-1234\nusername=Alice Resident\n",
-                        "linkpoint-pc.credentials" to "# creds\nagni|alice=ENC\n",
+                        "linkpoint-pc.credentials" to "# creds\nagni|alice resident=ZW5jcnlwdGVk\n",
+                        "mfa-tokens.dat" to "# mfa\nkey=file:dG9r\n",
                         "linkpoint-layout.properties" to "pack=polished\n",
                         "linkpoint-pc.log" to "line1\n",
                         "linkpoint-pc.log.1" to "rotated\n",
