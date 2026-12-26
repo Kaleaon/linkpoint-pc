@@ -3,7 +3,9 @@ package app.linkpoint.pc
 import app.linkpoint.base.Uuid
 import com.sun.jna.Native
 import com.sun.jna.NativeLibrary
+import com.sun.jna.Pointer
 import com.sun.jna.WString
+import com.sun.jna.platform.win32.Ole32
 import com.sun.jna.win32.StdCallLibrary
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +24,8 @@ import java.io.File
 import java.net.URI
 import java.nio.file.Path
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.swing.BorderFactory
 import javax.swing.JButton
 import javax.swing.JComboBox
@@ -251,27 +255,77 @@ object WebView2Runtime {
         val browserExecutableFolder: String? = null,
     )
 
+    @Volatile private var cached: ProbeResult? = null
+    @Volatile internal var probeOverrideForTest: (() -> ProbeResult)? = null
+
+    internal fun resetCache() {
+        synchronized(this) {
+            cached = null
+        }
+    }
+
+    internal fun resetCacheForTest() {
+        synchronized(this) {
+            cached = null
+            probeOverrideForTest = null
+        }
+    }
+
     fun candidateLoaderDirs(installDir: File = AppDataPaths.installDir()): List<File> =
         listOf(File(installDir, "app"), installDir, File(installDir, "runtime/bin")).distinct()
 
     fun candidateFixedVersionDirs(installDir: File = AppDataPaths.installDir()): List<File> =
         listOf(File(installDir, "app/webview2"), File(installDir, "webview2")).distinct()
 
+    internal fun readAndFreeVersionString(
+        hr: Int,
+        ptr: Pointer?,
+        readWideString: (Pointer) -> String? = { it.getWideString(0) },
+        freeTaskMem: (Pointer) -> Unit = { p -> Ole32.INSTANCE.CoTaskMemFree(p) },
+    ): String? {
+        if (ptr == null) return null
+        return try {
+            if (hr == 0) {
+                runCatching { readWideString(ptr) }.getOrNull()
+            } else {
+                null
+            }
+        } finally {
+            try {
+                freeTaskMem(ptr)
+            } catch (_: Throwable) {
+                // Ignore UnsatisfiedLinkError or COM teardown failures safely.
+            }
+        }
+    }
+
     private fun queryBrowserVersion(
         loader: WebView2LoaderNative,
         browserExecutableFolder: String?,
-        versionReader: (com.sun.jna.Pointer) -> String?,
+        versionReader: (Pointer) -> String?,
+        freeTaskMem: (Pointer) -> Unit,
     ): String? {
         val verRef = com.sun.jna.ptr.PointerByReference()
         val folderArg = browserExecutableFolder?.let { WString(it) }
         val hr = runCatching {
             loader.GetAvailableCoreWebView2BrowserVersionString(folderArg, verRef)
         }.getOrDefault(-1)
-        val ptr = verRef.value
-        return if (hr == 0 && ptr != null) {
-            runCatching { versionReader(ptr) }.getOrNull()?.takeIf { it.isNotBlank() }
-        } else {
-            null
+        return readAndFreeVersionString(
+            hr = hr,
+            ptr = verRef.value,
+            readWideString = versionReader,
+            freeTaskMem = freeTaskMem,
+        )?.takeIf { it.isNotBlank() }
+    }
+
+    fun probe(): ProbeResult {
+        cached?.let { return it }
+        synchronized(this) {
+            cached?.let { return it }
+            val override = probeOverrideForTest
+            val result = if (override != null) override() else probeInternal()
+            cached = result
+            return result
         }
     }
 
@@ -300,7 +354,8 @@ object WebView2Runtime {
             }
             runCatching { Native.load("WebView2Loader", WebView2LoaderNative::class.java) }.getOrNull()
         },
-        versionReader: (com.sun.jna.Pointer) -> String? = { ptr -> ptr.getWideString(0) },
+        versionReader: (Pointer) -> String? = { ptr -> ptr.getWideString(0) },
+        freeTaskMem: (Pointer) -> Unit = { p -> Ole32.INSTANCE.CoTaskMemFree(p) },
     ): ProbeResult {
         if (!isWindows) {
             return ProbeResult(
@@ -319,7 +374,7 @@ object WebView2Runtime {
         // 1. Check app-local Fixed Version WebView2 folders before any host Evergreen probe.
         for (folder in candidateFixedVersionDirs(installDir)) {
             if (!folder.isDirectory) continue
-            val fixedVersion = queryBrowserVersion(loader, folder.absolutePath, versionReader)
+            val fixedVersion = queryBrowserVersion(loader, folder.absolutePath, versionReader, freeTaskMem)
             if (!fixedVersion.isNullOrBlank()) {
                 return ProbeResult(
                     available = true,
@@ -340,7 +395,7 @@ object WebView2Runtime {
         }
 
         // 3. Probe host OS Evergreen WebView2 Runtime.
-        val evergreenVersion = queryBrowserVersion(loader, null, versionReader)
+        val evergreenVersion = queryBrowserVersion(loader, null, versionReader, freeTaskMem)
         return if (!evergreenVersion.isNullOrBlank()) {
             ProbeResult(true, evergreenVersion, "WebView2 Runtime $evergreenVersion ready")
         } else {
@@ -381,9 +436,10 @@ class PcSharedMediaDialog(
     private var currentEntry: MediaEntry? = tracker.entries(objectId).getOrNull(initialFaceIndex)
     private var boundProfileName: String = storageManager.profileName(gridKey)
     private var boundProfileDir: Path? = null
-    private val webView2Probe = WebView2Runtime.probe()
     private var videoBackend: StreamMediaBackend? = null
     private var probeJob: Job? = null
+    private val disposed = AtomicBoolean(false)
+    private val videoGeneration = AtomicLong(0L)
     private var muted: Boolean = false
     private var volume: Int = 80
     private val history = ArrayList<String>()
@@ -500,6 +556,7 @@ class PcSharedMediaDialog(
             statusLabel.text = "Paused"
         }
         videoStopButton.addActionListener {
+            videoGeneration.incrementAndGet()
             videoBackend?.stop()
             mediaPlayback.stopObjectMedia(objectId, currentFaceIndex)
             statusLabel.text = "Stopped"
@@ -612,9 +669,16 @@ class PcSharedMediaDialog(
         statusLabel.text = "Probing Content-Type…"
 
         probeJob?.cancel()
+        videoGeneration.incrementAndGet()
         probeJob = scope.launch(Dispatchers.IO) {
             val probe = PcSharedMediaLogic.probeContentType(rawUrl)
+            val webView2Probe = if (!probe.blockedByGuard && probe.plugin != MediaPlayback.MediaPlugin.VIDEO) {
+                WebView2Runtime.probe()
+            } else {
+                null
+            }
             SwingUtilities.invokeLater {
+                if (disposed.get()) return@invokeLater
                 if (probe.blockedByGuard) {
                     statusLabel.text = probe.errorMessage ?: "Blocked non-public media target."
                     return@invokeLater
@@ -622,14 +686,15 @@ class PcSharedMediaDialog(
                 mediaPlayback.navigateObjectMedia(objectId, currentFaceIndex, rawUrl, probe.contentType)
                 when (probe.plugin) {
                     MediaPlayback.MediaPlugin.VIDEO -> showVideoSurface(rawUrl, probe.contentType)
-                    MediaPlayback.MediaPlugin.WEB -> showWebView2Surface(rawUrl)
-                    MediaPlayback.MediaPlugin.UNKNOWN -> showWebView2Surface(rawUrl)
+                    MediaPlayback.MediaPlugin.WEB -> showWebView2Surface(rawUrl, webView2Probe ?: WebView2Runtime.probe())
+                    MediaPlayback.MediaPlugin.UNKNOWN -> showWebView2Surface(rawUrl, webView2Probe ?: WebView2Runtime.probe())
                 }
             }
         }
     }
 
-    private fun showWebView2Surface(url: String) {
+    private fun showWebView2Surface(url: String, webView2Probe: WebView2Runtime.ProbeResult) {
+        videoGeneration.incrementAndGet()
         videoBackend?.stop()
         videoControlBar.isVisible = false
         contentHost.removeAll()
@@ -646,6 +711,8 @@ class PcSharedMediaDialog(
     }
 
     private fun showVideoSurface(url: String, contentType: String?) {
+        if (disposed.get()) return
+        val gen = videoGeneration.incrementAndGet()
         val backend = videoBackend ?: videoBackendFactory().also { videoBackend = it }
         contentHost.removeAll()
         if (!backend.isAvailable) {
@@ -665,11 +732,35 @@ class PcSharedMediaDialog(
         val hwnd = runCatching {
             if (videoCanvas.isDisplayable) Native.getComponentID(videoCanvas) else 0L
         }.getOrDefault(0L)
-        val started = backend.play(url, volume, muted, loop = currentEntry?.autoLoop == true, videoHwnd = hwnd)
-        if (started) {
-            mediaPlayback.playObjectMedia(objectId, currentFaceIndex)
-            statusLabel.text = "Streaming ${contentType ?: "media"} via libvlc"
-        } else {
+        val faceIndex = currentFaceIndex
+        val autoLoop = currentEntry?.autoLoop == true
+        val startVolume = volume
+        val startMuted = muted
+        statusLabel.text = "Starting ${contentType ?: "media"} via libvlc…"
+        runCatching {
+            LibVlcRuntime.submitMediaTask {
+                if (disposed.get() || videoGeneration.get() != gen) return@submitMediaTask
+                val started = runCatching {
+                    backend.play(url, startVolume, startMuted, loop = autoLoop, videoHwnd = hwnd)
+                }.getOrDefault(false)
+                if (disposed.get() || videoGeneration.get() != gen) {
+                    if (started) runCatching { backend.stop() }
+                    return@submitMediaTask
+                }
+                SwingUtilities.invokeLater {
+                    if (disposed.get() || videoGeneration.get() != gen) {
+                        if (started) runCatching { backend.stop() }
+                        return@invokeLater
+                    }
+                    if (started) {
+                        mediaPlayback.playObjectMedia(objectId, faceIndex)
+                        statusLabel.text = "Streaming ${contentType ?: "media"} via libvlc"
+                    } else {
+                        statusLabel.text = "libvlc failed to start stream: $url"
+                    }
+                }
+            }
+        }.onFailure {
             statusLabel.text = "libvlc failed to start stream: $url"
         }
     }
@@ -688,6 +779,8 @@ class PcSharedMediaDialog(
     }
 
     internal fun cleanup() {
+        disposed.set(true)
+        videoGeneration.incrementAndGet()
         probeJob?.cancel()
         videoBackend?.release()
         videoBackend = null
