@@ -4181,8 +4181,10 @@ class SessionWindow(
         )
         layoutCombo.selectedIndex = PcLayoutPacks.ALL.indexOfFirst { it.key == appearanceAccount.layoutKey }.coerceAtLeast(0)
         var headerPackCombo: JComboBox<String>? = null
+        var suppressAppearanceComboSync = false
         val packSubtitleLabel = JLabel(PcLayoutPacks.byKey(appearanceAccount.layoutKey).subtitle)
         fun applyAppearanceFromUi() {
+            if (suppressAppearanceComboSync) return
             val pal = PcPalettes.ALL.getOrNull(paletteCombo.selectedIndex) ?: PcPalettes.ALL.first()
             val lay = PcLayoutPacks.ALL.getOrNull(layoutCombo.selectedIndex) ?: PcLayoutPacks.DEFAULT
             val updatedConfig = AppConfig.load().copy(paletteKey = pal.key, layoutKey = lay.key)
@@ -5042,6 +5044,160 @@ class SessionWindow(
             addRow(protocolStatusLabel)
             addRow(protocolButtonsRow)
             addNote("Registers secondlife://, sl://, and hop:// under your Windows user account (HKCU\\Software\\Classes) with no administrator rights required. Clicking a browser link forwards it to this window; in-session teleports always ask for confirmation first.")
+        }
+
+        // ---- Advanced and Cache: Backup, Restore & Reset (Android parity) ----
+        fun reloadPreferencesAfterBackup(updated: AppConfig, affected: Set<PcSettingsCategory>) {
+            val applyOnEdt = {
+                // Appearance & UI
+                if (PcSettingsCategory.APPEARANCE_UI in affected) {
+                    val pal = PcPalettes.byKey(updated.paletteKey)
+                    val lay = PcLayoutPacks.byKey(updated.layoutKey)
+                    suppressAppearanceComboSync = true
+                    try {
+                        val pIdx = PcPalettes.ALL.indexOfFirst { it.key == pal.key }.coerceAtLeast(0)
+                        val lIdx = PcLayoutPacks.ALL.indexOfFirst { it.key == lay.key }.coerceAtLeast(0)
+                        if (paletteCombo.selectedIndex != pIdx) paletteCombo.selectedIndex = pIdx
+                        if (layoutCombo.selectedIndex != lIdx) layoutCombo.selectedIndex = lIdx
+                    } finally {
+                        suppressAppearanceComboSync = false
+                    }
+                    packSubtitleLabel.text = lay.subtitle
+                    dockedLayoutBox.isSelected = updated.dockedLayoutEnabled
+                    confirmSessionExitBox.isSelected = updated.confirmSessionExit
+                    dockedWindow?.let { d ->
+                        if (lay.key != d.state.packKey) {
+                            dockedLayoutSaver?.flush()
+                            d.switchPack(lay.key, pal.key)
+                        }
+                        d.setCrtEffectsEnabled(updated.crtEffectsEnabled)
+                    }
+                    PcTheme.apply(pal.key, lay.key, updated.activeCustomTheme())
+                    PcTheme.applyTo(frame)
+                }
+
+                // Graphics & Phototools
+                if (PcSettingsCategory.GRAPHICS_PHOTOTOOLS in affected) {
+                    syncGraphicsSectionFromConfig(updated)
+                    disableCameraConstraintsBox.isSelected = updated.disableCameraConstraints
+                    adaptiveQualityBox.isSelected = updated.adaptiveQualityEnabled
+                    lodFactorSlider.value = (updated.renderVolumeLodFactor * 100).toInt().coerceIn(1, 400)
+                    lodFactorValueLabel.text = LodUi.formatLodFactor(updated.renderVolumeLodFactor)
+                    drawDistanceSlider.value = updated.drawDistance.coerceIn(16, 512)
+                    drawDistanceValueLabel.text = "${updated.drawDistance} m"
+                    showLodDebugBox.isSelected = updated.showLodDebug
+                    showRenderStatsBox.isSelected = updated.showRenderStats
+                    for ((i, entry) in SHADOW_DETAIL_LEVELS.withIndex()) {
+                        if (i < shadowDetailButtons.size) {
+                            shadowDetailButtons[i].isSelected = updated.shadowDetail == entry.first
+                        }
+                    }
+                    glowOnBox.isSelected = updated.glowOn
+                    showHudBox.isSelected = updated.showHudAttachments
+                    animeshLeftClickBox.isSelected = updated.animeshAllowLeftClick
+                    animeshOffsetSpinner.value = updated.animeshMaxLegalOffset.toDouble()
+                    animeshSizeSpinner.value = updated.animeshMaxLegalSize.toDouble()
+                    animeshDebugBox.isSelected = updated.animeshDebug
+                    view3d?.applyLodSettings(updated.toLodSettings())
+                    view3d?.applyShadowDetail(updated.shadowDetail)
+                    view3d?.applyGlowOn(updated.glowOn)
+                    view3d?.applyRenderSettings(updated.toRenderSettings())
+                    view3d?.applyShowHudAttachments(updated.showHudAttachments)
+                    view3d?.applyRenderStatsOverlay(updated.showRenderStats, updated.showRenderStats)
+                    session.setAnimeshSettings(updated.toAnimeshSettings())
+                }
+
+                // Controls & Audio
+                if (PcSettingsCategory.CONTROLS_AUDIO in affected) {
+                    applyAudioMixerState(updated.toAudioMixerState(), commitPersist = false)
+                    mediaAutoPlayBox.isSelected = updated.mediaAutoPlayEnable
+                    mediaTentativeBox.isSelected = updated.mediaTentativeAutoPlay
+                    parcelMusicEnabledBox.isSelected = updated.parcelMusicEnabled
+                    parcelMediaEnabledBox.isSelected = updated.parcelMediaEnabled
+                    sharedMediaEnabledBox.isSelected = updated.sharedMediaEnabled
+                    disableCameraConstraintsBox.isSelected = updated.disableCameraConstraints
+                    view3d?.applyDisableCameraConstraints(updated.disableCameraConstraints)
+                    val style = updated.toMovementControlStyle()
+                    val jMode = updated.toJoystickHorizontalMode()
+                    movementStyleBox.selectedIndex = if (style == PcMovementControlStyle.JOYSTICK) 1 else 0
+                    joystickModeBox.selectedIndex = if (jMode == PcJoystickHorizontalMode.STRAFE) 1 else 0
+                    joystickModeBox.isEnabled = movementStyleBox.selectedIndex == 1
+                    view3d?.applyMovementSettings(style, jMode)
+                    val gp = updated.toGameControlSettings()
+                    gamepadEnableBox.isSelected = gp.enabled
+                    gamepadSensitivitySlider.value = (gp.sensitivity * 10).toInt().coerceIn(5, 20)
+                    gamepadDeadZoneSlider.value = gp.deadZones.firstOrNull() ?: 2048
+                    gamepadInvertLeftYBox.isSelected = gp.invertMask and (1 shl 1) != 0
+                    gamepadInvertRightYBox.isSelected = gp.invertMask and (1 shl 3) != 0
+                    gamepadModeBox.selectedIndex = when (gp.mode) {
+                        app.linkpoint.core.input.GameControlMode.MOUSELOOK -> 1
+                        app.linkpoint.core.input.GameControlMode.FLYCAM -> 2
+                        app.linkpoint.core.input.GameControlMode.CURSOR -> 3
+                        else -> 0
+                    }
+                    gamepadSendBox.isSelected = gp.sendToServer
+                    gamepadRumbleTeleportBox.isSelected = gp.rumbleTeleport
+                    gamepadRumbleImBox.isSelected = gp.rumbleIm
+                    gamepadRumbleCollisionBox.isSelected = gp.rumbleCollision
+                    gameControlBridge?.applySettings(gp)
+                    gameControlBridge?.mappingConfig = updated.toGamepadMappingConfig()
+                    val cmdText = CmdLineStore.readText(gridKey, updated.username)
+                    if (cmdText != null) session.loadCmdLineSettings(cmdText)
+                    cmdLineBox.isSelected = CmdLineStore.loadSettings(gridKey, updated.username).enabled
+                }
+
+                // Social & AO
+                if (PcSettingsCategory.SOCIAL_AO in affected) {
+                    alertPrefs = PcAlertPrefs.fromConfig(updated)
+                    alertImBox.isSelected = updated.alertImEnabled
+                    alertGroupBox.isSelected = updated.alertGroupEnabled
+                    alertOfferBox.isSelected = updated.alertOfferEnabled
+                    alertFriendOnlineBox.isSelected = updated.alertFriendOnlineEnabled
+                    alertToastsBox.isSelected = updated.alertToastsEnabled
+                    alertSoundsBox.isSelected = updated.alertSoundsEnabled
+                    alertTaskbarFlashBox.isSelected = updated.alertTaskbarFlashEnabled
+                    val omniText = OmnifilterStore.readText(gridKey, updated.username)
+                    if (omniText != null) session.loadOmnifilterSettings(omniText)
+                    omnifilterBox.isSelected = OmnifilterStore.loadSettings(gridKey, updated.username).enabled
+                    AssetBlacklistStore.loadInto(session, gridKey, updated.username)
+                }
+
+                // Advanced & Storage
+                if (PcSettingsCategory.ADVANCED_STORAGE in affected) {
+                    val reloadedMacros = MacroStore.loadSettings()
+                    macroLslBox.isSelected = reloadedMacros.acceptLslCommands
+                    macroPrefixField.text = reloadedMacros.commandPrefix
+                    macroLslPrefixField.text = reloadedMacros.lslCommandPrefix
+                    macroScriptNameField.text = reloadedMacros.automationScriptName
+                    macroMaxStepsSpinner.value = reloadedMacros.maxStepsPerRun
+                    textModeBox.isSelected = updated.textMode
+                    noAssetFetchBox.isSelected = TextModeStore.loadSettings().noAssetFetch
+                    bugReportsBox.isSelected = updated.bugReportsOn
+                    bugReportEndpointField.text = updated.bugReportEndpoint
+                }
+            }
+            if (SwingUtilities.isEventDispatchThread()) {
+                applyOnEdt()
+            } else {
+                SwingUtilities.invokeLater(applyOnEdt)
+            }
+        }
+        val settingsBackupService = PcSettingsBackupService(
+            onReloadLiveState = { updated, affected -> reloadPreferencesAfterBackup(updated, affected) },
+        )
+        val settingsBackupPanel = PcSettingsBackupPanel(
+            service = settingsBackupService,
+            parentComponentProvider = { frame },
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+        preferenceSections += buildPreferenceSection(
+            id = "settings_backup_restore_reset",
+            category = PcPreferenceCategory.ADVANCED_CACHE,
+            title = PcStrings.desktop("Backup, Restore & Reset"),
+            keywords = PcSettingsBackupPanel.SECTION_KEYWORDS,
+        ) {
+            addNote(PcStrings.desktop("Export preferences to JSON, migrate settings between Linkpoint Android and Linkpoint PC, or reset selected categories with one-click Undo."))
+            addRow(settingsBackupPanel)
         }
 
         val settingsTab = PcPreferencesPanel(preferenceSections)
