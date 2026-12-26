@@ -152,6 +152,59 @@ interface PcInventoryAisSession {
 }
 
 // ---------------------------------------------------------------------------
+// File-private adapter helpers
+// ---------------------------------------------------------------------------
+
+private const val NOT_CONNECTED_ERROR = "Not connected to a region."
+
+private fun <T> ViewerSession.disconnectedFailure(): Result<T>? =
+    if (state.value == ConnectionState.CONNECTED) {
+        null
+    } else {
+        Result.failure(IllegalStateException(NOT_CONNECTED_ERROR))
+    }
+
+private suspend fun <T> runSafeResult(block: suspend () -> Result<T>): Result<T> =
+    try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+private suspend fun <T> ViewerSession.runConnectedResult(
+    block: suspend () -> Result<T>,
+): Result<T> {
+    disconnectedFailure<T>()?.let { return it }
+    return runSafeResult(block)
+}
+
+private fun ViewerSession.commitWearablesToCof(wearables: List<WearableEntry>) {
+    val nextCof = ownAppearance.cofVersion.coerceAtLeast(0) + 1
+    ownAppearance.updateAppearanceFromCOF(wearables, nextCof)
+}
+
+private suspend fun ViewerSession.removeWearableFromCof(itemId: Uuid): Result<Unit> =
+    runConnectedResult {
+        val updated = ownAppearance.wearables.value.filterNot { it.itemId == itemId }
+        commitWearablesToCof(updated)
+        Result.success(Unit)
+    }
+
+private fun InventoryItem.toRezAttachment(ownerId: Uuid, point: Int): Messages.RezAttachment =
+    Messages.RezAttachment(
+        itemId = id,
+        ownerId = ownerId,
+        point = point,
+        itemFlags = flags.toLong() and 0xFFFFFFFFL,
+        groupMask = groupMask.toLong() and 0xFFFFFFFFL,
+        everyoneMask = everyoneMask.toLong() and 0xFFFFFFFFL,
+        nextOwnerMask = nextOwnerMask.toLong() and 0xFFFFFFFFL,
+        name = name,
+        description = description,
+    )
+// ---------------------------------------------------------------------------
 // Live ViewerSession adapters
 // ---------------------------------------------------------------------------
 
@@ -172,8 +225,7 @@ class PcOutfitsSessionAdapter(
         get() = session.ownAppearance.cofVersion
 
     override suspend fun wearOutfit(folderId: Uuid, replace: Boolean): Result<String> = swapMutex.withLock {
-        if (!connected) return@withLock Result.failure(IllegalStateException("Not connected to a region."))
-        try {
+        session.runConnectedResult {
             val inv = session.inventory.value
             if (folderId !in inv.loaded) {
                 session.fetchInventoryFolder(folderId)
@@ -187,7 +239,7 @@ class PcOutfitsSessionAdapter(
                 attachedItemIds = reconciler.snapshot().attachments.keys,
             )
             if (rows.isEmpty()) {
-                return@withLock Result.failure(IllegalStateException("Outfit \"$folderName\" has no items loaded."))
+                return@runConnectedResult Result.failure(IllegalStateException("Outfit \"$folderName\" has no items loaded."))
             }
 
             val newWearables = if (replace) mutableListOf() else wearables.toMutableList()
@@ -207,23 +259,12 @@ class PcOutfitsSessionAdapter(
                     newWearables.removeAll { it.itemId == targetId }
                     newWearables += WearableEntry(targetId, assetId, wType)
                 } else if (row.isAttachment) {
-                    attachmentsToRez += Messages.RezAttachment(
-                        itemId = targetId,
-                        ownerId = ownerId,
-                        point = 0,
-                        itemFlags = item.flags.toLong() and 0xFFFFFFFFL,
-                        groupMask = item.groupMask.toLong() and 0xFFFFFFFFL,
-                        everyoneMask = item.everyoneMask.toLong() and 0xFFFFFFFFL,
-                        nextOwnerMask = item.nextOwnerMask.toLong() and 0xFFFFFFFFL,
-                        name = item.name,
-                        description = item.description,
-                    )
+                    attachmentsToRez += item.toRezAttachment(ownerId, point = 0)
                     attachPairs += targetId to 0
                 }
             }
 
-            val nextCof = (session.ownAppearance.cofVersion.coerceAtLeast(0)) + 1
-            session.ownAppearance.updateAppearanceFromCOF(newWearables, nextCof)
+            session.commitWearablesToCof(newWearables)
             if (attachmentsToRez.isNotEmpty()) {
                 session.rezAttachments(attachmentsToRez, firstDetachAll = replace)
             }
@@ -231,16 +272,11 @@ class PcOutfitsSessionAdapter(
 
             val verb = if (replace) "Wore" else "Added"
             Result.success("$verb outfit \"$folderName\" (${newWearables.size} wearable(s), ${attachmentsToRez.size} attachment(s)).")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
         }
     }
 
     override suspend fun wearItem(item: InventoryItem, replace: Boolean): Result<String> = swapMutex.withLock {
-        if (!connected) return@withLock Result.failure(IllegalStateException("Not connected to a region."))
-        try {
+        session.runConnectedResult {
             val inv = session.inventory.value
             val effectiveItem = if (PcFindOriginalLogic.isLink(item)) {
                 (PcFindOriginalLogic.resolveFindOriginal(inv, item) as? PcFindOriginalResult.FoundItem)?.targetItem ?: item
@@ -250,17 +286,17 @@ class PcOutfitsSessionAdapter(
             var copiedNotice = ""
             if (PcLibraryLogic.isLibraryItem(inv, effectiveItem)) {
                 val dest = PcLibraryLogic.resolvePersonalCopyDestination(inv, effectiveItem)
-                    ?: return@withLock Result.failure(IllegalStateException("Personal inventory root is not loaded yet."))
+                    ?: return@runConnectedResult Result.failure(IllegalStateException("Personal inventory root is not loaded yet."))
                 session.copyInventoryItem(effectiveItem.id, dest)
                 copiedNotice = " (copied from Library to personal inventory)"
             }
             if (effectiveItem.assetType == PcInventoryActionLogic.ASSET_OBJECT) {
                 attachItemInternal(effectiveItem, point = 0, replace = replace)
                 val verb = if (replace) "Wore" else "Added"
-                return@withLock Result.success("$verb attachment \"${effectiveItem.name}\"$copiedNotice.")
+                return@runConnectedResult Result.success("$verb attachment \"${effectiveItem.name}\"$copiedNotice.")
             }
             val assetId = effectiveItem.assetId
-                ?: return@withLock Result.failure(IllegalStateException("Item \"${effectiveItem.name}\" has no asset UUID."))
+                ?: return@runConnectedResult Result.failure(IllegalStateException("Item \"${effectiveItem.name}\" has no asset UUID."))
             val wType = effectiveItem.flags and 0xFF
             val updated = wearables.toMutableList()
             if (replace) {
@@ -268,34 +304,18 @@ class PcOutfitsSessionAdapter(
             }
             updated.removeAll { it.itemId == effectiveItem.id }
             updated += WearableEntry(effectiveItem.id, assetId, wType)
-            val nextCof = (session.ownAppearance.cofVersion.coerceAtLeast(0)) + 1
-            session.ownAppearance.updateAppearanceFromCOF(updated, nextCof)
+            session.commitWearablesToCof(updated)
             val verb = if (replace) "Wore" else "Added"
             Result.success("$verb \"${effectiveItem.name}\"$copiedNotice.")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
         }
     }
 
     override suspend fun takeOffWearable(itemId: Uuid): Result<Unit> = swapMutex.withLock {
-        if (!connected) return@withLock Result.failure(IllegalStateException("Not connected to a region."))
-        try {
-            val updated = wearables.filterNot { it.itemId == itemId }
-            val nextCof = (session.ownAppearance.cofVersion.coerceAtLeast(0)) + 1
-            session.ownAppearance.updateAppearanceFromCOF(updated, nextCof)
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+        session.removeWearableFromCof(itemId)
     }
 
     override suspend fun attachItem(item: InventoryItem, point: Int): Result<Unit> = swapMutex.withLock {
-        if (!connected) return@withLock Result.failure(IllegalStateException("Not connected to a region."))
-        try {
+        session.runConnectedResult {
             val inv = session.inventory.value
             if (PcLibraryLogic.isLibraryItem(inv, item)) {
                 val dest = PcLibraryLogic.resolvePersonalCopyDestination(inv, item)
@@ -303,28 +323,12 @@ class PcOutfitsSessionAdapter(
             }
             attachItemInternal(item, point = point, replace = false)
             Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
         }
     }
 
     private fun attachItemInternal(item: InventoryItem, point: Int, replace: Boolean) {
         val ownerId = session.selfId ?: Uuid.ZERO
-        session.rezAttachment(
-            Messages.RezAttachment(
-                itemId = item.id,
-                ownerId = ownerId,
-                point = point,
-                itemFlags = item.flags.toLong() and 0xFFFFFFFFL,
-                groupMask = item.groupMask.toLong() and 0xFFFFFFFFL,
-                everyoneMask = item.everyoneMask.toLong() and 0xFFFFFFFFL,
-                nextOwnerMask = item.nextOwnerMask.toLong() and 0xFFFFFFFFL,
-                name = item.name,
-                description = item.description,
-            ),
-        )
+        session.rezAttachment(item.toRezAttachment(ownerId, point = point))
         if (replace) {
             reconciler.reconcileReplace(item.id, point)
         } else {
@@ -333,21 +337,15 @@ class PcOutfitsSessionAdapter(
     }
 
     override suspend fun detachItem(itemId: Uuid): Result<Unit> = swapMutex.withLock {
-        if (!connected) return@withLock Result.failure(IllegalStateException("Not connected to a region."))
-        try {
+        session.runConnectedResult {
             session.detachAttachment(itemId)
             reconciler.reconcileDetach(itemId)
             Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
         }
     }
 
     override suspend fun removeFromOutfit(folderId: Uuid, itemIds: List<Uuid>): Result<Int> = swapMutex.withLock {
-        if (!connected) return@withLock Result.failure(IllegalStateException("Not connected to a region."))
-        try {
+        session.runConnectedResult {
             val folderItems = session.inventory.value.items[folderId].orEmpty()
             val safeLinkIds = PcOutfitLookbookModel.removableLinkIds(folderItems, itemIds.toSet())
             var removed = 0
@@ -356,10 +354,6 @@ class PcOutfitsSessionAdapter(
                 removed++
             }
             Result.success(removed)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
         }
     }
 
@@ -391,55 +385,22 @@ class PcBomSessionAdapter(
         channel: BakedTexture,
         itemId: Uuid,
         delta: Int,
-    ): Result<List<PcBomLayerEntry>> {
-        if (session.state.value != ConnectionState.CONNECTED) {
-            return Result.failure(IllegalStateException("Not connected to a region."))
-        }
-        return try {
-            val reordered = PcBomLayerModel.reorderLayer(wearables, channel, itemId, delta)
-            val nextCof = (session.ownAppearance.cofVersion.coerceAtLeast(0)) + 1
-            session.ownAppearance.updateAppearanceFromCOF(reordered, nextCof)
-            Result.success(PcBomLayerModel.layersForChannel(channel, reordered, itemNames()))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+    ): Result<List<PcBomLayerEntry>> = session.runConnectedResult {
+        val reordered = PcBomLayerModel.reorderLayer(wearables, channel, itemId, delta)
+        session.commitWearablesToCof(reordered)
+        Result.success(PcBomLayerModel.layersForChannel(channel, reordered, itemNames()))
     }
 
-    override suspend fun removeLayer(itemId: Uuid): Result<Unit> {
-        if (session.state.value != ConnectionState.CONNECTED) {
-            return Result.failure(IllegalStateException("Not connected to a region."))
-        }
-        return try {
-            val updated = wearables.filterNot { it.itemId == itemId }
-            val nextCof = (session.ownAppearance.cofVersion.coerceAtLeast(0)) + 1
-            session.ownAppearance.updateAppearanceFromCOF(updated, nextCof)
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
+    override suspend fun removeLayer(itemId: Uuid): Result<Unit> =
+        session.removeWearableFromCof(itemId)
 
-    override suspend fun addWardrobeLayer(item: InventoryItem): Result<Unit> {
-        if (session.state.value != ConnectionState.CONNECTED) {
-            return Result.failure(IllegalStateException("Not connected to a region."))
-        }
-        return try {
-            val assetId = item.assetId
-                ?: return Result.failure(IllegalStateException("Wardrobe item \"${item.name}\" has no asset UUID."))
-            val wType = item.flags and 0xFF
-            val updated = wearables.filterNot { it.itemId == item.id } + WearableEntry(item.id, assetId, wType)
-            val nextCof = (session.ownAppearance.cofVersion.coerceAtLeast(0)) + 1
-            session.ownAppearance.updateAppearanceFromCOF(updated, nextCof)
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+    override suspend fun addWardrobeLayer(item: InventoryItem): Result<Unit> = session.runConnectedResult {
+        val assetId = item.assetId
+            ?: return@runConnectedResult Result.failure(IllegalStateException("Wardrobe item \"${item.name}\" has no asset UUID."))
+        val wType = item.flags and 0xFF
+        val updated = wearables.filterNot { it.itemId == item.id } + WearableEntry(item.id, assetId, wType)
+        session.commitWearablesToCof(updated)
+        Result.success(Unit)
     }
 }
 
@@ -457,20 +418,13 @@ class PcAppearanceSessionAdapter(
         if (!wearablesLoaded) {
             return Result.failure(IllegalStateException("Active wearables have not finished loading yet."))
         }
-        if (session.state.value != ConnectionState.CONNECTED) {
-            return Result.failure(IllegalStateException("Not connected to a region."))
-        }
-        return try {
+        return session.runConnectedResult {
             session.ownAppearance.visualParamWeights = LinkedHashMap(weights)
             session.ownAppearance.hoverHeight = hoverHeight
             if (!session.ownAppearance.sendAppearance()) {
-                return Result.failure(IllegalStateException("Session has no agent ID yet."))
+                return@runConnectedResult Result.failure(IllegalStateException("Session has no agent ID yet."))
             }
             Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
         }
     }
 }
@@ -487,51 +441,23 @@ class PcInventoryActionsSessionAdapter(
     override val inventory: InventoryState
         get() = session.inventory.value
 
-    override suspend fun teleportToLandmark(item: InventoryItem): Result<Unit> {
-        if (!connected) return Result.failure(IllegalStateException("Not connected to a region."))
-        return try {
-            session.teleportToLandmark(item.id)
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+    override suspend fun teleportToLandmark(item: InventoryItem): Result<Unit> = session.runConnectedResult {
+        session.teleportToLandmark(item.id)
+        Result.success(Unit)
     }
 
-    override suspend fun playGesture(item: InventoryItem): Result<Boolean> {
-        if (!connected) return Result.failure(IllegalStateException("Not connected to a region."))
-        return try {
-            Result.success(session.playGesture(item.id))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+    override suspend fun playGesture(item: InventoryItem): Result<Boolean> = session.runConnectedResult {
+        Result.success(session.playGesture(item.id))
     }
 
-    override suspend fun startAnimation(assetId: Uuid): Result<Unit> {
-        if (!connected) return Result.failure(IllegalStateException("Not connected to a region."))
-        return try {
-            session.startAnimation(assetId)
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+    override suspend fun startAnimation(assetId: Uuid): Result<Unit> = session.runConnectedResult {
+        session.startAnimation(assetId)
+        Result.success(Unit)
     }
 
-    override suspend fun stopAnimation(assetId: Uuid): Result<Unit> {
-        if (!connected) return Result.failure(IllegalStateException("Not connected to a region."))
-        return try {
-            session.stopAnimation(assetId)
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+    override suspend fun stopAnimation(assetId: Uuid): Result<Unit> = session.runConnectedResult {
+        session.stopAnimation(assetId)
+        Result.success(Unit)
     }
 
     override suspend fun wearOrAddItem(item: InventoryItem, replace: Boolean): Result<String> =
@@ -554,77 +480,56 @@ class PcInventoryActionsSessionAdapter(
         if (cap.isNullOrBlank() || client == null) {
             return Result.failure(PcBaseSurfaceMissing("fetchNotecard (ViewerAsset capability unavailable)"))
         }
-        return try {
+        return runSafeResult {
             val sep = if (cap.contains('?')) '&' else '?'
             val url = "${cap}${sep}notecard_id=$assetId"
             val resp = client.get(url, emptyMap(), 30_000)
             if (!resp.ok) {
-                return Result.failure(IllegalStateException("Could not fetch notecard (HTTP ${resp.status})."))
+                return@runSafeResult Result.failure(IllegalStateException("Could not fetch notecard (HTTP ${resp.status})."))
             }
             Result.success(PcNotecardParser.parse(item, resp.body))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
         }
     }
 
-    override suspend fun createNotecard(folderId: Uuid, name: String, body: String): Result<Uuid> {
-        if (!connected) return Result.failure(IllegalStateException("Not connected to a region."))
-        val encoded = PcNotecardEncoder.encodeLindenTextV2(body)
-        return try {
+    private suspend fun uploadNotecard(folderId: Uuid, uploadName: String, body: String): Result<Uuid> =
+        session.runConnectedResult {
+            val encoded = PcNotecardEncoder.encodeLindenTextV2(body)
             val javaFolderId = runCatching { UUID.fromString(folderId.toString()) }.getOrNull()
             val uploaded = uploadSession.uploadNotecardAsset(
-                name = name.trim().ifEmpty { "New Notecard" }.take(63),
+                name = uploadName,
                 notecardBytes = encoded,
                 targetFolderId = javaFolderId,
             )
             val parsed = Uuid.parse(uploaded.toString())
-                ?: return Result.failure(IllegalStateException("Invalid uploaded notecard UUID: $uploaded"))
+                ?: return@runConnectedResult Result.failure(IllegalStateException("Invalid uploaded notecard UUID: $uploaded"))
             Result.success(parsed)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
         }
-    }
+
+    override suspend fun createNotecard(folderId: Uuid, name: String, body: String): Result<Uuid> =
+        uploadNotecard(
+            folderId = folderId,
+            uploadName = name.trim().ifEmpty { "New Notecard" }.take(63),
+            body = body,
+        )
 
     override suspend fun saveNotecard(item: InventoryItem, body: String): Result<Uuid> {
-        if (!connected) return Result.failure(IllegalStateException("Not connected to a region."))
-        val encoded = PcNotecardEncoder.encodeLindenTextV2(body)
+        session.disconnectedFailure<Uuid>()?.let { return it }
         if (!uploadSession.hasUploadCapability()) {
             return Result.failure(PcBaseSurfaceMissing("saveNotecardText (UpdateNotecardAgentInventory)"))
         }
-        return try {
-            val javaFolderId = runCatching { UUID.fromString(item.parentId.toString()) }.getOrNull()
-            val uploaded = uploadSession.uploadNotecardAsset(
-                name = item.name.take(63),
-                notecardBytes = encoded,
-                targetFolderId = javaFolderId,
-            )
-            val parsed = Uuid.parse(uploaded.toString())
-                ?: return Result.failure(IllegalStateException("Invalid uploaded notecard UUID: $uploaded"))
-            Result.success(parsed)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+        return uploadNotecard(
+            folderId = item.parentId,
+            uploadName = item.name.take(63),
+            body = body,
+        )
     }
 
     override suspend fun copyEmbeddedAttachment(
         attachment: PcNotecardAttachment,
         targetFolderId: Uuid,
-    ): Result<Unit> {
-        if (!connected) return Result.failure(IllegalStateException("Not connected to a region."))
-        return try {
-            session.copyInventoryItem(attachment.itemId, targetFolderId, attachment.name)
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+    ): Result<Unit> = session.runConnectedResult {
+        session.copyInventoryItem(attachment.itemId, targetFolderId, attachment.name)
+        Result.success(Unit)
     }
 }
 
@@ -642,7 +547,7 @@ class PcShareSessionAdapter(
     override fun friends(): List<Friend> = session.friends.value
 
     override suspend fun giveInventory(item: InventoryItem, recipientId: Uuid): Result<Unit> {
-        if (!connected) return Result.failure(IllegalStateException("Not connected to a region."))
+        session.disconnectedFailure<Unit>()?.let { return it }
         when (val validation = PcShareValidator.validateShareItem(item, recipientId, selfId, inventory)) {
             is PcShareValidation.Blocked -> return Result.failure(IllegalStateException(validation.reason))
             is PcShareValidation.Allowed -> Unit
@@ -651,7 +556,7 @@ class PcShareSessionAdapter(
     }
 
     override suspend fun giveFolder(folder: InventoryFolder, recipientId: Uuid): Result<Unit> {
-        if (!connected) return Result.failure(IllegalStateException("Not connected to a region."))
+        session.disconnectedFailure<Unit>()?.let { return it }
         if (recipientId == Uuid.ZERO || recipientId == selfId) {
             return Result.failure(IllegalStateException("Invalid recipient for folder share."))
         }
