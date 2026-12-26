@@ -40,14 +40,16 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Check out linkpoint-pc
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Verify all 36 policy headers are registered and included
         shell: pwsh
         run: python tools/check-winui-policy-headers.py
 
       - name: Add MSBuild to PATH
-        uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
+        uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
 
       - name: Build WinUI policy header tests (Release, x64)
         run: msbuild winui\PolicyTests\PolicyTests.vcxproj -m -p:Configuration=Release -p:Platform=x64
@@ -62,10 +64,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "WinUI PolicyTests failed ($LASTEXITCODE)" }
 
       - name: Cache NuGet packages
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/nuget-packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('winui/LinkpointWinUI/LinkpointWinUI.vcxproj') }}
+          key: ${{ runner.os }}-nuget-${{ hashFiles('winui/NuGetPackages.props') }}
           restore-keys: |
             ${{ runner.os }}-nuget-
 
@@ -130,7 +132,7 @@ jobs:
 
       - name: Upload WinUI benchmark and smoke reports
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: winui-benchmarks-x64
           path: winui-benchmark-reports/
@@ -150,7 +152,7 @@ jobs:
           Write-Host "Packaged $zip ($sha)"
 
       - name: Upload the opt-in WinUI 3 preview package
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linkpoint-winui-preview-x64
           path: |

@@ -7345,15 +7345,17 @@ object SelfTest {
                             "more_item_grid_console" in expandedNames
                     },
             )
-            // Invoke utility buttons and a navigation tile.
+            // Invoke utility buttons and navigation entries (INVENTORY, CONTROLS, CALENDAR).
             val expandedButtons = collectButtons(hub)
             expandedButtons.firstOrNull { it.name == PcMoreScreen.INVENTORY.testTag }?.doClick()
+            expandedButtons.firstOrNull { it.name == PcMoreScreen.CONTROLS.testTag }?.doClick()
+            expandedButtons.firstOrNull { it.name == PcMoreScreen.CALENDAR.testTag }?.doClick()
             expandedButtons.firstOrNull { it.name == "more_action_check_updates" }?.doClick()
             expandedButtons.firstOrNull { it.name == "more_action_send_bug_report" }?.doClick()
             expandedButtons.firstOrNull { it.name == "more_action_diagnostics" }?.doClick()
             check(
-                "more hub: tile and Viewer & System utility callbacks fire cleanly",
-                navigated.contains("inventory") &&
+                "more hub: tile, reconciled CONTROLS/CALENDAR rows, and Viewer & System utility callbacks fire cleanly",
+                navigated == listOf("inventory", "settings", "groups") &&
                     updatesClicked == 1 &&
                     bugReportClicked == 1 &&
                     diagnosticsClicked == 1 &&
@@ -9066,10 +9068,10 @@ object SelfTest {
         runSwingDocumentListenerChecks()
         runPersistenceChecks()
         runRecoverySurfaceChecks()
-        runPrimMeshCacheChecks()
         runRenderLoopModernizationChecks()
         runTeleportNavigationChecks()
         runSettingsTabScrollChecks()
+        runGl33CoreParityChecks()
         runQuickPrefsDesktopChecks()
         runAlertEngineChecks()
         runAppConfigAsyncCacheChecks()
@@ -11112,6 +11114,7 @@ object SelfTest {
                 "Visible labels update immediately when you click Apply." &&
                 !LANGUAGE_HONEST_LINE.contains("stays in English"))
         runI18nCatalogAndLiveBindingChecks()
+        runJnaDpapiAndRegistryChecks()
 
         // Unified localization catalog + PcStrings resolver + Swing coverage guardrail.
         run {
@@ -26167,6 +26170,9 @@ object SelfTest {
                     script.contains("set MARKER=linkpoint-first-run-6.0.6.marker") &&
                     script.contains("if %WATCH% GEQ 60 goto watch_timeout") &&
                     script.contains(":watch_crashed") &&
+                    !script.contains("timeout /t") &&
+                    script.contains("ping -n 2 127.0.0.1 >nul") &&
+                    script.contains("(goto) 2>nul & del /F /Q \"%~f0\"") &&
                     !script.contains("del /F /Q \"linkpoint-update-6.0.6.zip\"")
             })
         o6("rollback script: waits on exact PID, mirror-restores app/ and runtime/ with robocopy /MIR plus explicit root copies, clears pending record, and has NO backup step and NO zip move",
@@ -26183,6 +26189,9 @@ object SelfTest {
                     script.contains("if %ERRORLEVEL% GEQ 8 goto copyretry") &&
                     script.contains("if %TRIES% GEQ 5 goto copyfailed") &&
                     script.contains("del /F /Q \"linkpoint-pending-update.txt\"") &&
+                    !script.contains("timeout /t") &&
+                    script.contains("ping -n 2 127.0.0.1 >nul") &&
+                    script.contains("(goto) 2>nul & del /F /Q \"%~f0\"") &&
                     !script.contains("backupfailed") && !script.contains("move /Y")
             })
         o6("attempt counter: stamps only an unverified launch OF the pending version, increments per launch, and leaves other states untouched",
@@ -31277,115 +31286,10 @@ object SelfTest {
                 lockedBeforeClear && unlockedAfterEmergencyClear && relocked && unlockedAfterDisable)
     }
 
-    /** Bounded LRU prim-mesh cache regression checks and 10-frame two-pass
-     *  JVM benchmark (replaces the old 512-entry clear-all primCache). */
-    private fun runPrimMeshCacheChecks() {
-        check("prim cache: default capacity is 3072 and exceeds MAX_DRAWN_OBJECTS",
-            PrimMeshCache.DEFAULT_CAPACITY == 3072 &&
-                PrimMeshCache.DEFAULT_CAPACITY > PcRenderOptimization.MAX_DRAWN_OBJECTS)
-
-        // 1. Two passes (opaque + transparent) of 2,500 unique PrimParams must
-        //    build each shape once and trigger zero evictions at default capacity.
-        val maxDrawn = PcRenderOptimization.MAX_DRAWN_OBJECTS
-        val shapes2500 = List(maxDrawn) { i ->
-            PrimParams(
-                twist = (i % 250) * 0.004f,
-                taperX = (i / 250) * 0.05f,
-            )
-        }
-        val evicted2500 = ArrayList<Int>()
-        val cache2500 = PrimMeshCache<Int> { evicted2500 += it }
-        var builds2500 = 0
-        for (pass in 0 until 2) {
-            for (params in shapes2500) {
-                cache2500.getOrPut(params) { ++builds2500 }
-            }
-        }
-        check("prim cache: two passes of 2,500 unique PrimParams build once each with zero evictions",
-            builds2500 == maxDrawn && cache2500.size == maxDrawn && evicted2500.isEmpty())
-
-        // 2. Single-entry LRU eviction with onEvict and access-order promotion.
-        val a = PrimParams(twist = 0.1f)
-        val b = PrimParams(twist = 0.2f)
-        val c = PrimParams(twist = 0.3f)
-        val d = PrimParams(twist = 0.4f)
-        val e = PrimParams(twist = 0.5f)
-        val evictedLru = ArrayList<Int>()
-        val lru = PrimMeshCache<Int>(maxEntries = 3) { evictedLru += it }
-        lru[a] = 1
-        lru[b] = 2
-        lru[c] = 3
-        // Touch 'a' so it becomes most-recently-used; 'b' is now the eldest.
-        val hitA = lru[a]
-        lru[d] = 4
-        check("prim cache: inserting past capacity evicts only the single LRU entry via onEvict",
-            hitA == 1 && lru.size == 3 && evictedLru == listOf(2) &&
-                lru[b] == null && lru[a] == 1 && lru[c] == 3 && lru[d] == 4)
-        // After reading a, c, d in that order, 'a' is now eldest.
-        lru[e] = 5
-        check("prim cache: subsequent eviction drops only the new LRU entry",
-            lru.size == 3 && evictedLru == listOf(2, 1) &&
-                lru[a] == null && lru[c] == 3 && lru[d] == 4 && lru[e] == 5)
-
-        // 3. Silent clear() drops all entries without invoking onEvict (context rebuild).
-        val evictedBeforeClear = evictedLru.size
-        lru.clear()
-        check("prim cache: silent clear() empties the cache without calling onEvict",
-            lru.size == 0 && lru[c] == null && lru[d] == null && lru[e] == null &&
-                evictedLru.size == evictedBeforeClear)
-
-        // 4. destroy() invokes onEvict for all live entries and empties the cache.
-        val destroyed = ArrayList<Int>()
-        val destroyCache = PrimMeshCache<Int>(maxEntries = 4) { destroyed += it }
-        destroyCache[a] = 10
-        destroyCache[b] = 20
-        destroyCache.destroy()
-        check("prim cache: destroy() frees all live entries via onEvict",
-            destroyCache.size == 0 && destroyed == listOf(10, 20))
-
-        // 5. JVM benchmark: 10 two-pass frames of 1,000 unique PrimParams.
-        val benchCount = PcRenderOptimization.DEFAULT_DRAWN_OBJECTS
-        val benchFrames = 10
-        val benchParams = List(benchCount) { i ->
-            PrimParams(
-                twist = (i % 100) * 0.01f,
-                profileHollow = (i / 100) * 0.05f,
-            )
-        }
-        var benchBuilds = 0
-        var benchAllocated = 0
-        var benchFreed = 0
-        val benchCache = PrimMeshCache<Int> { freedFaces -> benchFreed += freedFaces }
-        val startNs = System.nanoTime()
-        for (frame in 0 until benchFrames) {
-            for (pass in 0 until 2) {
-                for (params in benchParams) {
-                    benchCache.getOrPut(params) {
-                        benchBuilds++
-                        val mesh = PrimVolume.build(params, 16)
-                        val faceCount = mesh.faces.size
-                        benchAllocated += faceCount
-                        faceCount
-                    }
-                }
-            }
-        }
-        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
-        benchCache.destroy()
-        val leakedEntries = benchAllocated - benchFreed
-        println(
-            "  [BENCH] PrimMeshCache 10x2-pass x $benchCount prims: " +
-                "builds=$benchBuilds allocatedFaces=$benchAllocated freedFaces=$benchFreed " +
-                "leaked=$leakedEntries elapsed=${"%.1f".format(elapsedMs)}ms",
-        )
-        check("prim cache benchmark: 10 two-pass frames of 1,000 prims build each shape once with zero leaked entries",
-            benchBuilds == benchCount && benchAllocated > 0 && leakedEntries == 0)
-    }
-
     /**
-     * Render-loop modernization checks: deadline-based frame pacer, bounded LRU
-     * mesh/sculpt caches, in-place Mat4 writers, Gribb-Hartmann ViewFrustum
-     * culling, and reusable off-heap punctual-light FloatBuffers.
+     * Render-loop modernization checks: deadline-based frame pacer, in-place
+     * Mat4 writers, Gribb-Hartmann ViewFrustum culling, and reusable off-heap
+     * punctual-light FloatBuffers.
      */
     private fun runRenderLoopModernizationChecks() {
         // 1. Deadline-based frame pacer (replaces unconditional 10 ms post-VSync sleep).
@@ -31401,38 +31305,7 @@ object SelfTest {
         check("frame pacer: VSync disabled sleeps remaining 60 Hz budget and 0 when past deadline",
             noVsyncFast in 11L..13L && noVsyncOver == 0L)
 
-        // 2. BoundedGpuCache for meshCache (Pair<Uuid, String>) and sculptCache (String).
-        val evictedMeshes = ArrayList<String>()
-        val meshLru = BoundedGpuCache<Pair<Uuid, String>, List<String>>(maxEntries = 2) { faces ->
-            evictedMeshes.addAll(faces)
-        }
-        val u1 = Uuid.parse("00000000-0000-0000-0000-000000000001")!!
-        val u2 = Uuid.parse("00000000-0000-0000-0000-000000000002")!!
-        val u3 = Uuid.parse("00000000-0000-0000-0000-000000000003")!!
-        meshLru[u1 to "high"] = listOf("m1_f0", "m1_f1")
-        meshLru[u2 to "high"] = listOf("m2_f0")
-        // Touch u1 so u2 becomes LRU.
-        meshLru[u1 to "high"]
-        meshLru[u3 to "medium"] = listOf("m3_f0")
-        check("mesh cache LRU: evicts least-recently-used mesh and frees every face via onEvict",
-            meshLru.size == 2 && evictedMeshes == listOf("m2_f0") && meshLru[u2 to "high"] == null)
-        meshLru.destroy()
-        check("mesh cache destroy: frees all remaining mesh faces via onEvict",
-            meshLru.size == 0 && evictedMeshes.containsAll(listOf("m2_f0", "m1_f0", "m1_f1", "m3_f0")) &&
-                evictedMeshes.size == 4)
-
-        val evictedSculpts = ArrayList<Int>()
-        val sculptLru = BoundedGpuCache<String, Int>(maxEntries = 2) { evictedSculpts += it }
-        sculptLru["s1:1"] = 101
-        sculptLru["s2:1"] = 102
-        sculptLru["s3:2"] = 103
-        check("sculpt cache LRU: evicts eldest sculpt entry via onEvict",
-            sculptLru.size == 2 && evictedSculpts == listOf(101))
-        sculptLru.destroy()
-        check("sculpt cache destroy: frees remaining sculpt entries",
-            sculptLru.size == 0 && evictedSculpts == listOf(101, 102, 103))
-
-        // 3. In-place Mat4.writeModel & Mat4.writeNormalMatrix parity within 1e-5f.
+        // 2. In-place Mat4.writeModel & Mat4.writeNormalMatrix parity within 1e-5f.
         val scratchM = FloatArray(16)
         val scratchN = FloatArray(9)
         val testCases = listOf(
@@ -31465,7 +31338,7 @@ object SelfTest {
         val mulMatch = (0 until 16).all { kotlin.math.abs(refMul.m[it] - scratchVp[it]) <= 1e-5f }
         check("in-place Mat4.writeMultiply matches Mat4.times within 1e-5f", mulMatch)
 
-        // 4. ViewFrustum plane extraction and sphere/AABB culling.
+        // 3. ViewFrustum plane extraction and sphere/AABB culling.
         val frustum = ViewFrustum()
         frustum.extractFromViewProj(scratchVp)
         check("view frustum: point directly in front of camera is visible (sphere & AABB)",
@@ -31482,7 +31355,7 @@ object SelfTest {
         check("view frustum: large sphere straddling near plane remains visible",
             frustum.intersectsSphere(0f, -10.5f, 2f, 2f))
 
-        // 5. SceneRenderer pooled punctual-light FloatBuffers reuse without reallocation.
+        // 4. SceneRenderer pooled punctual-light FloatBuffers reuse without reallocation.
         val sr = SceneRenderer(
             textureRequest = {}, texturePeek = { null }, textureUploaded = {},
             meshRequest = { _, _ -> }, meshPeek = { _, _ -> null },
@@ -32267,6 +32140,198 @@ object SelfTest {
         }
         check("preferences: PcDockedSessionWindow raises Settings at 720x540 dp across all six core layout packs",
             dockedAllMatch)
+    }
+
+    private fun runGl33CoreParityChecks() {
+        val sr = SceneRenderer(
+            textureRequest = {}, texturePeek = { null }, textureUploaded = {},
+            meshRequest = { _, _ -> }, meshPeek = { _, _ -> null },
+            sculptRequest = { _, _ -> }, sculptPeek = { _, _ -> null }, onError = {},
+        )
+        // 1. GLSL 330 core shaders + preserved water/projector/amblit/glow hooks.
+        check("gl33: lit shaders ported to GLSL 330 core", sr.litShaderIsGlsl330Core())
+        check("gl33: terrain shaders ported to GLSL 330 core with PBR layers + shadows", sr.terrainShaderIsGlsl330CoreAndPbr())
+        check("gl33: lit fragment has HDR/PBR/shadow/mirror uniforms", sr.litShaderHasHdrPbrShadowMirror())
+        check("gl33: preserved legacy water/projector/amblit/glow shader contracts",
+            sr.litShaderHasPunctualUniforms() && sr.litShaderHasNoCutoff() &&
+                sr.litShaderHasProjectorUniforms() && sr.litShaderHasProjectorTerm() &&
+                sr.litShaderHasAmblitUniforms() && sr.litShaderHasAmblitTerm() &&
+                sr.litShaderHasWaterFogUniforms() && sr.litShaderHasWaterFogTerm() &&
+                sr.litShaderHasWaterGlintUniforms() && sr.litShaderHasWaterGlintTerm() &&
+                sr.litShaderHasWaterUnderwaterVariant() && sr.litShaderHasDisplacerCutUniforms() &&
+                sr.litShaderHasDisplacerCutTerm() && sr.litShaderHasWaterPrimNormalMapScroll() &&
+                sr.litShaderHasWaterTurbulence() && sr.litShaderHasWaterAnalyticFallback() &&
+                sr.litShaderHasWaterDynamicWaves() && sr.litShaderHasWaterCaustics() &&
+                sr.litShaderHasWaterVolumetric() && sr.litShaderHasWaterRefraction() &&
+                sr.litShaderHasSingleNormalMap() && sr.litShaderHasGlowAdditive())
+
+        // 2. IEC 61966-2-1 sRGB EOTF + dielectric PBR mapping.
+        val linMid = PcGl33Pipeline.srgbToLinear(0.5f)
+        val rtMid = PcGl33Pipeline.linearToSrgb(linMid)
+        check("gl33: IEC 61966-2-1 sRGB EOTF round-trip at 0.5",
+            kotlin.math.abs(linMid - 0.21404f) < 1e-3f && kotlin.math.abs(rtMid - 0.5f) < 1e-3f)
+        val rgba = PcGl33Pipeline.linearizeColorRgba(floatArrayOf(0.5f, 0.5f, 0.5f, 0.42f))
+        check("gl33: linearizeColorRgba linearizes RGB and preserves alpha",
+            kotlin.math.abs(rgba[0] - linMid) < 1e-4f && kotlin.math.abs(rgba[3] - 0.42f) < 1e-6f)
+        val pbrNone = PcGl33Pipeline.resolveLegacyDielectricPbr(null)
+        val pbrHigh = PcGl33Pipeline.resolveLegacyDielectricPbr(
+            app.linkpoint.core.scene.FaceAppearance(
+                textureId = app.linkpoint.base.Uuid.ZERO,
+                color = floatArrayOf(1f, 1f, 1f, 1f),
+                repeatU = 1f, repeatV = 1f, offsetU = 0f, offsetV = 0f, rotation = 0f,
+                fullbright = false, glow = 0f, shiny = 3,
+            ),
+        )
+        check("gl33: legacy dielectric PBR maps metallic=0 and shiny 0..3 -> decreasing roughness",
+            pbrNone.metallic == 0f && pbrHigh.metallic == 0f && pbrHigh.roughness < pbrNone.roughness)
+
+        // 3. Sun shadow matrix + GLSL 330 core shadow/tonemap shaders.
+        val shadowMat = PcGl33Pipeline.buildSunShadowMatrix(Vec3(128f, 128f, 25f), Vec3(0.4f, 0.3f, 0.85f))
+        check("gl33: sun shadow matrix finite and GLSL 330 core shadow/tonemap shaders valid",
+            shadowMat.m.all { it.isFinite() } &&
+                PcGl33Pipeline.TONEMAP_FRAGMENT.contains("aces") &&
+                PcGl33Pipeline.SHADOW_RIGGED_MASKED_VERTEX.contains("BoneUniforms"))
+
+        // 4. Planar mirror reflection + Eric Lengyel oblique near-plane clipping.
+        val planePt = Vec3(10f, 0f, 0f)
+        val planeN = Vec3(-1f, 0f, 0f)
+        val reflPt = PcPlanarMirrorMath.reflectPoint(Vec3(6f, 2f, 3f), planePt, planeN)
+        check("gl33: planar mirror reflects point across mirror plane",
+            kotlin.math.abs(reflPt.x - 14f) < 1e-4f && kotlin.math.abs(reflPt.y - 2f) < 1e-4f)
+        val basePose = MirrorCameraPose(eye = Vec3(6f, 0f, 2f), center = Vec3(10f, 0f, 2f), up = Vec3(0f, 0f, 1f))
+        val reflPose = PcPlanarMirrorMath.reflectCameraPose(basePose, planePt, planeN)
+        val baseProj = PcPlanarMirrorMath.buildPerspectiveProjectionMatrix(60.0, 1.5, 0.1, 512.0)
+        val oblique = PcPlanarMirrorMath.buildObliqueProjectionMatrix(reflPose, planePt, planeN, baseProj)
+        val row3Indices = setOf(2, 6, 10, 14)
+        val nonRow3Unchanged = oblique != null && (0 until 16).all { idx ->
+            idx in row3Indices || kotlin.math.abs(oblique[idx] - baseProj[idx]) < 1e-12
+        }
+        val row3Changed = oblique != null && row3Indices.any { idx -> kotlin.math.abs(oblique[idx] - baseProj[idx]) > 1e-6 }
+        check("gl33: Lengyel oblique projection modifies only row 3 (indices 2,6,10,14)",
+            nonRow3Unchanged && row3Changed)
+        val (mw, mh) = PcPlanarMirrorMath.resolveMirrorTargetSize(1920, 1080)
+        check("gl33: mirror target size caps max dimension at 512",
+            mw in 1..PcPlanarMirrorMath.MAX_MIRROR_TARGET_SIZE && mh in 1..PcPlanarMirrorMath.MAX_MIRROR_TARGET_SIZE)
+
+        // 5. Avatar & Animesh rigging + CPU skinning fallback.
+        val ws = PcAvatarRigging.PoseWorkspace()
+        PcAvatarRigging.computeAnimeshPoseInto(ws)
+        check("gl33: Animesh pose uses zero pelvisZ and unit heightScale",
+            ws.pelvisZ == 0f && ws.heightScale == 1f && ws.count >= 26)
+        check("gl33: rigged vertex shader uses GLSL 330 core BoneUniforms UBO",
+            PcAvatarRigging.RIGGED_LIT_VERTEX.startsWith("#version 330 core") &&
+                PcAvatarRigging.RIGGED_LIT_VERTEX.contains("BoneUniforms"))
+
+        // 6. AnimConstraints per-joint priority, sequenceId, and trackWeight arbitration.
+        val rigJoints = listOf(
+            AnimConstraints.RigJoint("mPelvis", null, Vec3(0f, 0f, 1f)),
+            AnimConstraints.RigJoint("mShoulderRight", "mPelvis", Vec3(0f, -0.2f, 0.4f)),
+            AnimConstraints.RigJoint("mElbowRight", "mShoulderRight", Vec3(0f, -0.3f, 0f)),
+            AnimConstraints.RigJoint("mWristRight", "mElbowRight", Vec3(0f, -0.3f, 0f)),
+        )
+        val localOffsets = arrayOf(Vec3(0f, 0f, 1f), Vec3(0f, -0.2f, 0.4f), Vec3(0f, -0.3f, 0f), Vec3(0f, -0.3f, 0f))
+        fun fk(rots: Map<String, Quat>, extraPos: Map<String, Vec3>): Pair<Array<Vec3>, Array<Quat>> {
+            val wPos = Array(rigJoints.size) { Vec3.ZERO }
+            val wRot = Array(rigJoints.size) { Quat.IDENTITY }
+            for (i in rigJoints.indices) {
+                val j = rigJoints[i]
+                val pIdx = if (j.parent == null) -1 else rigJoints.indexOfFirst { it.name == j.parent }
+                val lr = rots[j.name] ?: Quat.IDENTITY
+                val lp = localOffsets[i] + (extraPos[j.name] ?: Vec3.ZERO)
+                if (pIdx < 0) {
+                    wPos[i] = lp
+                    wRot[i] = lr
+                } else {
+                    wPos[i] = wPos[pIdx] + wRot[pIdx].rotate(lp)
+                    wRot[i] = wRot[pIdx] * lr
+                }
+            }
+            return wPos to wRot
+        }
+        val (initPos, initRot) = fk(emptyMap(), emptyMap())
+        val baseConstraint = app.linkpoint.core.scene.AnimConstraint(
+            chainLength = 2,
+            type = AnimConstraints.CONSTRAINT_TYPE_POINT,
+            sourceVolume = "mWristRight",
+            sourceOffset = Vec3.ZERO,
+            targetVolume = "mPelvis",
+            targetOffset = Vec3(0.4f, -0.3f, 0.3f),
+            targetDir = Vec3.ZERO,
+            easeInStart = 0f, easeInStop = 0f, easeOutStart = 10f, easeOutStop = 10f,
+        )
+        val lowPrio = AnimConstraints.ConstraintApplication(
+            constraint = baseConstraint,
+            sampleTimeSec = 1f,
+            priority = 1,
+            sequenceId = 1,
+            trackWeight = 1f,
+        )
+        val highPrio = lowPrio.copy(priority = 4, sequenceId = 2, trackWeight = 0.6f)
+        val cRes = AnimConstraints.apply(
+            joints = rigJoints,
+            localOffsets = localOffsets,
+            localRotations = emptyMap(),
+            worldPositions = initPos,
+            worldRotations = initRot,
+            applications = listOf(lowPrio, highPrio),
+            jointPriorities = mapOf("mElbowRight" to 2),
+            jointWeights = mapOf("mElbowRight" to 0.2f),
+            forwardKinematics = ::fk,
+        )
+        check("gl33: AnimConstraints priority/sequence/trackWeight arbitration runs cleanly",
+            cRes.rotations.containsKey("mElbowRight") || cRes.rotations.containsKey("mShoulderRight"))
+
+        // 7. Unified effects budget resolver + GLSL 330 core instanced shaders.
+        val highBudget = PcEffectsBudgetResolver.resolve(presetLevel = 3, drawDistanceMeters = 256f, throttled = false)
+        val throttledBudget = PcEffectsBudgetResolver.resolve(presetLevel = 3, drawDistanceMeters = 256f, throttled = true)
+        check("gl33: effects budget throttles particles, grass, and step divisor under thermal/power pressure",
+            throttledBudget.maxParticles <= PcEffectsBudgetResolver.CONSERVE_MAX_PARTICLES &&
+                throttledBudget.maxGrassBlades <= PcEffectsBudgetResolver.CONSERVE_MAX_GRASS_BLADES &&
+                throttledBudget.particleStepDivisor == PcEffectsBudgetResolver.CONSERVE_PARTICLE_STEP_DIVISOR &&
+                highBudget.maxParticles > throttledBudget.maxParticles)
+        check("gl33: instanced particle and grass shaders are GLSL 330 core",
+            PcInstancedEffectsGl.PARTICLE_VERTEX.startsWith("#version 330 core") &&
+                PcInstancedEffectsGl.GRASS_VERTEX.startsWith("#version 330 core"))
+
+        // 8. Dynamic host-RAM memory budget + BoundedGpuGeometryCache LRU & deferred retirement.
+        check("gl33: default prim cache capacity is 3072 and exceeds MAX_DRAWN_OBJECTS",
+            PcRenderMemoryBudget.DEFAULT_PRIM_CACHE_CAPACITY == 3072 &&
+                PcRenderMemoryBudget.DEFAULT_PRIM_CACHE_CAPACITY > PcRenderOptimization.MAX_DRAWN_OBJECTS)
+        val lowRamMb = PcRenderMemoryBudget.effectiveVramBudgetMb(
+            requestedMb = 512,
+            memoryProfile = HostMemoryProfile(
+                totalPhysicalRamBytes = 2L * 1024L * 1024L * 1024L,
+                isLowRamHost = true,
+                maxJavaHeapBytes = 512L * 1024L * 1024L,
+            ),
+        )
+        val highRamMb = PcRenderMemoryBudget.effectiveVramBudgetMb(
+            requestedMb = 1024,
+            memoryProfile = HostMemoryProfile(
+                totalPhysicalRamBytes = 32L * 1024L * 1024L * 1024L,
+                isLowRamHost = false,
+                maxJavaHeapBytes = 4L * 1024L * 1024L * 1024L,
+            ),
+        )
+        check("gl33: host RAM texture budget clamps to 64..1024 MiB",
+            lowRamMb in 64..1024 && highRamMb in 64..1024 && highRamMb > lowRamMb &&
+                sr.resolvedMemoryBudget().textureBudgetBytes in (64L * 1024L * 1024L)..(1024L * 1024L * 1024L))
+        val retired = ArrayList<String>()
+        val cache = BoundedGpuGeometryCache<Int, String>(
+            maxEntries = 2,
+            maxEstimatedBytes = 1000L,
+            estimateFaceBytes = { 400L },
+        )
+        cache.put(1, listOf("faceA"))
+        cache.put(2, listOf("faceB"))
+        // Adding 3rd entry evicts key 1 into pendingRetirement.
+        cache.put(3, listOf("faceC"))
+        // While faceA is still active this frame, sweepPending must NOT delete it.
+        val sweptWhileActive = cache.sweepPending(setOf("faceA")) { retired += it }
+        // Next frame once faceA is no longer active, sweepPending deletes it.
+        val sweptAfter = cache.sweepPending(emptySet()) { retired += it }
+        check("gl33: BoundedGpuGeometryCache defers active face retirement and sweeps inactive faces",
+            cache.size == 2 && sweptWhileActive == 0 && sweptAfter == 1 && retired == listOf("faceA"))
     }
 
     /** Verify parcel audio streaming (playlist unpacking, ICY metadata, MediaUserOverride),
@@ -33135,6 +33200,200 @@ object SelfTest {
                 !unavailPanel.uploadInventoryButton.isEnabled &&
                 unavailPanel.uploadNoteLabel.text.contains("NewFileAgentInventory") &&
                 capablePanel.canUploadToInventory())
+
+        // 6. Post-process zero-alloc uniform & sun projection scratch helpers, shader invariants, and DoF fallback.
+        val richSettings = app.linkpoint.core.scene.PhotoSettings(
+            depthOfField = app.linkpoint.core.scene.DepthOfFieldSettings(
+                enabled = true,
+                focusDistance = 18f,
+                cocScale = 2.5f,
+                maxCoc = 10f,
+                maxApertureDiameter = 0.04f,
+                ringCount = 3,
+            ),
+            lensFlare = app.linkpoint.core.scene.LensFlareSettings(
+                enabled = true,
+                starburst = false,
+                ghostCount = 6,
+                ghostSpacing = 0.4f,
+                haloThickness = 0.08f,
+                haloRadius = 0.5f,
+                haloThreshold = 0.4f,
+                chromaticAberration = 0.02f,
+            ),
+            vignette = app.linkpoint.core.scene.VignetteSettings(
+                enabled = true,
+                midPoint = 0.6f,
+                roundness = 0.25f,
+                feather = 0.35f,
+                color = Vec3(0.1f, 0.2f, 0.3f),
+            ),
+            blackAndWhite = app.linkpoint.core.scene.BlackAndWhiteSettings(enabled = true),
+        )
+        val scratchU = MutablePostProcessUniforms()
+        val resolvedInto = PcPostProcessPipeline.resolveUniformsInto(richSettings, scratchU)
+        val resolvedImmutable = PcPostProcessPipeline.resolveUniforms(richSettings)
+        val uniformsMatch = resolvedInto === scratchU && resolvedInto.toImmutable() == resolvedImmutable &&
+            resolvedImmutable.dofEnabled && resolvedImmutable.dofRingCount == 3 &&
+            resolvedImmutable.dofMaxCocPixels == 20f && resolvedImmutable.flareGhostCount == 6 &&
+            resolvedImmutable.bwEnabled
+        // Reusing scratchU with default settings overwrites all fields cleanly.
+        val resetInto = PcPostProcessPipeline.resolveUniformsInto(app.linkpoint.core.scene.PhotoSettings.DEFAULT, scratchU)
+        val resetOk = resetInto === scratchU && !scratchU.dofEnabled && !scratchU.flareEnabled &&
+            !scratchU.vignetteEnabled && !scratchU.bwEnabled
+
+        val eye = Vec3(0f, 0f, 10f)
+        val sunDir = floatArrayOf(0f, 1f, 0.4f)
+        val viewMat = Mat4.lookAt(eye, Vec3(0f, 10f, 14f), Vec3(0f, 0f, 1f))
+        val projMat = Mat4.perspective(60f, 16f / 9f, 0.1f, 512f)
+        val sunAlloc = PcPostProcessPipeline.projectSunToScreen(eye, sunDir, viewMat, projMat)
+        val sunScratch = FloatArray(3)
+        val sunInto = PcPostProcessPipeline.projectSunToScreenInto(eye, sunDir, viewMat, projMat, sunScratch)
+        val sunMatch = sunInto === sunScratch &&
+            sunScratch[0] == sunAlloc[0] && sunScratch[1] == sunAlloc[1] && sunScratch[2] == sunAlloc[2] &&
+            sunScratch[2] > 0f
+
+        val dofWarnings = ArrayList<String>()
+        val dofFallbackPipeline = PcPostProcessPipeline(logWarn = { dofWarnings += it })
+        dofFallbackPipeline.enterDofFallback("simulated half-res FBO failure")
+        dofFallbackPipeline.enterDofFallback("second failure should not log again")
+        val shaderContractsOk = PcPostProcessPipeline.POST_VERTEX.contains("layout(location = 0) in vec2 aPos;") &&
+            PcPostProcessPipeline.POST_FRAGMENT.contains("ghostWeight <= 0.001") &&
+            PcPostProcessPipeline.POST_FRAGMENT.contains("uniform sampler2D uDofTex;") &&
+            PcPostProcessPipeline.DOF_SEPARABLE_FRAGMENT.contains("uniform vec2 uDirection;") &&
+            PcPostProcessPipeline.DOF_SEPARABLE_FRAGMENT.contains("uniform float uReadDepth;")
+        check("post-process: zero-alloc scratch uniforms/sun projection, shader invariants, and OnceOnly DoF fallback",
+            uniformsMatch && resetOk && sunMatch &&
+                dofFallbackPipeline.isDofFallbackActive && dofWarnings.size == 1 &&
+                shaderContractsOk)
+
+        // 7. PBO async snapshot readback (N -> N+1), viewport resize safety, sync fallback, and buffer reuse.
+        var fakePboSupported = true
+        var fakeMapReturnsNull = false
+        var fakeNextId = 100
+        var fakeBoundPbo = 0
+        var fakeDeletedPbo = 0
+        var fakePboBacking = ByteArray(0)
+        var fakeAsyncCalls = 0
+        var fakeSyncCalls = 0
+        val fakeGl = object : PcSnapshotGlOps {
+            override fun isPboSupported(): Boolean = fakePboSupported
+            override fun genBuffer(): Int = ++fakeNextId
+            override fun deleteBuffer(bufferId: Int) { fakeDeletedPbo = bufferId }
+            override fun bindPixelPackBuffer(bufferId: Int) { fakeBoundPbo = bufferId }
+            override fun allocatePixelPackBuffer(byteCount: Int) { fakePboBacking = ByteArray(byteCount) }
+            override fun setPackAlignmentOne() {}
+            override fun readPixelsAsyncToBoundPbo(width: Int, height: Int) {
+                fakeAsyncCalls++
+                val count = width * height * 4
+                for (i in 0 until count) {
+                    fakePboBacking[i] = ((i + width) and 0xFF).toByte()
+                }
+            }
+            override fun mapBoundPboReadOnly(): java.nio.ByteBuffer? {
+                if (fakeMapReturnsNull) return null
+                return java.nio.ByteBuffer.wrap(fakePboBacking.copyOf())
+            }
+            override fun unmapBoundPbo(): Boolean = true
+            override fun readPixelsSync(width: Int, height: Int, dst: java.nio.ByteBuffer) {
+                fakeSyncCalls++
+                val count = width * height * 4
+                for (i in 0 until count) {
+                    dst.put(i, ((i * 3 + height) and 0xFF).toByte())
+                }
+            }
+        }
+
+        val readback = PcSnapshotReadback(fakeGl)
+        var frameNResult: Result<PcCapturedSnapshot>? = null
+        readback.captureFrame(4, 2, includeHud = true, stopping = false) { frameNResult = it }
+        val pboQueuedOk = readback.hasInFlightCapture && frameNResult == null &&
+            readback.pboId == 101 && readback.pboCapacityBytes == 32 && fakeBoundPbo == 0 && fakeAsyncCalls == 1
+
+        // Frame N+1: complete Frame N (4x2) before resizing viewport to 6x3.
+        val retryAfterN = readback.completeInFlightIfAny()
+        var frameN1Result: Result<PcCapturedSnapshot>? = null
+        readback.captureFrame(6, 3, includeHud = false, stopping = false) { frameN1Result = it }
+        val retryAfterN1 = readback.completeInFlightIfAny()
+        val snapN = frameNResult?.getOrNull()
+        val snapN1 = frameN1Result?.getOrNull()
+        val pboResizeOk = retryAfterN == null && retryAfterN1 == null &&
+            snapN != null && snapN.width == 4 && snapN.height == 2 && snapN.rgbaBottomUp.size == 32 &&
+            snapN.rgbaBottomUp[0] == 4.toByte() &&
+            snapN1 != null && snapN1.width == 6 && snapN1.height == 3 && snapN1.rgbaBottomUp.size == 72 &&
+            snapN1.rgbaBottomUp[0] == 6.toByte() && readback.pboCapacityBytes == 72
+
+        // Stopping canvas forces immediate sync fallback even when PBO is supported.
+        var stoppingResult: Result<PcCapturedSnapshot>? = null
+        readback.captureFrame(3, 2, includeHud = true, stopping = true) { stoppingResult = it }
+        val stoppingOk = !readback.hasInFlightCapture && stoppingResult?.getOrNull()?.width == 3 && fakeSyncCalls == 1
+
+        // Map failure activates fallback and returns pending capture for sync retry.
+        fakeMapReturnsNull = true
+        var mapFailResult: Result<PcCapturedSnapshot>? = null
+        readback.captureFrame(2, 2, includeHud = false, stopping = false) { mapFailResult = it }
+        val mapFailRetry = readback.completeInFlightIfAny()
+        val mapFailOk = mapFailRetry != null && readback.pboFallbackActive && mapFailResult == null
+        fakeMapReturnsNull = false
+
+        // Release deletes PBO handle and clears capacity.
+        readback.releaseGlResources()
+        val releaseOk = fakeDeletedPbo == 101 && readback.pboId == 0 && readback.pboCapacityBytes == 0
+
+        // PBO unavailable uses reusable direct ByteBuffer across repeated captures.
+        fakePboSupported = false
+        val syncReadback = PcSnapshotReadback(fakeGl)
+        var syncRes1: Result<PcCapturedSnapshot>? = null
+        var syncRes2: Result<PcCapturedSnapshot>? = null
+        syncReadback.captureFrame(4, 4, includeHud = true, stopping = false) { syncRes1 = it }
+        val bufAfterFirst = syncReadback.syncReadBuffer
+        syncReadback.captureFrame(4, 2, includeHud = false, stopping = false) { syncRes2 = it }
+        val bufAfterSecond = syncReadback.syncReadBuffer
+        val syncReuseOk = bufAfterFirst != null && bufAfterFirst.isDirect && bufAfterFirst === bufAfterSecond &&
+            syncRes1?.getOrNull()?.rgbaBottomUp?.size == 64 &&
+            syncRes2?.getOrNull()?.rgbaBottomUp?.size == 32
+        check("snapshot-readback: PBO async N->N+1, resize safety, stopping/unavailable sync fallback with reusable direct ByteBuffer, and GL teardown",
+            pboQueuedOk && pboResizeOk && stoppingOk && mapFailOk && releaseOk && syncReuseOk)
+
+        // 8. Off-EDT preview scaling (progressive bilinear, aspect ratio, no upscaling) & lossless full-res save.
+        val largeImg = java.awt.image.BufferedImage(1920, 1080, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val scaled16x9 = PcSnapshotCodec.scalePreviewImage(largeImg, 480, 270)
+        val wideImg = java.awt.image.BufferedImage(1600, 400, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val scaledWide = PcSnapshotCodec.scalePreviewImage(wideImg, 480, 270)
+        val smallImg = java.awt.image.BufferedImage(100, 50, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val scaledSmall = PcSnapshotCodec.scalePreviewImage(smallImg, 480, 270)
+
+        val fullW = 640
+        val fullH = 360
+        val fullRgba = ByteArray(fullW * fullH * 4) { idx -> if (idx % 4 == 3) -1 else 120 }
+        val fullSnap = PcCapturedSnapshot(fullRgba, fullW, fullH, includeHud = true)
+        unavailPanel.acceptCapturedSnapshot(fullSnap)
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (unavailPanel.previewLabel.icon == null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10L)
+        }
+        val previewIcon = unavailPanel.previewLabel.icon as? javax.swing.ImageIcon
+        val tmpSnapDir = java.nio.file.Files.createTempDirectory("linkpoint-snap-lossless").toFile()
+        val savedPngDimensionsOk = try {
+            val outFile = File(tmpSnapDir, "full.png")
+            val saveLatch = java.util.concurrent.CountDownLatch(1)
+            var savedFile: File? = null
+            unavailPanel.saveSnapshotToFile(outFile, PcSnapshotFormat.PNG) { res ->
+                savedFile = res.getOrNull()
+                saveLatch.countDown()
+            }
+            saveLatch.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            val decoded = savedFile?.let { javax.imageio.ImageIO.read(it) }
+            decoded != null && decoded.width == fullW && decoded.height == fullH
+        } finally {
+            tmpSnapDir.deleteRecursively()
+        }
+        check("snapshot-preview: progressive bilinear off-EDT scaling preserves aspect ratio without upscaling while disk save stays full-res",
+            scaled16x9.width == 480 && scaled16x9.height == 270 &&
+                scaledWide.width == 480 && scaledWide.height == 120 &&
+                scaledSmall === smallImg &&
+                previewIcon != null && previewIcon.iconWidth == 480 && previewIcon.iconHeight == 270 &&
+                savedPngDimensionsOk)
     }
 
     /** Wave 2 parity vectors: Notification Center + wire decoders + DND/debit caution,
@@ -33522,12 +33781,19 @@ object SelfTest {
      * Poser `.anim` v1.0 export & fee-confirmed upload, and Camera Constraints + RLVa clamping.
      */
     private fun runAvatarPanelsAndCameraConstraintsChecks() {
-        // 1. Catalog registration & PcMoreScreen.GESTURES routing
-        check("avatar panels: body_shape, animation_explorer, gestures registered under AVATAR and GESTURES routed",
+        // 1. Catalog registration & canonical PcMoreScreen.panelId routing
+        val catalogIds = LpLayoutModel.PANEL_CATALOG.map { it.id }.toSet()
+        check(
+            "avatar panels: body_shape, animation_explorer, gestures registered under AVATAR and all 17 PcMoreScreen panelIds valid",
             LpLayoutModel.catalogEntry("body_shape")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("animation_explorer")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("gestures")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
-                PcMoreScreenRoute.panelIdFor(PcMoreScreen.GESTURES) == "gestures")
+                PcMoreScreen.entries.all { it.panelId in catalogIds } &&
+                PcMoreScreen.GESTURES.panelId == "gestures" &&
+                PcMoreScreen.CONTROLS.panelId == "settings" &&
+                PcMoreScreen.CALENDAR.panelId == "groups" &&
+                PcMoreScreen.DEVELOPER_SETTINGS.panelId == "diagnostics",
+        )
 
         // 2. Body Shape Studio: VisualParams catalog, draft undo/redo/compare/revert, LLWearable v22 round-trip
         val heightParam = app.linkpoint.core.scene.VisualParams.byId(33)!!
@@ -34475,5 +34741,83 @@ object SelfTest {
             PcLocale.removeListener(listener)
             PcStrings.setLanguage(prevLang, "en-US")
         }
+    }
+
+    private fun runJnaDpapiAndRegistryChecks() {
+        // 1. WindowsDpapiMfaProtector: fails closed on empty inputs and on non-Windows hosts;
+        //    on Windows, performs live in-process JNA Crypt32Util round-trip and rejects wrong entropy.
+        val sampleEntropy = "4:agni|46:https://login.agni.lindenlab.com/cgi-bin/login.cgi|14:alice resident"
+            .toByteArray(Charsets.UTF_8)
+        check(
+            "mfa dpapi: protect/unprotect fail closed on empty input",
+            WindowsDpapiMfaProtector.protect(ByteArray(0), sampleEntropy) == null &&
+                WindowsDpapiMfaProtector.unprotect(ByteArray(0), sampleEntropy) == null,
+        )
+        if (PcMfaTokenStore.isWindowsOs()) {
+            val secret = "mfa-jna-roundtrip-token-9876543210".toByteArray(Charsets.UTF_8)
+            val blob = WindowsDpapiMfaProtector.protect(secret, sampleEntropy)
+            val recovered = blob?.let { WindowsDpapiMfaProtector.unprotect(it, sampleEntropy) }
+            val wrongEntropy = "4:agni|46:https://login.agni.lindenlab.com/cgi-bin/login.cgi|12:bob resident"
+                .toByteArray(Charsets.UTF_8)
+            val wrongResult = blob?.let { WindowsDpapiMfaProtector.unprotect(it, wrongEntropy) }
+            check(
+                "mfa dpapi: Windows in-process JNA Crypt32Util round-trips with scope entropy",
+                blob != null && recovered != null && recovered.contentEquals(secret),
+            )
+            check(
+                "mfa dpapi: Windows in-process JNA Crypt32Util fails closed on wrong entropy",
+                wrongResult == null,
+            )
+        } else {
+            val payload = "non-windows-secret".toByteArray(Charsets.UTF_8)
+            check(
+                "mfa dpapi: non-Windows host fails closed without throwing",
+                WindowsDpapiMfaProtector.protect(payload, sampleEntropy) == null &&
+                    WindowsDpapiMfaProtector.unprotect(payload, sampleEntropy) == null,
+            )
+        }
+
+        // 2. JnaWindowsRegistryBackend: unescape helper, safe non-Windows no-ops, and direct registerSchemes hook.
+        check(
+            "protocol jna: unescapeRegString decodes escaped quotes and backslashes",
+            JnaWindowsRegistryBackend.unescapeRegString("""\"C:\\Program Files\\LinkpointPC.exe\" --slurl \"%1\"""") ==
+                """"C:\Program Files\LinkpointPC.exe" --slurl "%1"""",
+        )
+        if (!JnaWindowsRegistryBackend.isWindows) {
+            check(
+                "protocol jna: non-Windows backend returns null/false safely without spawning reg.exe",
+                JnaWindowsRegistryBackend.queryCommand(PcProtocolRegistrar.HKCU_CLASSES_ROOT, "secondlife") == null &&
+                    !JnaWindowsRegistryBackend.registerSchemes("C:\\LinkpointPC.exe", PcProtocolRegistrar.SCHEMES) &&
+                    !JnaWindowsRegistryBackend.deleteHkcuScheme("secondlife"),
+            )
+            val defaultReport = PcProtocolRegistrar.inspectStatus()
+            check(
+                "protocol jna: PcProtocolRegistrar default inspectStatus reports unsupported on non-Windows",
+                !defaultReport.supportedOnOs,
+            )
+        }
+
+        // Verify PcProtocolRegistrar invokes registerSchemes directly (without requiring importRegFile)
+        // when a backend overrides registerSchemes, while preserving importRegFile fallback for fakes.
+        val directSchemes = mutableListOf<String>()
+        var importCalled = false
+        val directBackend = object : WindowsRegistryBackend {
+            override val isWindows: Boolean = true
+            override fun queryCommand(root: String, scheme: String): String? = null
+            override fun importRegFile(regContent: String): Boolean {
+                importCalled = true
+                return false
+            }
+            override fun registerSchemes(exePath: String, schemes: List<String>): Boolean {
+                directSchemes.addAll(schemes)
+                return true
+            }
+            override fun deleteHkcuScheme(scheme: String): Boolean = true
+        }
+        val directRes = PcProtocolRegistrar.registerAll("C:\\LinkpointPC\\LinkpointPC.exe", directBackend)
+        check(
+            "protocol jna: registerAll uses direct registerSchemes without temp .reg import",
+            directRes.ok && directSchemes == PcProtocolRegistrar.SCHEMES && !importCalled,
+        )
     }
 }

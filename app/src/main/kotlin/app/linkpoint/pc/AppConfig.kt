@@ -1211,6 +1211,7 @@ data class AppConfig(
      * (paired with [AppConfig.flush]) or `async = false` for synchronous persistence.
      * Returns false instead of throwing.
      */
+    @JvmOverloads
     fun save(file: File = FILE, async: Boolean = isDefaultPath(file)): Boolean {
         val currentDefault = FILE
         val path = if (file == currentDefault) defaultCanonicalPath(currentDefault) else canonicalPath(file)
