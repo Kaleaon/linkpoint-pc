@@ -100,6 +100,18 @@ jobs:
           mkdir -p "${{ github.workspace }}/benchmark-reports"
           bash linkpoint-pc/app/build.sh
 
+      - name: Lint tools/VerifyWindowsNtfs.java with javac -Xlint:all -Werror
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_DIR="$(mktemp -d "${RUNNER_TEMP}/verify-ntfs-lint.XXXXXX")"
+          trap 'rm -rf "${OUT_DIR}"' EXIT
+          javac -Xlint:all -Werror \
+            -cp "linkpoint-pc/app/build/linkpoint-pc.jar:linkpoint-pc/app/.deps/*" \
+            -d "${OUT_DIR}" \
+            linkpoint-pc/tools/VerifyWindowsNtfs.java
+          echo "javac -Xlint:all -Werror passed cleanly for tools/VerifyWindowsNtfs.java."
+
       - name: Compile Linkpoint Diagnostics (-Xlint:all -Werror) and run --selftest
         shell: bash
         run: |
