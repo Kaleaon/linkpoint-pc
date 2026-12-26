@@ -566,20 +566,56 @@ class PcDiskByteCache(
     }
 
     /**
-     * Move this bucket to [newDir] (Android's `switchDirectory`). Files
-     * that cannot move stay behind; when [clearOld] is true the old
-     * directory's remaining contents are deleted.
+     * Move this bucket to [newDir] (Android's `switchDirectory`). Tries an
+     * atomic/same-volume move first and falls back to copy-and-delete with
+     * `lastModified` preservation across volumes. If a copy fails mid-file,
+     * any partial destination file is removed and the source file stays intact
+     * in `oldDir` even when [clearOld] is true.
      */
     fun switchDirectory(newDir: File, clearOld: Boolean = false) {
+        switchDirectoryInternal(newDir, clearOld)
+    }
+
+    internal fun switchDirectoryInternal(
+        newDir: File,
+        clearOld: Boolean = false,
+        tryFastMove: (File, File) -> Boolean = Companion::defaultFastMove,
+        copyFile: (File, File) -> Unit = Companion::defaultCopyFile,
+    ) {
         val oldDir = synchronized(lock) {
             if (newDir == dir) return
             dir
         }
         newDir.mkdirs()
+        val movedCleanly = mutableListOf<File>()
         oldDir.listFiles()?.forEach { f ->
-            if (f.isFile) runCatching { f.renameTo(File(newDir, f.name)) }
+            if (!f.isFile) return@forEach
+            val dest = File(newDir, f.name)
+            val originalMtime = f.lastModified()
+            val movedDirectly = runCatching { tryFastMove(f, dest) }.getOrDefault(false)
+            if (movedDirectly) {
+                if (originalMtime > 0L) runCatching { dest.setLastModified(originalMtime) }
+                movedCleanly += f
+            } else {
+                val copied = runCatching {
+                    copyFile(f, dest)
+                    true
+                }.getOrElse {
+                    runCatching { if (dest.exists()) dest.delete() }
+                    false
+                }
+                if (copied) {
+                    if (originalMtime > 0L) runCatching { dest.setLastModified(originalMtime) }
+                    runCatching { f.delete() }
+                    movedCleanly += f
+                }
+            }
         }
-        if (clearOld) oldDir.listFiles()?.forEach { deleteRecursively(it) }
+        if (clearOld) {
+            for (f in movedCleanly) {
+                if (f.exists()) runCatching { f.delete() }
+            }
+        }
         val scanned = scanDirectory(newDir)
         val victims = synchronized(lock) {
             dir = newDir
@@ -594,6 +630,22 @@ class PcDiskByteCache(
 
         /** Minimum interval between disk `setLastModified()` touches on repeated reads of the same key. */
         const val DEFAULT_MTIME_TOUCH_INTERVAL_MS: Long = 60_000L
+
+        private fun defaultFastMove(source: File, dest: File): Boolean = try {
+            Files.move(
+                source.toPath(),
+                dest.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE,
+            )
+            true
+        } catch (_: Exception) {
+            runCatching { source.renameTo(dest) }.getOrDefault(false)
+        }
+
+        private fun defaultCopyFile(source: File, dest: File) {
+            source.copyTo(dest, overwrite = true)
+        }
 
         /** Recursive delete (files + subdirs), mirroring Android's companion. */
         fun deleteRecursively(file: File) {
