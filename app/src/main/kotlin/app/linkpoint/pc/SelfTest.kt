@@ -4715,6 +4715,84 @@ object SelfTest {
                     hkcuStore["hop"] == null &&
                     hkcuStore["secondlife"]?.contains("Firestorm") == true,
             )
+            // Portable mode skips first-run auto-registration, while non-portable first-run on Windows runs it.
+            check(
+                "protocol reg: first-run guard runs on non-portable Windows and skips portable / done / non-Windows",
+                shouldAutoRegisterProtocolsOnFirstRun(isWindows = true, isPortable = false, protocolAutoRegisterDone = false) &&
+                    !shouldAutoRegisterProtocolsOnFirstRun(isWindows = true, isPortable = true, protocolAutoRegisterDone = false) &&
+                    !shouldAutoRegisterProtocolsOnFirstRun(isWindows = true, isPortable = false, protocolAutoRegisterDone = true) &&
+                    !shouldAutoRegisterProtocolsOnFirstRun(isWindows = false, isPortable = false, protocolAutoRegisterDone = false),
+            )
+            // Explicit opt-in registerAll remains available even when portable mode is active.
+            val portableRegDir = java.nio.file.Files.createTempDirectory("linkpoint-portable-reg-selftest").toFile()
+            try {
+                java.io.File(portableRegDir, "portable.txt").writeText("portable\n")
+                val portableActive = AppDataPaths.isPortable(
+                    installDir = portableRegDir,
+                    env = emptyMap(),
+                    props = emptyMap(),
+                    cliPortable = false,
+                )
+                hkcuStore.clear()
+                val portableExplicitRes = PcProtocolRegistrar.registerAll(movedExe, fakeBackend)
+                check(
+                    "protocol reg: portable mode skips auto-registration but keeps explicit registerAll available",
+                    portableActive &&
+                        !shouldAutoRegisterProtocolsOnFirstRun(
+                            isWindows = true,
+                            isPortable = portableActive,
+                            protocolAutoRegisterDone = false,
+                        ) &&
+                        portableExplicitRes.ok &&
+                        portableExplicitRes.affectedSchemes == PcProtocolRegistrar.SCHEMES &&
+                        hkcuStore["secondlife"] == PcProtocolRegistrar.formatRegistryCommand(movedExe),
+                )
+            } finally {
+                portableRegDir.deleteRecursively()
+            }
+            // Temp .reg import files are created inside AppDataPaths.file("temp") (within AppDataPaths.dataDir()),
+            // falling back to AppDataPaths.dataDir() if "temp" exists as a regular file.
+            val regTempDataDir = java.nio.file.Files.createTempDirectory("linkpoint-reg-temp-selftest").toFile()
+            try {
+                AppDataPaths.withDataDirOverride(regTempDataDir) {
+                    val tempReg = RegExeRegistryBackend.writeTempRegFile("Windows Registry Editor Version 5.00\n\n")
+                    try {
+                        val bytes = tempReg.readBytes()
+                        val hasUtf16LeBom = bytes.size >= 2 &&
+                            (bytes[0].toInt() and 0xFF) == 0xFF &&
+                            (bytes[1].toInt() and 0xFF) == 0xFE
+                        val decoded = String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+                        val expectedTempDir = java.io.File(regTempDataDir, "temp").canonicalFile
+                        check(
+                            "protocol reg: temp .reg file is written inside AppDataPaths.file(\"temp\") with UTF-16LE BOM and CRLF",
+                            tempReg.name.startsWith("linkpoint-protocols-") &&
+                                tempReg.name.endsWith(".reg") &&
+                                tempReg.parentFile?.canonicalFile == expectedTempDir &&
+                                hasUtf16LeBom &&
+                                decoded == "Windows Registry Editor Version 5.00\r\n\r\n",
+                        )
+                    } finally {
+                        tempReg.delete()
+                    }
+                    // Replace temp/ directory with a regular file to verify fallback to AppDataPaths.dataDir().
+                    val tempPath = java.io.File(regTempDataDir, "temp")
+                    tempPath.deleteRecursively()
+                    tempPath.writeText("blocking-file")
+                    val fallbackReg = RegExeRegistryBackend.writeTempRegFile("Windows Registry Editor Version 5.00\n")
+                    try {
+                        check(
+                            "protocol reg: temp .reg file falls back to AppDataPaths.dataDir() when temp is not a directory",
+                            fallbackReg.name.startsWith("linkpoint-protocols-") &&
+                                fallbackReg.name.endsWith(".reg") &&
+                                fallbackReg.parentFile?.canonicalFile == regTempDataDir.canonicalFile,
+                        )
+                    } finally {
+                        fallbackReg.delete()
+                    }
+                }
+            } finally {
+                regTempDataDir.deleteRecursively()
+            }
 
             // ---- Loopback IPC: valid handoff, token validation, malformed URI, >4 KiB cap, stale lockfile ----
             val ipcDir = java.nio.file.Files.createTempDirectory("linkpoint-ipc-selftest").toFile()

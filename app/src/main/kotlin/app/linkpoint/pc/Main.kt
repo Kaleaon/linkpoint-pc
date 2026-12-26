@@ -554,6 +554,19 @@ internal fun runAppCdsWarmup(): Int {
     runCatching { javax.swing.UIManager.getLookAndFeelDefaults() }
     return 0
 }
+
+/**
+ * Pure guard for automatic first-run HKCU protocol registration on Windows.
+ * Portable launches skip auto-registration so they never leave stale absolute
+ * executable paths in the host registry; explicit opt-in via CLI or Settings
+ * remains available.
+ */
+internal fun shouldAutoRegisterProtocolsOnFirstRun(
+    isWindows: Boolean = RegExeRegistryBackend.isWindows,
+    isPortable: Boolean = AppDataPaths.isPortable(),
+    protocolAutoRegisterDone: Boolean,
+): Boolean = isWindows && !isPortable && !protocolAutoRegisterDone
+
 fun main(args: Array<String>) {
     val launchArgs = parseLaunchArgs(args)
     if (launchArgs.selftest) {
@@ -637,10 +650,12 @@ fun main(args: Array<String>) {
     runCatching {
         PcUpdateAttempts.stamp(AppDataPaths.installDir(), startupConfig)
     }
-    // First-run per-user HKCU protocol registration (Windows only): claim
-    // unclaimed secondlife://, sl://, and hop:// handlers without admin
-    // rights, never overwriting another viewer's existing registration.
-    if (RegExeRegistryBackend.isWindows && !startupConfig.protocolAutoRegisterDone) {
+    // First-run per-user HKCU protocol registration (non-portable Windows only):
+    // claim unclaimed secondlife://, sl://, and hop:// handlers without admin
+    // rights, never overwriting another viewer's existing registration. Portable
+    // launches skip auto-registration and leave protocolAutoRegisterDone unchanged
+    // so a later non-portable install can still register unclaimed schemes.
+    if (shouldAutoRegisterProtocolsOnFirstRun(protocolAutoRegisterDone = startupConfig.protocolAutoRegisterDone)) {
         val regResult = runCatching { PcProtocolRegistrar.registerUnclaimed() }.getOrNull()
         if (regResult != null) AppLog.info("protocol: first-run — ${regResult.message}")
         startupConfig = startupConfig.copy(protocolAutoRegisterDone = true)

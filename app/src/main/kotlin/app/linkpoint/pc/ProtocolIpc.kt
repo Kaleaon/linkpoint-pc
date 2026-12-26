@@ -175,11 +175,25 @@ object RegExeRegistryBackend : WindowsRegistryBackend {
         }.getOrNull()
     }
 
-    override fun importRegFile(regContent: String): Boolean {
-        if (!isWindows) return false
-        var temp: File? = null
-        return try {
-            temp = File.createTempFile("linkpoint-protocols-", ".reg")
+    internal fun resolveRegTempDir(): File {
+        val preferred = AppDataPaths.file("temp")
+        if (!preferred.exists()) {
+            preferred.mkdirs()
+        }
+        if (preferred.isDirectory) {
+            return preferred
+        }
+        val fallback = AppDataPaths.dataDir()
+        if (!fallback.exists()) {
+            fallback.mkdirs()
+        }
+        return fallback
+    }
+
+    internal fun writeTempRegFile(regContent: String): File {
+        val tempDir = resolveRegTempDir()
+        val temp = File.createTempFile("linkpoint-protocols-", ".reg", tempDir)
+        try {
             val crlf = regContent.replace("\r\n", "\n").replace("\n", "\r\n")
             val utf16 = crlf.toByteArray(Charsets.UTF_16LE)
             temp.outputStream().use { out ->
@@ -188,6 +202,18 @@ object RegExeRegistryBackend : WindowsRegistryBackend {
                 out.write(0xFE)
                 out.write(utf16)
             }
+            return temp
+        } catch (e: Exception) {
+            runCatching { temp.delete() }
+            throw e
+        }
+    }
+
+    override fun importRegFile(regContent: String): Boolean {
+        if (!isWindows) return false
+        var temp: File? = null
+        return try {
+            temp = writeTempRegFile(regContent)
             val proc = ProcessBuilder("reg", "import", temp.absolutePath)
                 .redirectErrorStream(true)
                 .start()
