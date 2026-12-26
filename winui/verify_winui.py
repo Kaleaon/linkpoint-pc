@@ -27,6 +27,7 @@ found and exits non-zero, or prints `OK: ...` and exits 0.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -37,8 +38,24 @@ import tempfile
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import ModuleType
 
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_guardrail_common() -> ModuleType:
+    module_path = DEFAULT_ROOT / "tools" / "localization_guardrail_common.py"
+    spec = importlib.util.spec_from_file_location("localization_guardrail_common", module_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Unable to load shared localization helper from {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_GUARDRAIL_COMMON = _load_guardrail_common()
+strip_c_style_comments = _GUARDRAIL_COMMON.strip_c_style_comments
 
 MSBUILD_NS = "http://schemas.microsoft.com/developer/msbuild/2003"
 XAML_X_NS = "http://schemas.microsoft.com/winfx/2006/xaml"
@@ -62,91 +79,8 @@ FILE_ITEM_KINDS = frozenset(
     }
 )
 
-# Mirror LocalizationCatalogPolicy.h exemptExactTokens() + Linkpoint brand name.
-EXEMPT_EXACT_TOKENS = frozenset(
-    {
-        "Linkpoint",
-        "L$",
-        "FPS",
-        "HUD",
-        "GLES",
-        "PBR",
-        "UUID",
-        "SLURL",
-        "MCP",
-        "AO",
-        "RLVa",
-        "EEP",
-        "BOM",
-        "LSL",
-        "LOD",
-        "VRAM",
-        "RGB",
-        "XYZ",
-        "X",
-        "Y",
-        "Z",
-        "W",
-        "2D",
-        "3D",
-        "360\u00b0",
-        "UI",
-        "IM",
-        "ID",
-        "IP",
-        "URL",
-        "HTTP",
-        "HTTPS",
-        "UDP",
-        "TCP",
-        "DNS",
-        "API",
-        "JSON",
-        "GLSL",
-        "GLB",
-        "DAE",
-        "PNG",
-        "JPEG",
-        "J2K",
-        "WAV",
-        "OGG",
-        "BVH",
-        "ANIM",
-        "COLLADA",
-        "glTF",
-        "MFA",
-        "TOTP",
-        "1x",
-        "2x",
-        "4x",
-        "MS",
-        "KB",
-        "MB",
-        "GB",
-        "Hz",
-        "dB",
-        "m",
-        "km",
-        "s",
-        "A",
-        "B",
-        "C",
-        "D",
-        "L1",
-        "L2",
-        "R1",
-        "R2",
-        "LB",
-        "RB",
-        "LT",
-        "RT",
-        "D-Pad",
-        "L3",
-        "R3",
-        "Start",
-        "Select",
-    }
-)
+# Loaded from tools/localization-exempt-tokens.json (base + WinUI surface additions).
+EXEMPT_EXACT_TOKENS = _GUARDRAIL_COMMON.load_exempt_tokens("winui")
 
 XAML_UI_TEXT_ATTRS = frozenset({"Text", "Content", "Header", "Title", "PlaceholderText"})
 CPP_UI_CALL_RE = re.compile(r"(?:^|[^\w])(?:Text|Title|Header|Content|PlaceholderText)\s*\(")
@@ -175,46 +109,6 @@ EXPECTED_MANIFEST_PLURALS = 8
 MIN_LOCALIZATION_COVERAGE = 0.95
 
 
-def strip_cpp_comments(text: str) -> str:
-    """Remove // and /* ... */ comments while preserving string literals."""
-    out: list[str] = []
-    i = 0
-    n = len(text)
-    while i < n:
-        c = text[i]
-        if c == '"' or c == "'":
-            quote = c
-            out.append(c)
-            i += 1
-            while i < n:
-                ch = text[i]
-                out.append(ch)
-                if ch == "\\" and i + 1 < n:
-                    out.append(text[i + 1])
-                    i += 2
-                    continue
-                i += 1
-                if ch == quote:
-                    break
-            continue
-        if c == "/" and i + 1 < n and text[i + 1] == "/":
-            i += 2
-            while i < n and text[i] != "\n":
-                i += 1
-            continue
-        if c == "/" and i + 1 < n and text[i + 1] == "*":
-            i += 2
-            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
-                if text[i] == "\n":
-                    out.append("\n")
-                i += 1
-            i += 2
-            continue
-        out.append(c)
-        i += 1
-    return "".join(out)
-
-
 def _compile_and_run_policy(header: Path, include_dir: Path) -> tuple[str, list[str], str]:
     """Parse, compile, and run a single *Policy.h header in its own TU."""
     name = header.name
@@ -223,7 +117,7 @@ def _compile_and_run_policy(header: Path, include_dir: Path) -> tuple[str, list[
     except OSError as exc:
         return name, [f"policy {name}: unable to read header ({exc})"], ""
 
-    code = strip_cpp_comments(raw)
+    code = strip_c_style_comments(raw, track_single_quotes=True)
     namespaces = POLICY_NS_RE.findall(code)
     if len(namespaces) != 1:
         return (
@@ -410,8 +304,9 @@ def check_manifests(root: Path) -> tuple[list[str], str]:
     sln_path = winui_dir / "LinkpointWinUI.sln"
     vcxproj_path = project_dir / "LinkpointWinUI.vcxproj"
     filters_path = project_dir / "LinkpointWinUI.vcxproj.filters"
+    nuget_props_path = winui_dir / "NuGetPackages.props"
 
-    for path in (sln_path, vcxproj_path, filters_path):
+    for path in (sln_path, vcxproj_path, filters_path, nuget_props_path):
         if not path.is_file():
             problems.append(f"manifest: missing required file {path.relative_to(root)}")
     if problems:
@@ -426,6 +321,10 @@ def check_manifests(root: Path) -> tuple[list[str], str]:
         filters_root = ET.parse(filters_path).getroot()
     except ET.ParseError as exc:
         return [f"manifest: failed to parse LinkpointWinUI.vcxproj.filters ({exc})"], ""
+    try:
+        nuget_props_root = ET.parse(nuget_props_path).getroot()
+    except ET.ParseError as exc:
+        return [f"manifest: failed to parse NuGetPackages.props ({exc})"], ""
 
     # 1. GUIDs and .sln agreement.
     proj_guids = [(elem.text or "").strip() for elem in vcxproj_root.iter() if _local_tag(elem.tag) == "ProjectGuid"]
@@ -458,6 +357,7 @@ def check_manifests(root: Path) -> tuple[list[str], str]:
     dependent_upons: list[tuple[str, str]] = []
     vcxproj_configs: set[str] = set()
     package_refs: list[str] = []
+    imports_nuget_props = False
 
     for elem in vcxproj_root.iter():
         tag = _local_tag(elem.tag)
@@ -476,13 +376,28 @@ def check_manifests(root: Path) -> tuple[list[str], str]:
             vcxproj_configs.add(inc)
         elif tag == "PackageReference" and inc is not None:
             package_refs.append(inc)
+        elif tag == "Import" and elem.attrib.get("Project") == r"..\NuGetPackages.props":
+            imports_nuget_props = True
+
+    if not imports_nuget_props:
+        problems.append(r"manifest: LinkpointWinUI.vcxproj does not import ..\NuGetPackages.props")
+
+    for elem in nuget_props_root.iter():
+        if _local_tag(elem.tag) == "PackageReference":
+            inc = elem.attrib.get("Include")
+            if inc is not None:
+                package_refs.append(inc)
 
     for inc, kinds in sorted(vcxproj_include_kinds.items()):
         if len(kinds) > 1:
             problems.append(f"manifest: {inc!r} registered under multiple item kinds in .vcxproj: {sorted(kinds)}")
 
-    if len(package_refs) != len(set(package_refs)):
-        problems.append(f"manifest: duplicate PackageReference entries in .vcxproj: {package_refs}")
+    if not package_refs:
+        problems.append("manifest: no PackageReference entries found in .vcxproj or NuGetPackages.props")
+    elif len(package_refs) != len(set(package_refs)):
+        problems.append(
+            f"manifest: duplicate PackageReference entries in .vcxproj / NuGetPackages.props: {package_refs}"
+        )
 
     # 3. Parse .vcxproj.filters items and filter definitions.
     defined_filters: dict[str, str] = {}
@@ -635,7 +550,7 @@ def check_manifests(root: Path) -> tuple[list[str], str]:
     # 11. Absence of stray CMake / props / targets / nuget manifests under winui/.
     stray_names = {"cmakelists.txt", "directory.build.props", "directory.build.targets", "nuget.config"}
     for path in winui_dir.rglob("*"):
-        if not path.is_file():
+        if not path.is_file() or path == nuget_props_path:
             continue
         lname = path.name.lower()
         if lname in stray_names or lname.endswith((".props", ".targets")):
@@ -824,7 +739,7 @@ def check_localization(root: Path) -> tuple[list[str], str]:
 
     for cpp_path in cpp_ui_files:
         try:
-            code = strip_cpp_comments(cpp_path.read_text(encoding="utf-8"))
+            code = strip_c_style_comments(cpp_path.read_text(encoding="utf-8"), track_single_quotes=True)
         except OSError as exc:
             problems.append(f"localization: cannot read {cpp_path.name}: {exc}")
             continue

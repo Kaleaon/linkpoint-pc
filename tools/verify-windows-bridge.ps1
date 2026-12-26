@@ -168,3 +168,32 @@ exit 0
         Remove-Item -Recurse -Force $sandbox -ErrorAction SilentlyContinue
     }
 }
+
+Write-Host "=== 3/3: Windows DPAPI (.NET ProtectedData <-> JNA Crypt32Util) interop check ==="
+Add-Type -AssemblyName System.Security
+$scopeKey = "4:agni|46:https://login.agni.lindenlab.com/cgi-bin/login.cgi|19:windows ci resident"
+$plainToken = "mfa-dotnet-to-jna-interop-token-2026"
+$entropyBytes = [System.Text.Encoding]::UTF8.GetBytes($scopeKey)
+$plainBytes = [System.Text.Encoding]::UTF8.GetBytes($plainToken)
+$dotNetProtected = [System.Security.Cryptography.ProtectedData]::Protect(
+    $plainBytes,
+    $entropyBytes,
+    [System.Security.Cryptography.DataProtectionScope]::CurrentUser
+)
+$dotNetB64 = [Convert]::ToBase64String($dotNetProtected)
+$interopOutput = & java -cp $cp $HelperJava --dpapi-interop $scopeKey $plainToken $dotNetB64
+if ($LASTEXITCODE -ne 0) { throw "VerifyWindowsNtfs --dpapi-interop failed ($LASTEXITCODE)" }
+$interopOutput | ForEach-Object { Write-Host $_ }
+$jnaLine = $interopOutput | Where-Object { $_ -like "JNA_DPAPI_B64=*" } | Select-Object -First 1
+if (-not $jnaLine) { throw "VerifyWindowsNtfs --dpapi-interop did not emit JNA_DPAPI_B64" }
+$jnaBytes = [Convert]::FromBase64String($jnaLine.Substring("JNA_DPAPI_B64=".Length).Trim())
+$dotNetRecoveredBytes = [System.Security.Cryptography.ProtectedData]::Unprotect(
+    $jnaBytes,
+    $entropyBytes,
+    [System.Security.Cryptography.DataProtectionScope]::CurrentUser
+)
+$dotNetRecovered = [System.Text.Encoding]::UTF8.GetString($dotNetRecoveredBytes)
+if ($dotNetRecovered -ne $plainToken) {
+    throw "DPAPI JNA -> .NET round-trip mismatch: expected '$plainToken', got '$dotNetRecovered'"
+}
+Write-Host "PASS: Bidirectional .NET ProtectedData <-> JNA Crypt32Util DPAPI interop verified."
