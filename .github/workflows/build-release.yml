@@ -157,7 +157,7 @@ jobs:
             throw "WINDOWS_SIGN_CERT_BASE64 secret is not configured. Configure WINDOWS_SIGN_CERT_BASE64 and WINDOWS_SIGN_CERT_PASSWORD repository secrets for signed releases (or pass allow_unsigned=true on manual workflow_dispatch)."
           }
 
-      - name: Package and sign the .exe, per-user installer, and release zip
+      - name: Package and sign the .exe, portable zip, and updater zip
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ steps.ver.outputs.version }}
@@ -186,8 +186,6 @@ jobs:
             "linkpoint-pc\dist\LinkpointPC\LinkpointPC.exe",
             "linkpoint-pc\dist\LinkpointPC\app\linkpoint-xinput.dll"
           )
-          $installer = Get-ChildItem "linkpoint-pc\dist" -Filter "LinkpointPC-*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($installer) { $targets += $installer.FullName }
           foreach ($t in $targets) {
             $sig = Get-AuthenticodeSignature -FilePath $t
             if ($sig.Status -ne "Valid") {
@@ -209,14 +207,20 @@ jobs:
             Write-Host "Removed temporary signing certificate."
           }
 
-      - name: Audit the release zip payload
+      - name: Audit the release zip payloads
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ steps.ver.outputs.version }}
         run: |
           $v = $env:RELEASE_VERSION
+          $unexpectedInstaller = Get-ChildItem "linkpoint-pc\dist" -Filter "LinkpointPC-*.exe" -ErrorAction SilentlyContinue
+          if ($unexpectedInstaller) {
+            throw "Unexpected per-user installer executable produced: $($unexpectedInstaller.FullName -join ', ')"
+          }
           python linkpoint-pc\tools\audit-release-zip.py "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
-          if ($LASTEXITCODE -ne 0) { throw "Release zip payload audit failed ($LASTEXITCODE)" }
+          if ($LASTEXITCODE -ne 0) { throw "Updater zip payload audit failed ($LASTEXITCODE)" }
+          python linkpoint-pc\tools\audit-release-zip.py --portable "linkpoint-pc\dist\linkpoint-pc-portable-$v.zip"
+          if ($LASTEXITCODE -ne 0) { throw "Portable zip payload audit failed ($LASTEXITCODE)" }
 
       - name: Enforce release benchmark and package-size budgets
         shell: pwsh
@@ -245,11 +249,11 @@ jobs:
           GITHUB_REPO: ${{ github.repository }}
         run: |
           $v = $env:RELEASE_VERSION
-          $zip = "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
-          $assets = @($zip)
-          $installer = Get-ChildItem "linkpoint-pc\dist" -Filter "LinkpointPC-*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($installer) { $assets += $installer.FullName }
-          gh release create "v$v" $assets --repo $env:GITHUB_REPO --title "Linkpoint PC $v" --notes "Built on GitHub Actions (windows-latest). First install: download the LinkpointPC installer .exe and run it (per-user install, no admin needed). Manual path: download the zip, unzip, run LinkpointPC.exe. Installed copies can also use Check for Updates." --target main
+          $portableZip = "linkpoint-pc\dist\linkpoint-pc-portable-$v.zip"
+          $updaterZip = "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
+          $assets = @($portableZip, $updaterZip)
+          $notes = "Built on GitHub Actions (windows-latest). First install (recommended): download linkpoint-pc-portable-$v.zip, extract it to any folder or drive, and run LinkpointPC.exe. The portable archive includes portable.txt so all settings, caches, and logs stay inside the extracted folder with zero Windows Installer registration; move or back up the installation anytime by moving or copying that folder. Existing installations can upgrade in place using Check for Updates (served via update.json from linkpoint-pc-app-$v.zip)."
+          gh release create "v$v" $assets --repo $env:GITHUB_REPO --title "Linkpoint PC $v" --notes $notes --target main
 
       - name: Rewrite update.json for the new release
         shell: pwsh
