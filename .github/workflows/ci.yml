@@ -145,6 +145,7 @@ jobs:
           python3 -m unittest linkpoint-pc/tools/test_evaluate_benchmarks.py
           python3 linkpoint-pc/tools/evaluate-benchmarks.py \
             --budgets linkpoint-pc/benchmarks/budgets.json \
+            --platform linux \
             --report "${{ github.workspace }}/benchmark-reports/native-benchmark-linux.json" \
             --report "${{ github.workspace }}/benchmark-reports/jvm-benchmark-linux.json" \
             --measure-size "app_jar_mb=linkpoint-pc/app/build/linkpoint-pc.jar" \
@@ -250,6 +251,7 @@ jobs:
         run: |
           python linkpoint-pc\tools\evaluate-benchmarks.py `
             --budgets linkpoint-pc\benchmarks\budgets.json `
+            --platform windows `
             --report "$env:GITHUB_WORKSPACE\benchmark-reports-windows\jvm-benchmark-windows.json" `
             --measure-size "app_jar_mb=linkpoint-pc\app\build\linkpoint-pc.jar" `
             --size-report-out "$env:GITHUB_WORKSPACE\benchmark-reports-windows\package-sizes-windows.json" `
