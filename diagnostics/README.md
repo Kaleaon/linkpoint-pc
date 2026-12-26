@@ -27,14 +27,46 @@ Tools while enabled (MCP JSON-RPC 2.0 over the relay):
   only while enabled, each call logged on screen
 
 Build: GitHub Actions `build-diagnostics` workflow (manual
-dispatch, windows-latest) — compiles with the LWJGL jars pinned in
-`app/deps.sha256`, runs `--selftest`, and packages a
+dispatch, windows-latest) — dynamically resolves and caches the
+LWJGL jars pinned in `app/deps.sha256`, compiles with
+`javac -Xlint:all -Werror`, runs `--selftest`, and packages a
 self-contained installer `.exe` (jpackage, bundled runtime) plus
-an app-image zip as workflow artifacts.
+an app-image zip as workflow artifacts. Every pull request and
+`main` push also compiles `LinkpointDiagnostics.java` with
+`-Xlint:all -Werror` and runs headless `--selftest` on Linux in
+`.github/workflows/ci.yml`.
 
-Local check:
+Local check (run from the repository root; reuses `app/.deps`
+populated by `app/build.sh` or fetches and verifies missing JARs
+from `app/deps.sha256`):
 
 ```bash
-javac -cp <lwjgl jars> -d out diagnostics/src/main/java/app/linkpoint/diag/LinkpointDiagnostics.java
-java -cp out:<lwjgl jars> app.linkpoint.diag.LinkpointDiagnostics --selftest
+set -euo pipefail
+mkdir -p app/.deps /tmp/diagnostics-out
+cp_entries=()
+while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+  line="${raw_line%$'\r'}"
+  line="${line#"${line%%[![:space:]]*}"}"
+  case "$line" in ""|\#*) continue ;; esac
+  read -r expected_sha name maven_path <<< "$line"
+  if [[ "$name" =~ ^(lwjgl|lwjgl-opengl|lwjgl-jawt|lwjgl3-awt)-[0-9].*\.jar$ ]] && [[ "$name" != *-natives-* ]]; then
+    jar_path="app/.deps/${name}"
+    if [ ! -f "$jar_path" ]; then
+      curl -fsSL -o "$jar_path" "https://repo1.maven.org/maven2/${maven_path}"
+    fi
+    actual_sha="$(sha256sum "$jar_path" | awk '{print tolower($1)}')"
+    expected_sha="$(printf '%s' "$expected_sha" | tr '[:upper:]' '[:lower:]')"
+    if [ "$actual_sha" != "$expected_sha" ]; then
+      rm -f "$jar_path"
+      echo "ERROR: SHA-256 mismatch for $name" >&2
+      exit 1
+    fi
+    cp_entries+=("$jar_path")
+  fi
+done < app/deps.sha256
+[ "${#cp_entries[@]}" -eq 4 ]
+diag_cp="$(IFS=:; printf '%s' "${cp_entries[*]}")"
+javac -Xlint:all -Werror -cp "$diag_cp" -d /tmp/diagnostics-out \
+  diagnostics/src/main/java/app/linkpoint/diag/LinkpointDiagnostics.java
+java -cp "/tmp/diagnostics-out:${diag_cp}" app.linkpoint.diag.LinkpointDiagnostics --selftest
 ```

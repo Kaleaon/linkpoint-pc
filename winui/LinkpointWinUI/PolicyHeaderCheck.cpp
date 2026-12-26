@@ -29,6 +29,7 @@
 #include "NetworkRecoveryPolicy.h"
 #include "NotecardCodecPolicy.h"
 #include "NotificationCenterPolicy.h"
+#include "PortableStoragePolicy.h"
 #include "PoseRiggedUnifyPolicy.h"
 #include "PredictivePreloadPolicy.h"
 #include "RendererCrashSafetyPolicy.h"
@@ -47,6 +48,6 @@
 #include "XmlXxePolicy.h"
 
 namespace linkpoint_policy_header_check {
-inline constexpr int kCheckedPolicyHeaderCount = 36;
-static_assert(kCheckedPolicyHeaderCount == 36, "Expected 36 policy headers");
+inline constexpr int kCheckedPolicyHeaderCount = 37;
+static_assert(kCheckedPolicyHeaderCount == 37, "Expected 37 policy headers");
 } // namespace linkpoint_policy_header_check

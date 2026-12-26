@@ -334,38 +334,47 @@ internal object PcColladaGeometryParser {
         val authoringTool: String,
     )
 
-    private fun parseAssetElement(reader: XMLStreamReader): AssetMeta {
-        var upAxis = "Y_UP"
-        var unitMeter = 1f
-        var authoringTool = "Unknown"
+    private inline fun forEachChildElement(
+        reader: XMLStreamReader,
+        onChild: (localName: String) -> Boolean,
+    ) {
         var depth = 1
         while (depth > 0 && reader.hasNext()) {
             when (reader.next()) {
                 XMLStreamConstants.START_ELEMENT -> {
-                    if (depth == 1) {
-                        when (reader.localName) {
-                            "up_axis" -> {
-                                val text = readElementText(reader).trim().uppercase()
-                                if (text.isNotBlank()) upAxis = text
-                            }
-                            "unit" -> {
-                                val meter = reader.getAttributeValue(null, "meter")?.toFloatOrNull()
-                                if (meter != null && meter.isFinite() && meter > 0f) {
-                                    unitMeter = meter
-                                }
-                                skipElement(reader)
-                            }
-                            "contributor" -> {
-                                val tool = parseContributorAuthoringTool(reader)
-                                if (tool.isNotBlank()) authoringTool = tool
-                            }
-                            else -> depth++
-                        }
-                    } else {
+                    if (depth != 1 || !onChild(reader.localName)) {
                         depth++
                     }
                 }
                 XMLStreamConstants.END_ELEMENT -> depth--
+            }
+        }
+    }
+
+    private fun parseAssetElement(reader: XMLStreamReader): AssetMeta {
+        var upAxis = "Y_UP"
+        var unitMeter = 1f
+        var authoringTool = "Unknown"
+        forEachChildElement(reader) { name ->
+            when (name) {
+                "up_axis" -> {
+                    val text = readElementText(reader).trim().uppercase()
+                    if (text.isNotBlank()) upAxis = text
+                    true
+                }
+                "unit" -> {
+                    val meter = reader.getAttributeValue(null, "meter")?.toFloatOrNull()
+                    if (meter != null && meter.isFinite() && meter > 0f) {
+                        unitMeter = meter
+                    }
+                    false
+                }
+                "contributor" -> {
+                    val tool = parseContributorAuthoringTool(reader)
+                    if (tool.isNotBlank()) authoringTool = tool
+                    true
+                }
+                else -> false
             }
         }
         return AssetMeta(upAxis, unitMeter, authoringTool)
@@ -373,17 +382,12 @@ internal object PcColladaGeometryParser {
 
     private fun parseContributorAuthoringTool(reader: XMLStreamReader): String {
         var authoringTool = ""
-        var depth = 1
-        while (depth > 0 && reader.hasNext()) {
-            when (reader.next()) {
-                XMLStreamConstants.START_ELEMENT -> {
-                    if (depth == 1 && reader.localName == "authoring_tool" && authoringTool.isEmpty()) {
-                        authoringTool = readElementText(reader).trim()
-                    } else {
-                        depth++
-                    }
-                }
-                XMLStreamConstants.END_ELEMENT -> depth--
+        forEachChildElement(reader) { name ->
+            if (name == "authoring_tool" && authoringTool.isEmpty()) {
+                authoringTool = readElementText(reader).trim()
+                true
+            } else {
+                false
             }
         }
         return authoringTool
@@ -396,17 +400,12 @@ internal object PcColladaGeometryParser {
             return null
         }
         var result: PcColladaMaterialInfo? = null
-        var depth = 1
-        while (depth > 0 && reader.hasNext()) {
-            when (reader.next()) {
-                XMLStreamConstants.START_ELEMENT -> {
-                    if (depth == 1 && reader.localName == "profile_COMMON" && result == null) {
-                        result = parseProfileCommon(reader, id)
-                    } else {
-                        depth++
-                    }
-                }
-                XMLStreamConstants.END_ELEMENT -> depth--
+        forEachChildElement(reader) { name ->
+            if (name == "profile_COMMON" && result == null) {
+                result = parseProfileCommon(reader, id)
+                true
+            } else {
+                false
             }
         }
         return result
@@ -414,17 +413,12 @@ internal object PcColladaGeometryParser {
 
     private fun parseProfileCommon(reader: XMLStreamReader, effectId: String): PcColladaMaterialInfo? {
         var result: PcColladaMaterialInfo? = null
-        var depth = 1
-        while (depth > 0 && reader.hasNext()) {
-            when (reader.next()) {
-                XMLStreamConstants.START_ELEMENT -> {
-                    if (depth == 1 && reader.localName == "technique" && result == null) {
-                        result = parseEffectTechnique(reader, effectId)
-                    } else {
-                        depth++
-                    }
-                }
-                XMLStreamConstants.END_ELEMENT -> depth--
+        forEachChildElement(reader) { name ->
+            if (name == "technique" && result == null) {
+                result = parseEffectTechnique(reader, effectId)
+                true
+            } else {
+                false
             }
         }
         return result
@@ -435,23 +429,33 @@ internal object PcColladaGeometryParser {
         var blinn: PcColladaMaterialInfo? = null
         var lambert: PcColladaMaterialInfo? = null
         var constant: PcColladaMaterialInfo? = null
-        var depth = 1
-        while (depth > 0 && reader.hasNext()) {
-            when (reader.next()) {
-                XMLStreamConstants.START_ELEMENT -> {
-                    if (depth == 1) {
-                        when (reader.localName) {
-                            "phong" -> if (phong == null) phong = parseShaderElement(reader, effectId) else skipElement(reader)
-                            "blinn" -> if (blinn == null) blinn = parseShaderElement(reader, effectId) else skipElement(reader)
-                            "lambert" -> if (lambert == null) lambert = parseShaderElement(reader, effectId) else skipElement(reader)
-                            "constant" -> if (constant == null) constant = parseShaderElement(reader, effectId) else skipElement(reader)
-                            else -> depth++
-                        }
-                    } else {
-                        depth++
-                    }
+        forEachChildElement(reader) { name ->
+            when (name) {
+                "phong" -> if (phong == null) {
+                    phong = parseShaderElement(reader, effectId)
+                    true
+                } else {
+                    false
                 }
-                XMLStreamConstants.END_ELEMENT -> depth--
+                "blinn" -> if (blinn == null) {
+                    blinn = parseShaderElement(reader, effectId)
+                    true
+                } else {
+                    false
+                }
+                "lambert" -> if (lambert == null) {
+                    lambert = parseShaderElement(reader, effectId)
+                    true
+                } else {
+                    false
+                }
+                "constant" -> if (constant == null) {
+                    constant = parseShaderElement(reader, effectId)
+                    true
+                } else {
+                    false
+                }
+                else -> false
             }
         }
         return phong ?: blinn ?: lambert ?: constant
@@ -461,22 +465,27 @@ internal object PcColladaGeometryParser {
         var diffuseColor: FloatArray? = null
         var emissionColor: FloatArray? = null
         var shininess: Float? = null
-        var depth = 1
-        while (depth > 0 && reader.hasNext()) {
-            when (reader.next()) {
-                XMLStreamConstants.START_ELEMENT -> {
-                    if (depth == 1) {
-                        when (reader.localName) {
-                            "diffuse" -> if (diffuseColor == null) diffuseColor = readChildColor(reader) else skipElement(reader)
-                            "emission" -> if (emissionColor == null) emissionColor = readChildColor(reader) else skipElement(reader)
-                            "shininess" -> if (shininess == null) shininess = readChildFloat(reader) else skipElement(reader)
-                            else -> depth++
-                        }
-                    } else {
-                        depth++
-                    }
+        forEachChildElement(reader) { name ->
+            when (name) {
+                "diffuse" -> if (diffuseColor == null) {
+                    diffuseColor = readChildColor(reader)
+                    true
+                } else {
+                    false
                 }
-                XMLStreamConstants.END_ELEMENT -> depth--
+                "emission" -> if (emissionColor == null) {
+                    emissionColor = readChildColor(reader)
+                    true
+                } else {
+                    false
+                }
+                "shininess" -> if (shininess == null) {
+                    shininess = readChildFloat(reader)
+                    true
+                } else {
+                    false
+                }
+                else -> false
             }
         }
         val baseColor = if (diffuseColor != null && diffuseColor.size >= 3) {
@@ -516,17 +525,12 @@ internal object PcColladaGeometryParser {
 
     private fun readChildColor(reader: XMLStreamReader): FloatArray? {
         var color: FloatArray? = null
-        var depth = 1
-        while (depth > 0 && reader.hasNext()) {
-            when (reader.next()) {
-                XMLStreamConstants.START_ELEMENT -> {
-                    if (depth == 1 && reader.localName == "color" && color == null) {
-                        color = readFloatArray(reader, 4)
-                    } else {
-                        depth++
-                    }
-                }
-                XMLStreamConstants.END_ELEMENT -> depth--
+        forEachChildElement(reader) { name ->
+            if (name == "color" && color == null) {
+                color = readFloatArray(reader, 4)
+                true
+            } else {
+                false
             }
         }
         return color
@@ -534,17 +538,12 @@ internal object PcColladaGeometryParser {
 
     private fun readChildFloat(reader: XMLStreamReader): Float? {
         var value: Float? = null
-        var depth = 1
-        while (depth > 0 && reader.hasNext()) {
-            when (reader.next()) {
-                XMLStreamConstants.START_ELEMENT -> {
-                    if (depth == 1 && reader.localName == "float" && value == null) {
-                        value = readElementText(reader).trim().toFloatOrNull()
-                    } else {
-                        depth++
-                    }
-                }
-                XMLStreamConstants.END_ELEMENT -> depth--
+        forEachChildElement(reader) { name ->
+            if (name == "float" && value == null) {
+                value = readElementText(reader).trim().toFloatOrNull()
+                true
+            } else {
+                false
             }
         }
         return value
@@ -558,19 +557,11 @@ internal object PcColladaGeometryParser {
         }
         val matName = reader.getAttributeValue(null, "name").orEmpty().ifBlank { matId }
         var effectId = ""
-        var depth = 1
-        while (depth > 0 && reader.hasNext()) {
-            when (reader.next()) {
-                XMLStreamConstants.START_ELEMENT -> {
-                    if (depth == 1 && reader.localName == "instance_effect" && effectId.isEmpty()) {
-                        effectId = reader.getAttributeValue(null, "url").orEmpty().removePrefix("#")
-                        skipElement(reader)
-                    } else {
-                        depth++
-                    }
-                }
-                XMLStreamConstants.END_ELEMENT -> depth--
+        forEachChildElement(reader) { name ->
+            if (name == "instance_effect" && effectId.isEmpty()) {
+                effectId = reader.getAttributeValue(null, "url").orEmpty().removePrefix("#")
             }
+            false
         }
         return RawMaterialRef(matId, matName, effectId)
     }
@@ -585,24 +576,37 @@ internal object PcColladaGeometryParser {
         }
         var results: List<ParsedGeometry> = emptyList()
         var parsedMesh = false
-        var depth = 1
-        while (depth > 0 && reader.hasNext()) {
-            when (reader.next()) {
-                XMLStreamConstants.START_ELEMENT -> {
-                    if (depth == 1 && reader.localName == "mesh" && !parsedMesh) {
-                        results = parseMeshElement(reader, geomName, options)
-                        parsedMesh = true
-                    } else {
-                        depth++
-                    }
-                }
-                XMLStreamConstants.END_ELEMENT -> depth--
+        forEachChildElement(reader) { name ->
+            if (name == "mesh" && !parsedMesh) {
+                results = parseMeshElement(reader, geomName, options)
+                parsedMesh = true
+                true
+            } else {
+                false
             }
         }
         return results
     }
 
     private class FloatSource(val data: FloatArray, val stride: Int)
+
+    private fun appendNamedSubmeshes(
+        dst: MutableList<ParsedGeometry>,
+        src: List<ParsedGeometry>,
+        geomName: String,
+        startIndex: Int,
+    ): Int {
+        var pIdx = startIndex
+        for (item in src) {
+            val sm = item.submesh
+            dst += ParsedGeometry(
+                submesh = PcMeshUploadEncoder.SubmeshInput("$geomName #$pIdx", sm.positions, sm.normals, sm.uvs, sm.indices),
+                materialSymbol = item.materialSymbol,
+            )
+            pIdx++
+        }
+        return pIdx
+    }
 
     private fun parseMeshElement(
         reader: XMLStreamReader,
@@ -617,68 +621,55 @@ internal object PcColladaGeometryParser {
         val triResults = ArrayList<ParsedGeometry>()
         val polyResults = ArrayList<ParsedGeometry>()
 
-        var depth = 1
-        while (depth > 0 && reader.hasNext()) {
-            when (reader.next()) {
-                XMLStreamConstants.START_ELEMENT -> {
-                    if (depth == 1) {
-                        when (reader.localName) {
-                            "source" -> parseSourceElement(reader, floatArrays)
-                            "vertices" -> parseVerticesElement(
-                                reader,
-                                options.resolveVertexNormalsAndUvs,
-                                vertexPosMap,
-                                vertexNormMap,
-                                vertexUvMap,
-                            )
-                            "triangles" -> parsePrimitiveElement(
-                                reader = reader,
-                                isPolylist = false,
-                                floatArrays = floatArrays,
-                                vertexPosMap = vertexPosMap,
-                                vertexNormMap = vertexNormMap,
-                                vertexUvMap = vertexUvMap,
-                                options = options,
-                            )?.let { triResults += it }
-                            "polylist" -> parsePrimitiveElement(
-                                reader = reader,
-                                isPolylist = true,
-                                floatArrays = floatArrays,
-                                vertexPosMap = vertexPosMap,
-                                vertexNormMap = vertexNormMap,
-                                vertexUvMap = vertexUvMap,
-                                options = options,
-                            )?.let { polyResults += it }
-                            else -> depth++
-                        }
-                    } else {
-                        depth++
-                    }
+        forEachChildElement(reader) { name ->
+            when (name) {
+                "source" -> {
+                    parseSourceElement(reader, floatArrays)
+                    true
                 }
-                XMLStreamConstants.END_ELEMENT -> depth--
+                "vertices" -> {
+                    parseVerticesElement(
+                        reader,
+                        options.resolveVertexNormalsAndUvs,
+                        vertexPosMap,
+                        vertexNormMap,
+                        vertexUvMap,
+                    )
+                    true
+                }
+                "triangles" -> {
+                    parsePrimitiveElement(
+                        reader = reader,
+                        isPolylist = false,
+                        floatArrays = floatArrays,
+                        vertexPosMap = vertexPosMap,
+                        vertexNormMap = vertexNormMap,
+                        vertexUvMap = vertexUvMap,
+                        options = options,
+                    )?.let { triResults += it }
+                    true
+                }
+                "polylist" -> {
+                    parsePrimitiveElement(
+                        reader = reader,
+                        isPolylist = true,
+                        floatArrays = floatArrays,
+                        vertexPosMap = vertexPosMap,
+                        vertexNormMap = vertexNormMap,
+                        vertexUvMap = vertexUvMap,
+                        options = options,
+                    )?.let { polyResults += it }
+                    true
+                }
+                else -> false
             }
         }
 
         val total = triResults.size + polyResults.size
         if (total == 0) return emptyList()
         val combined = ArrayList<ParsedGeometry>(total)
-        var pIdx = 0
-        for (item in triResults) {
-            val sm = item.submesh
-            combined += ParsedGeometry(
-                submesh = PcMeshUploadEncoder.SubmeshInput("$geomName #$pIdx", sm.positions, sm.normals, sm.uvs, sm.indices),
-                materialSymbol = item.materialSymbol,
-            )
-            pIdx++
-        }
-        for (item in polyResults) {
-            val sm = item.submesh
-            combined += ParsedGeometry(
-                submesh = PcMeshUploadEncoder.SubmeshInput("$geomName #$pIdx", sm.positions, sm.normals, sm.uvs, sm.indices),
-                materialSymbol = item.materialSymbol,
-            )
-            pIdx++
-        }
+        val nextIdx = appendNamedSubmeshes(combined, triResults, geomName, 0)
+        appendNamedSubmeshes(combined, polyResults, geomName, nextIdx)
         return combined
     }
 
@@ -690,31 +681,23 @@ internal object PcColladaGeometryParser {
         var floats: FloatArray? = null
         var stride = 3
         var seenTechnique = false
-        var depth = 1
-        while (depth > 0 && reader.hasNext()) {
-            when (reader.next()) {
-                XMLStreamConstants.START_ELEMENT -> {
-                    if (depth == 1) {
-                        when (reader.localName) {
-                            "float_array" -> if (floats == null) {
-                                val countHint = reader.getAttributeValue(null, "count")?.toIntOrNull() ?: 64
-                                floats = readFloatArray(reader, countHint)
-                            } else {
-                                skipElement(reader)
-                            }
-                            "technique_common" -> if (!seenTechnique) {
-                                seenTechnique = true
-                                stride = parseAccessorStride(reader)
-                            } else {
-                                skipElement(reader)
-                            }
-                            else -> depth++
-                        }
-                    } else {
-                        depth++
-                    }
+        forEachChildElement(reader) { name ->
+            when (name) {
+                "float_array" -> if (floats == null) {
+                    val countHint = reader.getAttributeValue(null, "count")?.toIntOrNull() ?: 64
+                    floats = readFloatArray(reader, countHint)
+                    true
+                } else {
+                    false
                 }
-                XMLStreamConstants.END_ELEMENT -> depth--
+                "technique_common" -> if (!seenTechnique) {
+                    seenTechnique = true
+                    stride = parseAccessorStride(reader)
+                    true
+                } else {
+                    false
+                }
+                else -> false
             }
         }
         val f = floats
@@ -726,20 +709,12 @@ internal object PcColladaGeometryParser {
     private fun parseAccessorStride(reader: XMLStreamReader): Int {
         var stride = 3
         var found = false
-        var depth = 1
-        while (depth > 0 && reader.hasNext()) {
-            when (reader.next()) {
-                XMLStreamConstants.START_ELEMENT -> {
-                    if (depth == 1 && reader.localName == "accessor" && !found) {
-                        stride = reader.getAttributeValue(null, "stride")?.toIntOrNull() ?: 3
-                        found = true
-                        skipElement(reader)
-                    } else {
-                        depth++
-                    }
-                }
-                XMLStreamConstants.END_ELEMENT -> depth--
+        forEachChildElement(reader) { name ->
+            if (name == "accessor" && !found) {
+                stride = reader.getAttributeValue(null, "stride")?.toIntOrNull() ?: 3
+                found = true
             }
+            false
         }
         return stride
     }
@@ -756,29 +731,21 @@ internal object PcColladaGeometryParser {
             skipElement(reader)
             return
         }
-        var depth = 1
-        while (depth > 0 && reader.hasNext()) {
-            when (reader.next()) {
-                XMLStreamConstants.START_ELEMENT -> {
-                    if (depth == 1 && reader.localName == "input") {
-                        val ref = reader.getAttributeValue(null, "source").orEmpty().removePrefix("#")
-                        val sem = reader.getAttributeValue(null, "semantic").orEmpty()
-                        if (ref.isNotBlank()) {
-                            when (sem) {
-                                "POSITION" -> vertexPosMap[vid] = ref
-                                "NORMAL" -> if (resolveVertexNormalsAndUvs) vertexNormMap[vid] = ref
-                                "TEXCOORD" -> if (resolveVertexNormalsAndUvs && vid !in vertexUvMap) {
-                                    vertexUvMap[vid] = ref
-                                }
-                            }
+        forEachChildElement(reader) { name ->
+            if (name == "input") {
+                val ref = reader.getAttributeValue(null, "source").orEmpty().removePrefix("#")
+                val sem = reader.getAttributeValue(null, "semantic").orEmpty()
+                if (ref.isNotBlank()) {
+                    when (sem) {
+                        "POSITION" -> vertexPosMap[vid] = ref
+                        "NORMAL" -> if (resolveVertexNormalsAndUvs) vertexNormMap[vid] = ref
+                        "TEXCOORD" -> if (resolveVertexNormalsAndUvs && vid !in vertexUvMap) {
+                            vertexUvMap[vid] = ref
                         }
-                        skipElement(reader)
-                    } else {
-                        depth++
                     }
                 }
-                XMLStreamConstants.END_ELEMENT -> depth--
             }
+            false
         }
     }
 
@@ -806,57 +773,49 @@ internal object PcColladaGeometryParser {
         var rawIndices: IntArray? = null
         var vcountList: IntArray? = null
 
-        var depth = 1
-        while (depth > 0 && reader.hasNext()) {
-            when (reader.next()) {
-                XMLStreamConstants.START_ELEMENT -> {
-                    if (depth == 1) {
-                        when (reader.localName) {
-                            "input" -> {
-                                hasInputs = true
-                                val sem = reader.getAttributeValue(null, "semantic").orEmpty()
-                                val off = reader.getAttributeValue(null, "offset")?.toIntOrNull() ?: 0
-                                maxOffset = max(maxOffset, off)
-                                val rawSrc = reader.getAttributeValue(null, "source").orEmpty().removePrefix("#")
-                                when (sem) {
-                                    "VERTEX" -> {
-                                        posSrcId = vertexPosMap[rawSrc] ?: rawSrc
-                                        posOffset = off
-                                        if (options.resolveVertexNormalsAndUvs) {
-                                            if (normSrcId == null && rawSrc in vertexNormMap) {
-                                                normSrcId = vertexNormMap[rawSrc]
-                                                normOffset = off
-                                            }
-                                            if (uvSrcId == null && rawSrc in vertexUvMap) {
-                                                uvSrcId = vertexUvMap[rawSrc]
-                                                uvOffset = off
-                                            }
-                                        }
-                                    }
-                                    "POSITION" -> { posSrcId = rawSrc; posOffset = off }
-                                    "NORMAL" -> { normSrcId = rawSrc; normOffset = off }
-                                    "TEXCOORD" -> if (uvSrcId == null) { uvSrcId = rawSrc; uvOffset = off }
+        forEachChildElement(reader) { name ->
+            when (name) {
+                "input" -> {
+                    hasInputs = true
+                    val sem = reader.getAttributeValue(null, "semantic").orEmpty()
+                    val off = reader.getAttributeValue(null, "offset")?.toIntOrNull() ?: 0
+                    maxOffset = max(maxOffset, off)
+                    val rawSrc = reader.getAttributeValue(null, "source").orEmpty().removePrefix("#")
+                    when (sem) {
+                        "VERTEX" -> {
+                            posSrcId = vertexPosMap[rawSrc] ?: rawSrc
+                            posOffset = off
+                            if (options.resolveVertexNormalsAndUvs) {
+                                if (normSrcId == null && rawSrc in vertexNormMap) {
+                                    normSrcId = vertexNormMap[rawSrc]
+                                    normOffset = off
                                 }
-                                skipElement(reader)
+                                if (uvSrcId == null && rawSrc in vertexUvMap) {
+                                    uvSrcId = vertexUvMap[rawSrc]
+                                    uvOffset = off
+                                }
                             }
-                            "p" -> if (rawIndices == null) {
-                                val strideEst = (maxOffset + 1).coerceAtLeast(1)
-                                rawIndices = readIntArray(reader, countHint * 3 * strideEst)
-                            } else {
-                                skipElement(reader)
-                            }
-                            "vcount" -> if (isPolylist && vcountList == null) {
-                                vcountList = readIntArray(reader, countHint)
-                            } else {
-                                skipElement(reader)
-                            }
-                            else -> depth++
                         }
-                    } else {
-                        depth++
+                        "POSITION" -> { posSrcId = rawSrc; posOffset = off }
+                        "NORMAL" -> { normSrcId = rawSrc; normOffset = off }
+                        "TEXCOORD" -> if (uvSrcId == null) { uvSrcId = rawSrc; uvOffset = off }
                     }
+                    false
                 }
-                XMLStreamConstants.END_ELEMENT -> depth--
+                "p" -> if (rawIndices == null) {
+                    val strideEst = (maxOffset + 1).coerceAtLeast(1)
+                    rawIndices = readIntArray(reader, countHint * 3 * strideEst)
+                    true
+                } else {
+                    false
+                }
+                "vcount" -> if (isPolylist && vcountList == null) {
+                    vcountList = readIntArray(reader, countHint)
+                    true
+                } else {
+                    false
+                }
+                else -> false
             }
         }
 
@@ -1230,7 +1189,12 @@ internal object PcColladaGeometryParser {
 
     private fun isWs(c: Char): Boolean = c <= ' ' || c.isWhitespace()
 
-    private inline fun parseIntToken(start: Int, end: Int, dst: IntList, charAt: (Int) -> Char) {
+    private inline fun parseSignPrefix(
+        start: Int,
+        end: Int,
+        charAt: (Int) -> Char,
+        onBody: (bodyStart: Int, neg: Boolean) -> Unit,
+    ) {
         if (start >= end) return
         var i = start
         var neg = false
@@ -1241,18 +1205,25 @@ internal object PcColladaGeometryParser {
         } else if (first == '+') {
             i++
         }
-        if (i >= end) return
-        var acc = 0L
-        while (i < end) {
-            val d = charAt(i) - '0'
-            if (d !in 0..9) return
-            acc = acc * 10L + d
-            if (acc > 2147483648L) return
-            i++
+        onBody(i, neg)
+    }
+
+    private inline fun parseIntToken(start: Int, end: Int, dst: IntList, charAt: (Int) -> Char) {
+        parseSignPrefix(start, end, charAt) { bodyStart, neg ->
+            var i = bodyStart
+            if (i >= end) return
+            var acc = 0L
+            while (i < end) {
+                val d = charAt(i) - '0'
+                if (d !in 0..9) return
+                acc = acc * 10L + d
+                if (acc > 2147483648L) return
+                i++
+            }
+            val signed = if (neg) -acc else acc
+            if (signed < Int.MIN_VALUE || signed > Int.MAX_VALUE) return
+            dst.add(signed.toInt())
         }
-        val signed = if (neg) -acc else acc
-        if (signed < Int.MIN_VALUE || signed > Int.MAX_VALUE) return
-        dst.add(signed.toInt())
     }
 
     private fun tryParseIntAndAdd(chars: CharArray, start: Int, end: Int, dst: IntList) =
@@ -1268,49 +1239,42 @@ internal object PcColladaGeometryParser {
         charAt: (Int) -> Char,
         fallbackSlice: () -> String,
     ) {
-        if (start >= end) return
-        var i = start
-        var neg = false
-        val first = charAt(i)
-        if (first == '-') {
-            neg = true
-            i++
-        } else if (first == '+') {
-            i++
-        }
-        var mantissa = 0L
-        var digits = 0
-        var fracDigits = 0
-        var seenDot = false
-        var fallback = false
-        while (i < end) {
-            val c = charAt(i)
-            if (c in '0'..'9') {
-                digits++
-                if (digits > 15) {
+        parseSignPrefix(start, end, charAt) { bodyStart, neg ->
+            var i = bodyStart
+            var mantissa = 0L
+            var digits = 0
+            var fracDigits = 0
+            var seenDot = false
+            var fallback = false
+            while (i < end) {
+                val c = charAt(i)
+                if (c in '0'..'9') {
+                    digits++
+                    if (digits > 15) {
+                        fallback = true
+                        break
+                    }
+                    mantissa = mantissa * 10L + (c - '0')
+                    if (seenDot) fracDigits++
+                } else if (c == '.' && !seenDot) {
+                    seenDot = true
+                } else {
                     fallback = true
                     break
                 }
-                mantissa = mantissa * 10L + (c - '0')
-                if (seenDot) fracDigits++
-            } else if (c == '.' && !seenDot) {
-                seenDot = true
-            } else {
-                fallback = true
-                break
+                i++
             }
-            i++
-        }
-        if (!fallback && digits > 0) {
-            var v = mantissa.toDouble()
-            if (fracDigits > 0) {
-                v /= POW10[fracDigits]
+            if (!fallback && digits > 0) {
+                var v = mantissa.toDouble()
+                if (fracDigits > 0) {
+                    v /= POW10[fracDigits]
+                }
+                if (neg) v = -v
+                dst.add(v.toFloat())
+                return
             }
-            if (neg) v = -v
-            dst.add(v.toFloat())
-            return
+            fallbackSlice().toFloatOrNull()?.let { dst.add(it) }
         }
-        fallbackSlice().toFloatOrNull()?.let { dst.add(it) }
     }
 
     private fun tryParseFloatAndAdd(chars: CharArray, start: Int, end: Int, dst: FloatList) =

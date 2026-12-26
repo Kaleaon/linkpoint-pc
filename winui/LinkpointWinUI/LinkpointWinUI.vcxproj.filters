@@ -149,6 +149,9 @@
     <ClInclude Include="LocalizationCatalogPolicy.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="PortableStoragePolicy.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="App.xaml.h">
       <Filter>Header Files</Filter>
     </ClInclude>
