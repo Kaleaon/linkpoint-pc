@@ -160,6 +160,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 -m unittest linkpoint-pc/tools/test_audit_release_zip.py
           python3 -m unittest linkpoint-pc/tools/test_evaluate_benchmarks.py
           python3 linkpoint-pc/tools/evaluate-benchmarks.py \
             --budgets linkpoint-pc/benchmarks/budgets.json \
@@ -290,28 +291,27 @@ jobs:
           "version=$appVersion" >> $env:GITHUB_OUTPUT
           Write-Host "Resolved LINKPOINT_PC_VERSION=$appVersion"
 
-      - name: Package unsigned Windows app-image and release zip
+      - name: Package unsigned Windows app-image, portable zip, and updater zip
         shell: pwsh
         env:
           APP_VERSION: ${{ steps.app-version.outputs.version }}
-          EVENT_NAME: ${{ github.event_name }}
         run: |
-          $pkgArgs = @{
-            Version = $env:APP_VERSION
-          }
-          if ($env:EVENT_NAME -eq "pull_request") {
-            $pkgArgs["SkipInstaller"] = $true
-          }
-          & linkpoint-pc\app\package-windows.ps1 @pkgArgs
+          & linkpoint-pc\app\package-windows.ps1 -Version $env:APP_VERSION
 
-      - name: Audit the release zip payload
+      - name: Audit the release zip payloads
         shell: pwsh
         env:
           APP_VERSION: ${{ steps.app-version.outputs.version }}
         run: |
           $v = $env:APP_VERSION
+          $unexpectedInstaller = Get-ChildItem "linkpoint-pc\dist" -Filter "LinkpointPC-*.exe" -ErrorAction SilentlyContinue
+          if ($unexpectedInstaller) {
+            throw "Unexpected per-user installer executable produced: $($unexpectedInstaller.FullName -join ', ')"
+          }
           python linkpoint-pc\tools\audit-release-zip.py "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
-          if ($LASTEXITCODE -ne 0) { throw "Release zip payload audit failed ($LASTEXITCODE)" }
+          if ($LASTEXITCODE -ne 0) { throw "Updater zip payload audit failed ($LASTEXITCODE)" }
+          python linkpoint-pc\tools\audit-release-zip.py --portable "linkpoint-pc\dist\linkpoint-pc-portable-$v.zip"
+          if ($LASTEXITCODE -ne 0) { throw "Portable zip payload audit failed ($LASTEXITCODE)" }
 
       - name: Upload Windows benchmark reports
         if: always()
