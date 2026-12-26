@@ -2459,6 +2459,9 @@ class SessionWindow(
     private val transactionsExportCsvButton = JButton(PcStrings.desktop("Export CSV"))
     private var transactionsFilteredRecords: List<PcLedgerRecord> = emptyList()
     private var pcTransactionLedgerHost: PcTransactionLedgerHost? = null
+    private var pcSpendGuardrailHost: PcSpendGuardrailHost? = null
+    private var transactionsGuardrailSummaryRow: PcSpendGuardrailSummaryRow? = null
+    private var preferencesGuardrailSummaryRow: PcSpendGuardrailSummaryRow? = null
 
     // Mute tab (U-15): the core's mute list, with add/unmute.
     private val muteModel = DefaultListModel<app.linkpoint.core.mute.MuteEntry>()
@@ -3643,16 +3646,24 @@ class SessionWindow(
         // Core social communication stays enabled in both Simplified and Extended modes.
 
         // ---- Transactions tab -------------------------------------------------------
+        val ledgerAccountKey: () -> String = {
+            pcChatLogAccountKey(
+                gridKey,
+                loginResult.fullName.ifBlank { AppConfig.load().username.ifBlank { "resident" } },
+            )
+        }
         val ledgerHost = PcTransactionLedgerHost(
             session = session,
-            accountKey = {
-                pcChatLogAccountKey(
-                    gridKey,
-                    loginResult.fullName.ifBlank { AppConfig.load().username.ifBlank { "resident" } },
-                )
-            },
+            accountKey = ledgerAccountKey,
         )
         pcTransactionLedgerHost = ledgerHost
+        val spendGuardrailHost = PcSpendGuardrailHost(
+            session = session,
+            accountKey = ledgerAccountKey,
+            ledgerHost = ledgerHost,
+            noticeLog = paymentNoticeLog,
+        )
+        pcSpendGuardrailHost = spendGuardrailHost
         transactionsList.selectionMode = ListSelectionModel.SINGLE_SELECTION
         val transactionsFilterBar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 4))
         transactionsFilterBar.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Search:"), transactionsSearchField))
@@ -3662,6 +3673,17 @@ class SessionWindow(
         transactionsFilterBar.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Status:"), transactionsStatusCombo))
         transactionsFilterBar.add(transactionsStatusCombo)
         transactionsFilterBar.add(transactionsExportCsvButton)
+        val transactionsGuardrailRow = PcSpendGuardrailSummaryRow(
+            ownerProvider = { frame },
+            guardrailHost = spendGuardrailHost,
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+        transactionsGuardrailSummaryRow = transactionsGuardrailRow
+        val transactionsTop = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            add(transactionsFilterBar)
+            add(transactionsGuardrailRow)
+        }
         val rerenderTransactions: () -> Unit = {
             rebuildTransactions(session.transactionHistory.entries.value)
         }
@@ -3689,7 +3711,7 @@ class SessionWindow(
             }
         }
         val transactionsTab = JPanel(BorderLayout())
-        transactionsTab.add(transactionsFilterBar, BorderLayout.NORTH)
+        transactionsTab.add(transactionsTop, BorderLayout.NORTH)
         transactionsTab.add(JScrollPane(transactionsList), BorderLayout.CENTER)
         transactionsTab.add(transactionsTotalsLabel, BorderLayout.SOUTH)
         rebuildTransactions(session.transactionHistory.entries.value)
@@ -4086,6 +4108,42 @@ class SessionWindow(
             addRow(modeDefaultsLabel)
             addRow(modeFirstLoginLabel)
             addNote("Simplified keeps chat, Messages, Friends, Groups, and core world tools visible while hiding advanced creator and diagnostic panels. Switching modes updates panels, tabs, and draw distance immediately without relogging.")
+        }
+
+        // ---- General: L$ Spend Guardrails (per-account commerce safety) ----
+        val prefsGuardrailRow = PcSpendGuardrailSummaryRow(
+            ownerProvider = { frame },
+            guardrailHost = spendGuardrailHost,
+            onStatus = { msg -> statusLabel.text = msg },
+            buttonText = PcStrings.desktop("Configure Spend Guardrails…"),
+        )
+        preferencesGuardrailSummaryRow = prefsGuardrailRow
+        preferenceSections += buildPreferenceSection(
+            id = "spend_guardrails",
+            category = PcPreferenceCategory.GENERAL,
+            title = PcStrings.desktop("L$ Spend Guardrails"),
+            keywords = listOf(
+                "spend",
+                "guardrail",
+                "guardrails",
+                "daily cap",
+                "limit",
+                "threshold",
+                "duplicate",
+                "payment",
+                "linden",
+                "l$",
+                "commerce",
+                "hard block",
+                "soft warning",
+            ),
+        ) {
+            addRow(prefsGuardrailRow)
+            addNote(
+                PcStrings.desktop(
+                    "Set per-account daily L$ spend caps, single-payment thresholds, soft-warning or hard-block enforcement, and rapid duplicate-payment alerts across Pay L$ and Buy Land dialogs.",
+                ),
+            )
         }
 
         // ---- General: Appearance — theme & layout (design §7, Android parity) ----
@@ -5350,6 +5408,7 @@ class SessionWindow(
             },
             onStopMusic = { parcelMusicPlayer?.stop() },
             liveAudioComponent = liveAudioPanel,
+            guardrailHost = spendGuardrailHost,
         )
         parcelPanelComp = parcelPanel
         val outfitsPanel = PcOutfitsPanel(
@@ -9607,8 +9666,11 @@ class SessionWindow(
             target,
             noticeLog = paymentNoticeLog,
             gridKey = gridKey,
+            guardrailHost = pcSpendGuardrailHost,
         ) { msg ->
             statusLabel.text = msg
+            transactionsGuardrailSummaryRow?.refresh()
+            preferencesGuardrailSummaryRow?.refresh()
         }.isVisible = true
     }
 
@@ -9619,6 +9681,7 @@ class SessionWindow(
             paymentNoticeLog,
             gridKey = gridKey,
             ledgerHost = pcTransactionLedgerHost,
+            guardrailHost = pcSpendGuardrailHost,
         ) { target ->
             openPaymentDialog(target)
         }.isVisible = true
@@ -10199,6 +10262,8 @@ class SessionWindow(
             "This session: earned L\$${sessionTotals.earned}, spent L\$${sessionTotals.spent} (${sessionTotals.count} settled)  |  " +
                 "Local archive: earned L\$${storedTotals.earned}, spent L\$${storedTotals.spent} (${storedTotals.count} settled, ${allRecords.size} total)  |  " +
                 "Showing ${filtered.size} (earned L\$${filteredTotals.earned}, spent L\$${filteredTotals.spent})."
+        transactionsGuardrailSummaryRow?.refresh()
+        preferencesGuardrailSummaryRow?.refresh()
     }
 
     private fun rebuildMute(entries: List<app.linkpoint.core.mute.MuteEntry>) {
