@@ -3,12 +3,14 @@ import app.linkpoint.pc.AtomicFiles;
 import app.linkpoint.pc.PcMfaTokenStore;
 import app.linkpoint.pc.UpdateKt;
 import app.linkpoint.pc.Updater;
+import app.linkpoint.pc.WindowsDpapiMfaProtector;
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Base64;
 import java.util.Properties;
 
 /**
@@ -29,6 +31,14 @@ public final class VerifyWindowsNtfs {
         }
         switch (args[0]) {
             case "--ntfs" -> runNtfsChecks();
+            case "--dpapi-interop" -> {
+                if (args.length != 4) {
+                    throw new IllegalArgumentException(
+                        "Usage: --dpapi-interop <canonicalScopeKey> <expectedPlaintext> <base64DotNetBlob>"
+                    );
+                }
+                runDpapiInteropCheck(args[1], args[2], args[3]);
+            }
             case "--emit-update-scripts" -> {
                 if (args.length != 7) {
                     throw new IllegalArgumentException(
@@ -178,6 +188,41 @@ public final class VerifyWindowsNtfs {
         } finally {
             deleteRecursively(root);
         }
+    }
+
+    private static void runDpapiInteropCheck(
+        String canonicalScopeKey,
+        String expectedPlaintext,
+        String base64DotNetBlob
+    ) {
+        byte[] entropy = canonicalScopeKey.getBytes(StandardCharsets.UTF_8);
+        byte[] dotNetBlob = Base64.getDecoder().decode(base64DotNetBlob);
+        byte[] decrypted = WindowsDpapiMfaProtector.INSTANCE.unprotect(dotNetBlob, entropy);
+        require(decrypted != null, "WindowsDpapiMfaProtector.unprotect returned null for .NET ProtectedData blob");
+        String recovered = new String(decrypted, StandardCharsets.UTF_8);
+        require(
+            expectedPlaintext.equals(recovered),
+            "DPAPI interop plaintext mismatch: expected '" + expectedPlaintext + "', got '" + recovered + "'"
+        );
+
+        byte[] wrongEntropy = (canonicalScopeKey + "-mismatch").getBytes(StandardCharsets.UTF_8);
+        require(
+            WindowsDpapiMfaProtector.INSTANCE.unprotect(dotNetBlob, wrongEntropy) == null,
+            "WindowsDpapiMfaProtector.unprotect must fail closed on wrong entropy"
+        );
+
+        byte[] jnaBlob = WindowsDpapiMfaProtector.INSTANCE.protect(
+            expectedPlaintext.getBytes(StandardCharsets.UTF_8),
+            entropy
+        );
+        require(jnaBlob != null && jnaBlob.length > 0, "WindowsDpapiMfaProtector.protect returned null/empty");
+        byte[] jnaRoundTrip = WindowsDpapiMfaProtector.INSTANCE.unprotect(jnaBlob, entropy);
+        require(
+            jnaRoundTrip != null && expectedPlaintext.equals(new String(jnaRoundTrip, StandardCharsets.UTF_8)),
+            "WindowsDpapiMfaProtector JNA self round-trip failed"
+        );
+        System.out.println("JNA_DPAPI_B64=" + Base64.getEncoder().encodeToString(jnaBlob));
+        System.out.println("PASS: Windows DPAPI .NET ProtectedData <-> JNA Crypt32Util interop verified.");
     }
 
     private static void emitUpdateScripts(

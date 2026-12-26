@@ -34,27 +34,29 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Check out linkpoint-pc
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkpoint-pc
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Check out linkpoint-base (the core the app compiles against)
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Kaleaon/linkpoint-base
           ref: ${{ env.LINKPOINT_BASE_SHA }}
           path: linkpoint-base
+          persist-credentials: false
 
       - name: Set up JDK 21
-        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Cache the Kotlin compiler
         id: kotlinc-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/kotlinc
           key: ${{ runner.os }}-kotlin-compiler-2.4.21-sha256-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
@@ -80,7 +82,7 @@ jobs:
           unzip -q "$RUNNER_TEMP/kotlin.zip" -d "$RUNNER_TEMP"
 
       - name: Cache Maven dependencies
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: linkpoint-pc/app/.deps
           key: ${{ runner.os }}-maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
@@ -110,6 +112,50 @@ jobs:
             linkpoint-pc/tools/VerifyWindowsNtfs.java
           echo "javac -Xlint:all -Werror passed cleanly for tools/VerifyWindowsNtfs.java."
 
+      - name: Compile Linkpoint Diagnostics (-Xlint:all -Werror) and run --selftest
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest="linkpoint-pc/app/deps.sha256"
+          deps_dir="linkpoint-pc/app/.deps"
+          out_dir="${RUNNER_TEMP}/diagnostics-out"
+          rm -rf "$out_dir"
+          mkdir -p "$out_dir"
+
+          cp_entries=()
+          while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+            line="${raw_line%$'\r'}"
+            line="${line#"${line%%[![:space:]]*}"}"
+            case "$line" in
+              ""|\#*) continue ;;
+            esac
+            read -r expected_sha name _ <<< "$line"
+            if [[ "$name" =~ ^(lwjgl|lwjgl-opengl|lwjgl-jawt|lwjgl3-awt)-[0-9].*\.jar$ ]] && [[ "$name" != *-natives-* ]]; then
+              jar_path="${deps_dir}/${name}"
+              if [ ! -f "$jar_path" ]; then
+                echo "ERROR: expected cached diagnostics dependency missing: $jar_path" >&2
+                exit 1
+              fi
+              actual_sha="$(sha256sum "$jar_path" | awk '{print tolower($1)}')"
+              expected_sha="$(printf '%s' "$expected_sha" | tr '[:upper:]' '[:lower:]')"
+              if [ "$actual_sha" != "$expected_sha" ]; then
+                echo "ERROR: SHA-256 mismatch for $name: expected $expected_sha, got $actual_sha" >&2
+                exit 1
+              fi
+              cp_entries+=("$jar_path")
+            fi
+          done < "$manifest"
+
+          if [ "${#cp_entries[@]}" -ne 4 ]; then
+            echo "ERROR: expected 4 diagnostics LWJGL JARs from $manifest, got ${#cp_entries[@]}" >&2
+            exit 1
+          fi
+
+          diag_cp="$(IFS=:; printf '%s' "${cp_entries[*]}")"
+          javac -Xlint:all -Werror -cp "$diag_cp" -d "$out_dir" \
+            linkpoint-pc/diagnostics/src/main/java/app/linkpoint/diag/LinkpointDiagnostics.java
+          java -cp "${out_dir}:${diag_cp}" app.linkpoint.diag.LinkpointDiagnostics --selftest
+
       - name: Check the generated .resw catalogue against the core inventory
         run: python3 linkpoint-pc/winui/generate_resw.py --check-only --base-seed linkpoint-base
 
@@ -119,8 +165,18 @@ jobs:
       - name: Check Swing UI localization coverage (>= 95%)
         run: python3 linkpoint-pc/tools/check-swing-localization-coverage.py
 
+      - name: Check localization token parity and guardrail helper unit tests
+        run: python3 -m unittest linkpoint-pc/tools/test_localization_guardrails.py
+
       - name: Check update.json against the version constant
         run: python3 linkpoint-pc/tools/check-release-consistency.py
+
+      - name: Check GitHub Actions SHA pinning and checkout hardening
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 linkpoint-pc/tools/check-workflow-pinning.py
+          python3 -m unittest linkpoint-pc/tools/test_check_workflow_pinning.py
 
       - name: Check bridge module reachability from Main.kt
         run: python3 linkpoint-pc/tools/check-module-reachability.py
@@ -160,9 +216,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 -m unittest linkpoint-pc/tools/test_audit_release_zip.py
           python3 -m unittest linkpoint-pc/tools/test_evaluate_benchmarks.py
           python3 linkpoint-pc/tools/evaluate-benchmarks.py \
             --budgets linkpoint-pc/benchmarks/budgets.json \
+            --platform linux \
             --report "${{ github.workspace }}/benchmark-reports/native-benchmark-linux.json" \
             --report "${{ github.workspace }}/benchmark-reports/jvm-benchmark-linux.json" \
             --measure-size "app_jar_mb=linkpoint-pc/app/build/linkpoint-pc.jar" \
@@ -172,7 +230,7 @@ jobs:
 
       - name: Upload Linux benchmark reports
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-benchmarks-linux
           path: benchmark-reports/
@@ -183,26 +241,28 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Check out linkpoint-pc
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkpoint-pc
+          persist-credentials: false
 
       - name: Check out linkpoint-base (the core the app compiles against)
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Kaleaon/linkpoint-base
           ref: ${{ env.LINKPOINT_BASE_SHA }}
           path: linkpoint-base
+          persist-credentials: false
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Cache the Kotlin compiler
         id: kotlinc-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/kotlinc
           key: ${{ runner.os }}-kotlin-compiler-2.4.21-sha256-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
@@ -238,7 +298,7 @@ jobs:
           }
 
       - name: Cache Maven dependencies
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: linkpoint-pc/app/.deps
           key: ${{ runner.os }}-maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
@@ -246,7 +306,7 @@ jobs:
             ${{ runner.os }}-maven-deps-
 
       - name: Set up x64 MSVC toolchain
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
           arch: x64
 
@@ -270,6 +330,7 @@ jobs:
         run: |
           python linkpoint-pc\tools\evaluate-benchmarks.py `
             --budgets linkpoint-pc\benchmarks\budgets.json `
+            --platform windows `
             --report "$env:GITHUB_WORKSPACE\benchmark-reports-windows\jvm-benchmark-windows.json" `
             --measure-size "app_jar_mb=linkpoint-pc\app\build\linkpoint-pc.jar" `
             --size-report-out "$env:GITHUB_WORKSPACE\benchmark-reports-windows\package-sizes-windows.json" `
@@ -288,32 +349,31 @@ jobs:
           "version=$appVersion" >> $env:GITHUB_OUTPUT
           Write-Host "Resolved LINKPOINT_PC_VERSION=$appVersion"
 
-      - name: Package unsigned Windows app-image and release zip
+      - name: Package unsigned Windows app-image, portable zip, and updater zip
         shell: pwsh
         env:
           APP_VERSION: ${{ steps.app-version.outputs.version }}
-          EVENT_NAME: ${{ github.event_name }}
         run: |
-          $pkgArgs = @{
-            Version = $env:APP_VERSION
-          }
-          if ($env:EVENT_NAME -eq "pull_request") {
-            $pkgArgs["SkipInstaller"] = $true
-          }
-          & linkpoint-pc\app\package-windows.ps1 @pkgArgs
+          & linkpoint-pc\app\package-windows.ps1 -Version $env:APP_VERSION
 
-      - name: Audit the release zip payload
+      - name: Audit the release zip payloads
         shell: pwsh
         env:
           APP_VERSION: ${{ steps.app-version.outputs.version }}
         run: |
           $v = $env:APP_VERSION
+          $unexpectedInstaller = Get-ChildItem "linkpoint-pc\dist" -Filter "LinkpointPC-*.exe" -ErrorAction SilentlyContinue
+          if ($unexpectedInstaller) {
+            throw "Unexpected per-user installer executable produced: $($unexpectedInstaller.FullName -join ', ')"
+          }
           python linkpoint-pc\tools\audit-release-zip.py "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
-          if ($LASTEXITCODE -ne 0) { throw "Release zip payload audit failed ($LASTEXITCODE)" }
+          if ($LASTEXITCODE -ne 0) { throw "Updater zip payload audit failed ($LASTEXITCODE)" }
+          python linkpoint-pc\tools\audit-release-zip.py --portable "linkpoint-pc\dist\linkpoint-pc-portable-$v.zip"
+          if ($LASTEXITCODE -ne 0) { throw "Portable zip payload audit failed ($LASTEXITCODE)" }
 
       - name: Upload Windows benchmark reports
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-benchmarks-windows
           path: benchmark-reports-windows/
@@ -324,16 +384,18 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out linkpoint-pc
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 21
-        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Set up MSVC developer environment (x64)
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
           arch: x64
 
