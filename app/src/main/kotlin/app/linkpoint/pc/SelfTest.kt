@@ -32672,6 +32672,240 @@ object SelfTest {
         } finally {
             cfgFile.delete()
         }
+
+        // 9. Shared libvlc instance ref-counting, single-threaded media executor, WebView2 probe cache, and CoTaskMemFree cleanup
+        runLibVlcAndWebView2RuntimeChecks()
+    }
+
+    private fun runLibVlcAndWebView2RuntimeChecks() {
+        val callerThreadName = Thread.currentThread().name
+        val observedThreads = java.util.Collections.synchronizedList(ArrayList<String>())
+        val eventOrder = java.util.Collections.synchronizedList(ArrayList<String>())
+        val mediaOptions = java.util.Collections.synchronizedMap(HashMap<Long, MutableList<String>>())
+        val newInstanceCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val releaseInstanceCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val playerNewCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val playerReleaseCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val nextHandle = java.util.concurrent.atomic.AtomicLong(100L)
+
+        val fakeLib = object : LibVlcNative {
+            private fun record(op: String) {
+                observedThreads += Thread.currentThread().name
+                eventOrder += op
+            }
+
+            override fun libvlc_new(argc: Int, argv: com.sun.jna.StringArray?): com.sun.jna.Pointer {
+                record("new")
+                newInstanceCount.incrementAndGet()
+                return com.sun.jna.Pointer.createConstant(nextHandle.incrementAndGet())
+            }
+
+            override fun libvlc_release(instance: com.sun.jna.Pointer) {
+                record("release")
+                releaseInstanceCount.incrementAndGet()
+            }
+
+            override fun libvlc_media_new_location(instance: com.sun.jna.Pointer, mrl: String): com.sun.jna.Pointer {
+                record("media_new:$mrl")
+                val id = nextHandle.incrementAndGet()
+                mediaOptions[id] = ArrayList()
+                return com.sun.jna.Pointer.createConstant(id)
+            }
+
+            override fun libvlc_media_add_option(media: com.sun.jna.Pointer, options: String) {
+                record("media_opt:$options")
+                mediaOptions[com.sun.jna.Pointer.nativeValue(media)]?.add(options)
+            }
+
+            override fun libvlc_media_get_meta(media: com.sun.jna.Pointer, meta: Int): com.sun.jna.Pointer? {
+                record("meta")
+                return null
+            }
+
+            override fun libvlc_media_release(media: com.sun.jna.Pointer) {
+                record("media_release")
+            }
+
+            override fun libvlc_free(ptr: com.sun.jna.Pointer) {
+                record("free")
+            }
+
+            override fun libvlc_media_player_new(instance: com.sun.jna.Pointer): com.sun.jna.Pointer {
+                record("player_new")
+                playerNewCount.incrementAndGet()
+                return com.sun.jna.Pointer.createConstant(nextHandle.incrementAndGet())
+            }
+
+            override fun libvlc_media_player_release(player: com.sun.jna.Pointer) {
+                record("player_release")
+                playerReleaseCount.incrementAndGet()
+            }
+
+            override fun libvlc_media_player_set_media(player: com.sun.jna.Pointer, media: com.sun.jna.Pointer?) {
+                record("set_media")
+            }
+
+            override fun libvlc_media_player_play(player: com.sun.jna.Pointer): Int {
+                record("play")
+                return 0
+            }
+
+            override fun libvlc_media_player_set_pause(player: com.sun.jna.Pointer, doPause: Int) {
+                record("pause:$doPause")
+            }
+
+            override fun libvlc_media_player_stop(player: com.sun.jna.Pointer) {
+                record("stop")
+            }
+
+            override fun libvlc_media_player_set_hwnd(player: com.sun.jna.Pointer, drawable: com.sun.jna.Pointer?) {
+                record("set_hwnd")
+            }
+
+            override fun libvlc_media_player_set_xwindow(player: com.sun.jna.Pointer, drawable: Int) {
+                record("set_xwindow")
+            }
+
+            override fun libvlc_media_player_get_state(player: com.sun.jna.Pointer): Int {
+                record("get_state")
+                return LibVlcNative.STATE_PLAYING
+            }
+
+            override fun libvlc_media_player_get_time(player: com.sun.jna.Pointer): Long = 0L
+
+            override fun libvlc_media_player_set_time(player: com.sun.jna.Pointer, timeMs: Long) {
+                record("seek:$timeMs")
+            }
+
+            override fun libvlc_media_player_get_length(player: com.sun.jna.Pointer): Long = 0L
+
+            override fun libvlc_audio_set_volume(player: com.sun.jna.Pointer, volume: Int): Int {
+                record("vol:$volume")
+                return 0
+            }
+
+            override fun libvlc_audio_set_mute(player: com.sun.jna.Pointer, mute: Int) {
+                record("mute:$mute")
+            }
+
+            override fun libvlc_audio_get_mute(player: com.sun.jna.Pointer): Int = 0
+        }
+
+        val fakeProbe = LibVlcRuntime.ProbeResult(available = true, library = fakeLib, message = "fake libvlc")
+        val audioBackend = LibVlcStreamBackend(audioOnly = true, probeOverride = fakeProbe)
+        val videoBackend = LibVlcStreamBackend(audioOnly = false, probeOverride = fakeProbe)
+        val unusedBackend = LibVlcStreamBackend(audioOnly = true, probeOverride = fakeProbe)
+
+        val audioStarted = audioBackend.play("https://radio.example.com/live.mp3", volume = 75, muted = false, loop = false)
+        val videoStarted = videoBackend.play("https://video.example.com/clip.mp4", volume = 60, muted = true, loop = true)
+        eventOrder.clear()
+        audioBackend.setPaused(true)
+        audioBackend.setVolume(42)
+        audioBackend.setMuted(true)
+        audioBackend.seekMs(1234L)
+        audioBackend.stop()
+        val endedOrError = audioBackend.isStreamEndedOrError()
+        val meta = audioBackend.currentMeta()
+
+        // Releasing an unused backend must not decrement the shared instance ref count.
+        unusedBackend.release()
+        // Releasing audioBackend twice must be idempotent and keep ref count at 1.
+        audioBackend.release()
+        audioBackend.release()
+        LibVlcRuntime.submitMediaTask {}.get()
+        val releasedAfterFirst = releaseInstanceCount.get()
+
+        // Releasing the final active backend drops the ref count to 0 and calls libvlc_release once.
+        videoBackend.release()
+        LibVlcRuntime.submitMediaTask {}.get()
+
+        val hasNoVideoForAudio = mediaOptions.values.any { it.contains(":no-video") }
+        val hasVideoWithoutNoVideo = mediaOptions.values.any { !it.contains(":no-video") && it.contains(":input-repeat=65535") }
+        val allOnMediaThread = observedThreads.isNotEmpty() &&
+            observedThreads.all { it == LibVlcRuntime.MEDIA_EXECUTOR_THREAD_NAME && it != callerThreadName }
+        val pauseIdx = eventOrder.indexOf("pause:1")
+        val volIdx = eventOrder.indexOf("vol:42")
+        val muteIdx = eventOrder.indexOf("mute:1")
+        val seekIdx = eventOrder.indexOf("seek:1234")
+        val fifoPreserved = pauseIdx >= 0 && pauseIdx < volIdx && volIdx < muteIdx && muteIdx < seekIdx
+
+        check(
+            "libvlc: shares one reference-counted instance across backends and preserves :no-video",
+            audioStarted && videoStarted && !endedOrError && meta == StreamMeta() &&
+                newInstanceCount.get() == 1 && playerNewCount.get() == 2 &&
+                releasedAfterFirst == 0 && releaseInstanceCount.get() == 1 &&
+                playerReleaseCount.get() == 2 && hasNoVideoForAudio && hasVideoWithoutNoVideo,
+        )
+        check(
+            "libvlc: dispatches all native calls off caller thread on linkpoint-libvlc in FIFO order",
+            allOnMediaThread && fifoPreserved,
+        )
+
+        // WebView2Runtime.probe() caching
+        WebView2Runtime.resetCacheForTest()
+        try {
+            val probeCalls = java.util.concurrent.atomic.AtomicInteger(0)
+            WebView2Runtime.probeOverrideForTest = {
+                probeCalls.incrementAndGet()
+                WebView2Runtime.ProbeResult(true, "130.0.2849.46", "WebView2 Runtime 130.0.2849.46 ready")
+            }
+            val first = WebView2Runtime.probe()
+            val second = WebView2Runtime.probe()
+            check(
+                "webview2: probe() caches result across repeated calls",
+                probeCalls.get() == 1 && first == second && first.available && first.version == "130.0.2849.46",
+            )
+        } finally {
+            WebView2Runtime.resetCacheForTest()
+        }
+
+        // WebView2Runtime CoTaskMemFree cleanup on normal, error, null, and UnsatisfiedLinkError paths
+        val freedNormal = ArrayList<com.sun.jna.Pointer>()
+        val normalPtr = com.sun.jna.Pointer.createConstant(0x1001L)
+        val normalVer = WebView2Runtime.readAndFreeVersionString(
+            hr = 0,
+            ptr = normalPtr,
+            readWideString = { "130.0.2849.46" },
+            freeTaskMem = { freedNormal += it },
+        )
+        val freedOnError = ArrayList<com.sun.jna.Pointer>()
+        val errorPtr = com.sun.jna.Pointer.createConstant(0x1002L)
+        val errorVer = WebView2Runtime.readAndFreeVersionString(
+            hr = 0,
+            ptr = errorPtr,
+            readWideString = { throw IllegalStateException("simulated read failure") },
+            freeTaskMem = { freedOnError += it },
+        )
+        val freedOnNull = ArrayList<com.sun.jna.Pointer>()
+        val nullVer = WebView2Runtime.readAndFreeVersionString(
+            hr = -2147024894,
+            ptr = null,
+            readWideString = { "should-not-run" },
+            freeTaskMem = { freedOnNull += it },
+        )
+        val freedOnNonZeroHr = ArrayList<com.sun.jna.Pointer>()
+        val nonZeroPtr = com.sun.jna.Pointer.createConstant(0x1003L)
+        val nonZeroVer = WebView2Runtime.readAndFreeVersionString(
+            hr = -1,
+            ptr = nonZeroPtr,
+            readWideString = { "should-not-run" },
+            freeTaskMem = { freedOnNonZeroHr += it },
+        )
+        val linkErrPtr = com.sun.jna.Pointer.createConstant(0x1004L)
+        val linkErrVer = WebView2Runtime.readAndFreeVersionString(
+            hr = 0,
+            ptr = linkErrPtr,
+            readWideString = { "130.0.2849.46" },
+            freeTaskMem = { throw UnsatisfiedLinkError("ole32 unavailable on non-Windows") },
+        )
+        check(
+            "webview2: readAndFreeVersionString calls CoTaskMemFree on normal and error paths and guards null/UnsatisfiedLinkError",
+            normalVer == "130.0.2849.46" && freedNormal == listOf(normalPtr) &&
+                errorVer == null && freedOnError == listOf(errorPtr) &&
+                nullVer == null && freedOnNull.isEmpty() &&
+                nonZeroVer == null && freedOnNonZeroHr == listOf(nonZeroPtr) &&
+                linkErrVer == "130.0.2849.46",
+        )
     }
 
     /** Verify Quick-Prefs desktop graphics sliders (16–512 m draw distance,
