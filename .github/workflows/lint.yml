@@ -26,7 +26,7 @@ env:
   ACTIONLINT_VERSION: "1.7.7"
   ACTIONLINT_SHA256: "023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757"
   RUFF_VERSION: "0.11.12"
-  YAMLLINT_VERSION: "1.37.0"
+  RUFF_SHA256: "a2a6c25916f05b351164ae638169b9edb2149ad7f33e45360beb1ac271eae34e"
   PSSCRIPTANALYZER_VERSION: "1.23.0"
 
 jobs:
@@ -36,17 +36,19 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out repository
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 21
-        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Cache Kotlin linter binaries
         id: kotlin-linters-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/kotlin-linters
           key: kotlin-linters-ktlint-${{ env.KTLINT_VERSION }}-detekt-${{ env.DETEKT_VERSION }}
@@ -91,7 +93,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out repository
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Ensure clang-format and clang++ are available
         shell: bash
@@ -132,27 +136,42 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out repository
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache ruff binary
+        id: ruff-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ruff
+          key: ruff-${{ runner.os }}-${{ runner.arch }}-${{ env.RUFF_VERSION }}
 
       - name: Install pinned ruff
+        if: steps.ruff-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m venv "${RUNNER_TEMP}/ruff-venv"
-          "${RUNNER_TEMP}/ruff-venv/bin/pip" install --quiet "ruff==${RUFF_VERSION}"
-          "${RUNNER_TEMP}/ruff-venv/bin/ruff" --version
+          mkdir -p "${RUNNER_TEMP}/ruff"
+          curl -fsSL -o "${RUNNER_TEMP}/ruff.tar.gz" \
+            "https://github.com/astral-sh/ruff/releases/download/${RUFF_VERSION}/ruff-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${RUFF_SHA256}  ${RUNNER_TEMP}/ruff.tar.gz" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/ruff.tar.gz" -C "${RUNNER_TEMP}/ruff" --strip-components=1 ruff-x86_64-unknown-linux-gnu/ruff
+          rm -f "${RUNNER_TEMP}/ruff.tar.gz"
+          chmod +x "${RUNNER_TEMP}/ruff/ruff"
+          "${RUNNER_TEMP}/ruff/ruff" --version
 
       - name: Run ruff check
         shell: bash
         run: |
           set -euo pipefail
-          "${RUNNER_TEMP}/ruff-venv/bin/ruff" check --config ruff.toml tools/ winui/
+          "${RUNNER_TEMP}/ruff/ruff" check --config ruff.toml tools/ winui/
 
       - name: Run ruff format --check
         shell: bash
         run: |
           set -euo pipefail
-          "${RUNNER_TEMP}/ruff-venv/bin/ruff" format --check --config ruff.toml tools/ winui/
+          "${RUNNER_TEMP}/ruff/ruff" format --check --config ruff.toml tools/ winui/
 
   scripts-and-workflows-lint:
     name: Shell, PowerShell & Workflows (shellcheck + PSScriptAnalyzer + actionlint + yamllint)
@@ -160,7 +179,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out repository
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Run shellcheck on app/build.sh
         shell: bash
@@ -171,7 +192,7 @@ jobs:
 
       - name: Cache actionlint binary
         id: actionlint-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/actionlint
           key: actionlint-${{ env.ACTIONLINT_VERSION }}
@@ -194,22 +215,61 @@ jobs:
           set -euo pipefail
           "${RUNNER_TEMP}/actionlint/actionlint" -shellcheck=shellcheck .github/workflows/*.yml
 
-      - name: Install pinned yamllint and lint .github/workflows/*.yml
+      - name: Detect Python version for yamllint cache
+        id: yamllint-python
         shell: bash
         run: |
           set -euo pipefail
+          py_ver="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+          echo "version=${py_ver}" >> "${GITHUB_OUTPUT}"
+
+      - name: Cache yamllint virtual environment
+        id: yamllint-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/yamllint-venv
+          key: yamllint-${{ runner.os }}-${{ runner.arch }}-py${{ steps.yamllint-python.outputs.version }}-${{ hashFiles('.github/lint-requirements/yamllint.txt') }}
+
+      - name: Install pinned yamllint
+        if: steps.yamllint-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "${RUNNER_TEMP}/yamllint-venv"
           python3 -m venv "${RUNNER_TEMP}/yamllint-venv"
-          "${RUNNER_TEMP}/yamllint-venv/bin/pip" install --quiet "yamllint==${YAMLLINT_VERSION}"
+          "${RUNNER_TEMP}/yamllint-venv/bin/pip" install --quiet --require-hashes --no-deps -r .github/lint-requirements/yamllint.txt
+          "${RUNNER_TEMP}/yamllint-venv/bin/yamllint" --version
+
+      - name: Run yamllint on .github/workflows/*.yml
+        shell: bash
+        run: |
+          set -euo pipefail
           "${RUNNER_TEMP}/yamllint-venv/bin/yamllint" -c .yamllint.yml .github/workflows/*.yml
+
+      - name: Cache PSScriptAnalyzer module
+        id: psscriptanalyzer-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ps-modules
+          key: psscriptanalyzer-${{ runner.os }}-${{ env.PSSCRIPTANALYZER_VERSION }}
+
+      - name: Save pinned PSScriptAnalyzer module
+        if: steps.psscriptanalyzer-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/ps-modules" -Force | Out-Null
+          Save-Module -Name PSScriptAnalyzer -RequiredVersion $env:PSSCRIPTANALYZER_VERSION -Repository PSGallery -Path "$env:RUNNER_TEMP/ps-modules" -Force
 
       - name: Run PSScriptAnalyzer on PowerShell scripts
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer | Where-Object { $_.Version -eq [version]$env:PSSCRIPTANALYZER_VERSION })) {
-            Install-Module -Name PSScriptAnalyzer -RequiredVersion $env:PSSCRIPTANALYZER_VERSION -Scope CurrentUser -Force -AcceptLicense
+          $moduleManifest = "$env:RUNNER_TEMP/ps-modules/PSScriptAnalyzer/$env:PSSCRIPTANALYZER_VERSION/PSScriptAnalyzer.psd1"
+          $module = Import-Module -Name $moduleManifest -Force -PassThru
+          if ($module.Version -ne [version]$env:PSSCRIPTANALYZER_VERSION) {
+            throw "Expected PSScriptAnalyzer $env:PSSCRIPTANALYZER_VERSION, got $($module.Version)."
           }
-          Import-Module PSScriptAnalyzer -RequiredVersion $env:PSSCRIPTANALYZER_VERSION
           $scripts = @(
             'app/build-windows.ps1',
             'app/package-windows.ps1',
