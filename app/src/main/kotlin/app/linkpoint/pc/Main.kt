@@ -9,6 +9,7 @@ import app.linkpoint.core.audio.SoundScene
 import app.linkpoint.core.i18n.LanguagePreference
 import app.linkpoint.core.i18n.LanguageResolver
 import app.linkpoint.core.im.ChatHistoryProtocol
+import app.linkpoint.core.image.TextureFetcher
 import app.linkpoint.core.login.Grid
 import app.linkpoint.core.login.JoinFlow
 import app.linkpoint.core.login.LoginClient
@@ -445,7 +446,7 @@ private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
  * public web images) only.
  */
 private lateinit var cacheManager: PcAssetCacheManager
-private lateinit var backgroundCacheEngine: PcBackgroundAssetCacheEngine
+private var backgroundCacheEngine: PcBackgroundAssetCacheEngine? = null
 private val http: Http = PcBoundedHttp()
 internal lateinit var publicCachingHttp: Http
 
@@ -457,9 +458,10 @@ internal const val BACKGROUND_CACHE_SHUTDOWN_FLUSH_TIMEOUT_MS: Long = 5_000L
  * even if the underlying IO dispatcher is stalled.
  */
 internal fun shutdownBackgroundCacheEngine(
-    engine: PcBackgroundAssetCacheEngine,
+    engine: PcBackgroundAssetCacheEngine?,
     flushTimeoutMs: Long = BACKGROUND_CACHE_SHUTDOWN_FLUSH_TIMEOUT_MS,
 ) {
+    if (engine == null) return
     val timeoutMs = flushTimeoutMs.coerceAtLeast(0L)
     val done = java.util.concurrent.CountDownLatch(1)
     val flushThread = Thread(
@@ -488,6 +490,38 @@ internal fun shutdownBackgroundCacheEngine(
     } finally {
         runCatching { engine.stop() }
     }
+}
+
+/**
+ * Complete deferred startup cache indexing and then start [engine] so
+ * write-behind persistence and periodic auto-purge sweeps run in production.
+ */
+internal fun startBackgroundCacheEngineAfterScan(
+    manager: PcAssetCacheManager,
+    engine: PcBackgroundAssetCacheEngine,
+) {
+    runCatching { manager.completeInitialScan() }
+        .onFailure { AppLog.error("cache startup index failed", it) }
+    runCatching { engine.start() }
+        .onFailure { AppLog.error("background asset cache engine start failed", it) }
+}
+
+/**
+ * Flush queued background asset cache writes before stopping [engine] so
+ * application shutdown never drops pending disk writes (Trap T-C120-12).
+ */
+internal suspend fun shutdownBackgroundCacheEngineSuspend(
+    engine: PcBackgroundAssetCacheEngine?,
+    flushTimeoutMs: Long = BACKGROUND_CACHE_SHUTDOWN_FLUSH_TIMEOUT_MS,
+) {
+    if (engine == null) return
+    runCatching {
+        withTimeoutOrNull(flushTimeoutMs) {
+            engine.flushPendingWrites()
+        }
+    }.onFailure { AppLog.error("background asset cache flush failed", it) }
+    runCatching { engine.stop() }
+        .onFailure { AppLog.error("background asset cache stop failed", it) }
 }
 
 /**
@@ -738,24 +772,24 @@ fun main(args: Array<String>) {
     // media playback, and bug reports never write to Cache/downloads/.
     cacheManager = PcAssetCacheManager.fromConfig(startupConfig, deferInitialScan = true)
     publicCachingHttp = PcCachingHttp(http, cacheManager.downloads)
-    backgroundCacheEngine = PcBackgroundAssetCacheEngine(
+    val bgCacheEngine = PcBackgroundAssetCacheEngine(
         cacheManager = cacheManager,
         scope = appScope,
     )
-    backgroundCacheEngine.start()
+    backgroundCacheEngine = bgCacheEngine
     runCatching {
         Runtime.getRuntime().addShutdownHook(
             Thread(
-                { shutdownBackgroundCacheEngine(backgroundCacheEngine) },
+                { shutdownBackgroundCacheEngine(bgCacheEngine) },
                 "linkpoint-cache-shutdown",
             ),
         )
     }
     appScope.launch(Dispatchers.IO) {
+        startBackgroundCacheEngineAfterScan(cacheManager, bgCacheEngine)
         runCatching {
-            cacheManager.completeInitialScan()
-            backgroundCacheEngine.runMaintenanceNow(forceSweep = false)
-        }.onFailure { AppLog.error("cache startup index failed", it) }
+            bgCacheEngine.runMaintenanceNow(forceSweep = false)
+        }.onFailure { AppLog.error("cache startup maintenance failed", it) }
     }
     AppLog.info(startupLogLine())
     // Start the single-instance loopback IPC listener on 127.0.0.1 if no
@@ -2253,6 +2287,7 @@ class SessionWindow(
     // periodic loops; cancelled on logout / window close while appScope
     // remains active for ViewerSession.logout() and subsequent logins.
     private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var sessionTextureFetcher: TextureFetcher? = null
     // Object-media playback (design §6, Phase 5, mirror cycle 67): the
     // bridge's impl registry + frame queue over the cycle-63 tracker.
     // The auto-play prefs are the viewer's ParcelMediaAutoPlayEnable /
@@ -3932,7 +3967,16 @@ class SessionWindow(
         muteTab.add(muteSouth, BorderLayout.SOUTH)
 
         // ---- Desktop parity adapters + Inventory tab ----------------------------------
-        val sharedSoundFetcher = SoundFetcher(http, appScope, { session.capabilities.value["ViewerAsset"] })
+        val soundCachingHttp = PcAssetCachingHttp(http, cacheManager.sounds, PcAssetCachingHttp.AssetKind.SOUND)
+        val textureCachingHttp = PcAssetCachingHttp(http, cacheManager.textures, PcAssetCachingHttp.AssetKind.TEXTURE)
+        val sculptCachingHttp = PcAssetCachingHttp(http, cacheManager.meshesAssets, PcAssetCachingHttp.AssetKind.SCULPT)
+        val sharedTextureFetcher = TextureFetcher(
+            textureCachingHttp,
+            sessionScope,
+            { session.capabilities.value["GetTexture"] },
+        )
+        sessionTextureFetcher = sharedTextureFetcher
+        val sharedSoundFetcher = SoundFetcher(soundCachingHttp, appScope, { session.capabilities.value["ViewerAsset"] })
         val localSoundPreview = PcSoundPreviewController(
             scope = appScope,
             fetcher = sharedSoundFetcher,
@@ -3963,6 +4007,7 @@ class SessionWindow(
             soundPreviewController = localSoundPreview,
             actionsSession = inventoryActionsAdapter,
             shareSession = shareAdapter,
+            textureFetcher = sharedTextureFetcher,
             onStatus = { msg -> statusLabel.text = msg },
         )
         inventoryPanel = inventory
@@ -5442,6 +5487,10 @@ class SessionWindow(
                 http = http,
                 scope = appScope,
                 mediaPlayback = mediaPlayback,
+                sharedTextureFetcher = sharedTextureFetcher,
+                textureHttp = textureCachingHttp,
+                sculptHttp = sculptCachingHttp,
+                meshDiskCache = cacheManager.meshesAssets,
                 selectionModel = objectSelectionModel,
                 onEditObject = { localId ->
                     objectSelectionModel.selectSingle(localId)
@@ -7349,7 +7398,7 @@ class SessionWindow(
             }
             if (!confirmed) return
         }
-        shutdownSessionGracefully {
+        shutdownSessionGracefully(shuttingDown = true) {
             frame.dispose()
             updateController.applyDeferredOnExit()
             AppConfig.flush()
@@ -7432,6 +7481,8 @@ class SessionWindow(
                 inventory = session.inventory.value,
             )
         }
+        sessionTextureFetcher?.clear()
+        sessionTextureFetcher = null
         sessionScope.cancel()
         runCatching { pcChatLogHost?.close() }
         runCatching { pcPresenceHost?.close() }
@@ -7459,6 +7510,7 @@ class SessionWindow(
      */
     private fun shutdownSessionGracefully(
         logoutTimeoutMs: Long = UPDATE_LOGOUT_TIMEOUT_MS,
+        shuttingDown: Boolean = false,
         onComplete: () -> Unit,
     ) {
         if (!shutdownStarted.compareAndSet(false, true)) return
@@ -7473,6 +7525,15 @@ class SessionWindow(
                     runCatching { session.logout() }
                 }
                 AppConfig.flush()
+                if (shuttingDown) {
+                    shutdownBackgroundCacheEngineSuspend(backgroundCacheEngine)
+                } else {
+                    runCatching {
+                        withTimeoutOrNull(2_000L) {
+                            backgroundCacheEngine?.flushPendingWrites()
+                        }
+                    }
+                }
                 SwingUtilities.invokeLater { onComplete() }
             }
         }

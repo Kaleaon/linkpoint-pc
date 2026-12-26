@@ -11195,6 +11195,7 @@ object SelfTest {
                 !LANGUAGE_HONEST_LINE.contains("stays in English"))
         runI18nCatalogAndLiveBindingChecks()
         runAutomationHubAndRestartBannerChecks()
+        runAssetCacheWiringSelftests()
         runRenderOptimizationChecks()
         runSettingsBackupServiceChecks()
         runJnaDpapiAndRegistryChecks()
@@ -38062,6 +38063,343 @@ object SelfTest {
                 !texRenderer.shouldRefreshStats(1499L) &&
                 texRenderer.shouldRefreshStats(1500L),
         )
+    }
+
+    /**
+     * Verifies PcAssetCachingHttp content-addressed capability caching,
+     * MeshLodFetcher disk cache hits, PcBackgroundAssetCacheEngine startup/shutdown
+     * lifecycle, PcCacheSettingsSection/overview bucket telemetry, and
+     * PcMipTexturePrefetcher mip bounds & isolation from TextureFetcher's 2-slot gate.
+     */
+    private fun runAssetCacheWiringSelftests() {
+        val root = java.nio.file.Files.createTempDirectory("pc-asset-cache-wiring").toFile()
+        try {
+            // 1. PcAssetCachingHttp: tex_, sculpt_, sound_ keys, cap URL rotation, bypasses, and cap enforcement.
+            kotlinx.coroutines.runBlocking {
+                val manager = PcAssetCacheManager(
+                    rootDir = File(root, "cache-http"),
+                    totalLimitBytes = 64L * 1024L * 1024L,
+                    freeSpaceProvider = { 2L * 1024L * 1024L * 1024L },
+                )
+                var upstreamGets = 0
+                var nextStatus = 200
+                var nextBody = "asset-payload-bytes".encodeToByteArray()
+                val upstream = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        get(url, headers, timeoutMs, PcBoundedHttp.DEFAULT_MAX_RESPONSE_BYTES)
+
+                    override suspend fun get(
+                        url: String,
+                        headers: Map<String, String>,
+                        timeoutMs: Int,
+                        maxResponseBytes: Int,
+                    ): HttpResponse {
+                        upstreamGets++
+                        return HttpResponse(nextStatus, nextBody)
+                    }
+
+                    override suspend fun post(
+                        url: String,
+                        body: ByteArray,
+                        contentType: String,
+                        headers: Map<String, String>,
+                        timeoutMs: Int,
+                    ): HttpResponse = HttpResponse(200, ByteArray(0))
+                }
+
+                val texHttp = PcAssetCachingHttp(upstream, manager.textures, PcAssetCachingHttp.AssetKind.TEXTURE)
+                val sculptHttp = PcAssetCachingHttp(upstream, manager.meshesAssets, PcAssetCachingHttp.AssetKind.SCULPT)
+                val soundHttp = PcAssetCachingHttp(upstream, manager.sounds, PcAssetCachingHttp.AssetKind.SOUND)
+
+                val texId = "11111111-2222-3333-4444-555555555555"
+                val sculptId = "22222222-3333-4444-5555-666666666666"
+                val soundId = "33333333-4444-5555-6666-777777777777"
+
+                nextBody = "j2k-texture-bytes".encodeToByteArray()
+                val t1 = texHttp.get("https://sim-a.example/cap/aaa-111/?texture_id=$texId")
+                val t2 = texHttp.get("https://sim-b.example/cap/bbb-222/?texture_id=${texId.uppercase()}")
+                val texOk = t1.ok && t2.ok && t2.body.contentEquals(nextBody) && upstreamGets == 1 &&
+                    manager.textures.contains("tex_$texId")
+
+                nextBody = "j2k-sculpt-bytes".encodeToByteArray()
+                val sc1 = sculptHttp.get("https://sim-a.example/cap/aaa-111/?texture_id=$sculptId")
+                val sc2 = sculptHttp.get("https://sim-c.example/caps/ccc-333/?texture_id=$sculptId")
+                val sculptOk = sc1.ok && sc2.ok && sc2.body.contentEquals(nextBody) && upstreamGets == 2 &&
+                    manager.meshesAssets.contains("sculpt_$sculptId")
+
+                nextBody = "OggS-sound-bytes".encodeToByteArray()
+                val so1 = soundHttp.get("https://sim-a.example/cap/aaa-111/?sound_id=$soundId")
+                val so2 = soundHttp.get("https://sim-d.example/cap/ddd-444/?sound_id=$soundId")
+                val soundOk = so1.ok && so2.ok && so2.body.contentEquals(nextBody) && upstreamGets == 3 &&
+                    manager.sounds.contains("sound_$soundId")
+
+                check(
+                    "asset cache http: caches GetTexture (tex_/sculpt_) and ViewerAsset (sound_) across rotating cap URLs",
+                    texOk && sculptOk && soundOk,
+                )
+
+                // Bypasses: non-asset /cap/ paths, sensitive headers, Range, 206, 404, empty body, and PcCachingHttp unchanged.
+                val bypassTexId = "44444444-5555-6666-7777-888888888888"
+                nextStatus = 200
+                nextBody = "secret-cap-payload".encodeToByteArray()
+                texHttp.get("https://sim-a.example/cap/aaa/eventqueue?texture_id=$bypassTexId")
+                texHttp.get("https://sim-a.example/cap/aaa/inventory")
+                texHttp.get(
+                    "https://sim-a.example/cap/aaa/?texture_id=$bypassTexId",
+                    mapOf("Authorization" to "Bearer secret"),
+                )
+                texHttp.get(
+                    "https://sim-a.example/cap/aaa/?texture_id=$bypassTexId",
+                    mapOf("Cookie" to "sid=secret"),
+                )
+                texHttp.get(
+                    "https://sim-a.example/cap/aaa/?texture_id=$bypassTexId",
+                    mapOf("Range" to "bytes=0-1023"),
+                )
+                nextStatus = 206
+                texHttp.get("https://sim-a.example/cap/aaa/?texture_id=$bypassTexId")
+                nextStatus = 404
+                texHttp.get("https://sim-a.example/cap/aaa/?texture_id=$bypassTexId")
+                nextStatus = 200
+                nextBody = ByteArray(0)
+                texHttp.get("https://sim-a.example/cap/aaa/?texture_id=$bypassTexId")
+
+                val bypassOk = !manager.textures.contains("tex_$bypassTexId") &&
+                    upstreamGets == 11 &&
+                    PcCachingHttp.isBypassedUrl("https://sim-a.example/cap/aaa/?texture_id=$texId") &&
+                    PcCachingHttp.isBypassedUrl("https://sim-a.example/caps/aaa/?sound_id=$soundId")
+                check(
+                    "asset cache http: bypasses non-asset /cap/, sensitive headers, Range/206/404/empty, leaving PcCachingHttp.isBypassedUrl intact",
+                    bypassOk,
+                )
+
+                // Cached hit cap enforcement: throws IOException if cached payload exceeds maxResponseBytes.
+                val capThrown = runCatching {
+                    texHttp.get("https://sim-a.example/cap/aaa/?texture_id=$texId", emptyMap(), 5_000, 4)
+                }.exceptionOrNull() is java.io.IOException
+                check("asset cache http: enforces maxResponseBytes cap on cached hits", capThrown)
+
+                // Overview telemetry for textures, meshes_assets, and sounds.
+                val overview = manager.overview()
+                val texRow = overview.buckets.first { it.bucket == PcCacheBucket.TEXTURES }
+                val meshRow = overview.buckets.first { it.bucket == PcCacheBucket.MESHES_ASSETS }
+                val soundRow = overview.buckets.first { it.bucket == PcCacheBucket.SOUNDS }
+                val overviewOk = texRow.entryCount > 0 && texRow.bytesUsed > 0L && texRow.hits > 0L && texRow.misses > 0L &&
+                    meshRow.entryCount > 0 && meshRow.bytesUsed > 0L && meshRow.hits > 0L && meshRow.misses > 0L &&
+                    soundRow.entryCount > 0 && soundRow.bytesUsed > 0L && soundRow.hits > 0L && soundRow.misses > 0L
+                check(
+                    "asset cache overview: textures, meshes_assets, and sounds report non-zero entries, bytes, hits, and misses",
+                    overviewOk,
+                )
+            }
+
+            // 2. MeshLodFetcher: second fetch hits cacheManager.meshesAssets under mesh_<uuid> without upstream Http.get.
+            kotlinx.coroutines.runBlocking {
+                val manager = PcAssetCacheManager(
+                    rootDir = File(root, "mesh-disk"),
+                    totalLimitBytes = 32L * 1024L * 1024L,
+                    freeSpaceProvider = { 2L * 1024L * 1024L * 1024L },
+                )
+                val meshAsset = "synthetic-llmesh-payload-bytes".encodeToByteArray()
+                var meshGets = 0
+                val meshHttp = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        get(url, headers, timeoutMs, PcBoundedHttp.DEFAULT_MAX_RESPONSE_BYTES)
+
+                    override suspend fun get(
+                        url: String,
+                        headers: Map<String, String>,
+                        timeoutMs: Int,
+                        maxResponseBytes: Int,
+                    ): HttpResponse {
+                        if (url.contains("mesh_id=")) {
+                            meshGets++
+                            return HttpResponse(200, meshAsset)
+                        }
+                        return HttpResponse(404, ByteArray(0))
+                    }
+
+                    override suspend fun post(
+                        url: String,
+                        body: ByteArray,
+                        contentType: String,
+                        headers: Map<String, String>,
+                        timeoutMs: Int,
+                    ): HttpResponse = HttpResponse(404, ByteArray(0))
+                }
+                val meshId = Uuid(0x1111L, 0x2222L)
+                val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val f1 = MeshLodFetcher(
+                        http = meshHttp,
+                        scope = scope1,
+                        capability = { "https://sim-a.example/cap/111/GetMesh2" },
+                        diskCache = manager.meshesAssets,
+                    )
+                    f1.request(meshId, "high_lod")?.await()
+                    val f2 = MeshLodFetcher(
+                        http = meshHttp,
+                        scope = scope1,
+                        capability = { "https://sim-b.example/cap/222/GetMesh2" },
+                        diskCache = manager.meshesAssets,
+                    )
+                    f2.request(meshId, "high_lod")?.await()
+                    val stats = manager.meshesAssets.statsSnapshot()
+                    check(
+                        "mesh disk cache: second MeshLodFetcher serves mesh_<uuid> from meshes_assets without calling Http.get",
+                        meshGets == 1 &&
+                            f1.downloadBytes == meshAsset.size.toLong() &&
+                            f2.downloadBytes == meshAsset.size.toLong() &&
+                            manager.meshesAssets.contains(MeshLodFetcher.meshCacheKey(meshId)) &&
+                            stats.hits >= 1L && stats.misses >= 1L && stats.entryCount == 1,
+                    )
+                } finally {
+                    scope1.cancel()
+                }
+            }
+
+            // 3. PcBackgroundAssetCacheEngine startup after scan + flush-before-stop shutdown lifecycle.
+            run {
+                val manager = PcAssetCacheManager(
+                    rootDir = File(root, "bg-lifecycle"),
+                    totalLimitBytes = 32L * 1024L * 1024L,
+                    freeSpaceProvider = { 2L * 1024L * 1024L * 1024L },
+                    deferInitialScan = true,
+                )
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                val engine = PcBackgroundAssetCacheEngine(
+                    cacheManager = manager,
+                    scope = scope,
+                    sweepIntervalMs = 60_000L,
+                )
+                try {
+                    startBackgroundCacheEngineAfterScan(manager, engine)
+                    val startedOk = engine.telemetry.value.running && manager.textures.backgroundWriter != null
+                    val payload = "write-behind-texture-data".encodeToByteArray()
+                    val putOk = manager.textures.put("tex_55555555-6666-7777-8888-999999999999", payload)
+                    shutdownBackgroundCacheEngine(engine)
+                    val stoppedOk = !engine.telemetry.value.running &&
+                        manager.textures.backgroundWriter == null &&
+                        engine.telemetry.value.completedWrites >= 1L &&
+                        manager.textures.entryCount == 1 &&
+                        manager.textures.get("tex_55555555-6666-7777-8888-999999999999")?.contentEquals(payload) == true
+                    check(
+                        "background cache lifecycle: startBackgroundCacheEngineAfterScan starts engine and shutdownBackgroundCacheEngine flushes writes before stop",
+                        startedOk && putOk && stoppedOk,
+                    )
+                } finally {
+                    scope.cancel()
+                }
+            }
+
+            // 4. PcMipTexturePrefetcher: honors 32/64/128 px mip bounds and isolates predictive fetches from TextureFetcher's 2-slot gate.
+            kotlinx.coroutines.runBlocking {
+                fun fakeJ2kHeader(width: Int, height: Int): ByteArray {
+                    val b = ByteArray(48)
+                    b[0] = 0xFF.toByte(); b[1] = 0x4F.toByte() // SOC
+                    b[2] = 0xFF.toByte(); b[3] = 0x51.toByte() // SIZ
+                    // xsiz at offset 8, ysiz at offset 12, xo=0 at 16, yo=0 at 20
+                    b[8] = (width ushr 24).toByte(); b[9] = (width ushr 16).toByte()
+                    b[10] = (width ushr 8).toByte(); b[11] = width.toByte()
+                    b[12] = (height ushr 24).toByte(); b[13] = (height ushr 16).toByte()
+                    b[14] = (height ushr 8).toByte(); b[15] = height.toByte()
+                    return b
+                }
+                val header512 = fakeJ2kHeader(512, 512)
+                val mipBoundsOk = PcMipTexturePrefetcher.normalizeTargetMaxDimension(16) == 32 &&
+                    PcMipTexturePrefetcher.normalizeTargetMaxDimension(32) == 32 &&
+                    PcMipTexturePrefetcher.normalizeTargetMaxDimension(64) == 64 &&
+                    PcMipTexturePrefetcher.normalizeTargetMaxDimension(128) == 128 &&
+                    PcMipTexturePrefetcher.normalizeTargetMaxDimension(512) == 128 &&
+                    PcMipTexturePrefetcher.discardForMaxDimension(header512, 32) == 4 &&
+                    PcMipTexturePrefetcher.discardForMaxDimension(header512, 64) == 3 &&
+                    PcMipTexturePrefetcher.discardForMaxDimension(header512, 128) == 2
+                check("mip prefetcher: normalizes mip targets to 32/64/128 px and computes exact J2K discard levels", mipBoundsOk)
+
+                // Concurrency isolation: a blocked predictive preload must never block visible TextureFetcher requests.
+                val predStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val releasePred = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val vis1Done = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val vis2Done = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val predId = Uuid(0xAAAAL, 0x0001L)
+                val vis1Id = Uuid(0xBBBBL, 0x0001L)
+                val vis2Id = Uuid(0xBBBBL, 0x0002L)
+
+                val manager = PcAssetCacheManager(
+                    rootDir = File(root, "mip-isolation"),
+                    totalLimitBytes = 16L * 1024L * 1024L,
+                    freeSpaceProvider = { 2L * 1024L * 1024L * 1024L },
+                )
+                val gatedHttp = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        get(url, headers, timeoutMs, PcBoundedHttp.DEFAULT_MAX_RESPONSE_BYTES)
+
+                    override suspend fun get(
+                        url: String,
+                        headers: Map<String, String>,
+                        timeoutMs: Int,
+                        maxResponseBytes: Int,
+                    ): HttpResponse = when {
+                        url.contains(predId.toString()) -> {
+                            predStarted.complete(Unit)
+                            releasePred.await()
+                            HttpResponse(200, header512)
+                        }
+                        url.contains(vis1Id.toString()) -> {
+                            vis1Done.complete(Unit)
+                            HttpResponse(404, ByteArray(0))
+                        }
+                        url.contains(vis2Id.toString()) -> {
+                            vis2Done.complete(Unit)
+                            HttpResponse(404, ByteArray(0))
+                        }
+                        else -> HttpResponse(404, ByteArray(0))
+                    }
+
+                    override suspend fun post(
+                        url: String,
+                        body: ByteArray,
+                        contentType: String,
+                        headers: Map<String, String>,
+                        timeoutMs: Int,
+                    ): HttpResponse = HttpResponse(405, ByteArray(0))
+                }
+                val texCachingHttp = PcAssetCachingHttp(gatedHttp, manager.textures, PcAssetCachingHttp.AssetKind.TEXTURE)
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val visibleFetcher = app.linkpoint.core.image.TextureFetcher(texCachingHttp, scope, { "https://sim.test/cap/tex" })
+                    val mipPrefetcher = PcMipTexturePrefetcher(texCachingHttp, scope, { "https://sim.test/cap/tex" })
+                    val queuedPred = mipPrefetcher.requestMip(predId, 64)
+                    kotlinx.coroutines.withTimeout(3_000L) { predStarted.await() }
+                    val vis1Queued = visibleFetcher.request(vis1Id)
+                    val vis2Queued = visibleFetcher.request(vis2Id)
+                    val visCompletedWhilePredBlocked = kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+                        vis1Done.await()
+                        vis2Done.await()
+                        true
+                    } == true
+                    releasePred.complete(Unit)
+                    // Wait briefly for predictive HTTP write to land in textures bucket.
+                    var warmedDisk = false
+                    var tries = 0
+                    while (tries < 60 && !warmedDisk) {
+                        warmedDisk = manager.textures.contains("tex_${predId.toString().lowercase()}")
+                        if (!warmedDisk) kotlinx.coroutines.delay(25L)
+                        tries++
+                    }
+                    mipPrefetcher.clear()
+                    check(
+                        "mip prefetcher: visible TextureFetcher requests never wait on blocked predictive preloads and preload warms textures bucket",
+                        queuedPred && vis1Queued && vis2Queued && visCompletedWhilePredBlocked &&
+                            mipPrefetcher.trackedCount == 0 && warmedDisk,
+                    )
+                } finally {
+                    scope.cancel()
+                }
+            }
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     /**
