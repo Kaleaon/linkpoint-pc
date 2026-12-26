@@ -1,32 +1,54 @@
 package app.linkpoint.pc
 
+import app.linkpoint.base.Uuid
+import app.linkpoint.core.ViewerSession
+import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.model.InventoryState
 import app.linkpoint.core.model.ParcelInfo
 import app.linkpoint.core.net.WearableEntry
 import app.linkpoint.core.scene.PCode
 import app.linkpoint.core.scene.SimObject
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.awt.BorderLayout
+import java.awt.Component
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Font
+import java.awt.GridBagLayout
+import java.awt.Insets
+import java.awt.event.KeyAdapter
+import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import javax.swing.BorderFactory
 import javax.swing.BoxLayout
+import javax.swing.DefaultListCellRenderer
 import javax.swing.DefaultListModel
 import javax.swing.JButton
+import javax.swing.JComboBox
 import javax.swing.JLabel
 import javax.swing.JList
+import javax.swing.JOptionPane
 import javax.swing.JPanel
 import javax.swing.JProgressBar
 import javax.swing.JScrollPane
 import javax.swing.JTabbedPane
 import javax.swing.JTextArea
 import javax.swing.JTextField
+import javax.swing.JTree
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
 import javax.swing.Timer
+import javax.swing.event.DocumentEvent
+import javax.swing.event.DocumentListener
+import javax.swing.tree.DefaultMutableTreeNode
+import javax.swing.tree.DefaultTreeCellRenderer
+import javax.swing.tree.DefaultTreeModel
 
 /**
  * O4 new-code panels (modernization pass 3, 2026-12-04): the eight
@@ -573,25 +595,32 @@ fun streamingDiagnosticsLines(
 }
 
 /**
- * Teleport panel (1040): unified navigation surface over
- * [TeleportNavigationCoordinator].
- *
- * - Destination bar with Back/Forward history controls, SLurl/coordinate input
- *   parsed through [TeleportPanel.slurlTeleportTarget] / [PcSlurlParser.parse],
- *   and Home section (`Teleport home` + honest `Set Home` seam).
- * - Mounted [TeleportPanel.Controller] live progress card with phase heading,
- *   destination, status line, progress bar, elapsed timer, Cancel, Dismiss,
- *   and epoch-guarded Retry.
- * - Tabbed Recent History, Favorites (Add Current Location, Teleport, Remove),
- *   and Inventory Landmarks (`session.landmarks()`).
- * - Supports connection gating via [setConnected] so teleport launch controls
- *   disable cleanly while disconnected and show the retry-unavailable reason.
+ * Places & Teleport hub panel (desktop parity with Android `PlacesDrawer.kt`):
+ * - Navigation bar: Back, Forward, Destination SLurl/region field, Teleport, Home, Set Home.
+ * - Mounted [TeleportPanel.Controller] progress strip.
+ * - Four tabs:
+ *   1. Favorites (Add Current Location, Teleport, Remove)
+ *   2. Landmarks (searchable hierarchical folder tree backed by `ViewerSession.inventory`,
+ *      Save Landmark Here, Create Folder, Rename, Edit Description, Move, Delete to Trash,
+ *      Pin to Favorites, Teleport, with Library read-only and RLVa inventory lock guards)
+ *   3. History (grouped into Today, Yesterday, and Earlier buckets with keyboard & double-click teleport)
+ *   4. Destinations (per-grid isolated WebView2 Destination Guide via [PcGridWebViewStorageManager])
  */
 class PcTeleportPanel(
     private val coordinator: TeleportNavigationCoordinator,
     private val currentRegion: () -> String,
     private val landmarksProvider: () -> List<InventoryItem> = { emptyList() },
     private val onStatus: (String) -> Unit = {},
+    private val session: ViewerSession? = null,
+    private val dirClient: PcDirectoryAndPlacesClient? = null,
+    private val inventoryProvider: () -> InventoryState = { session?.inventory?.value ?: InventoryState() },
+    private val libraryRootIdProvider: () -> Uuid? = { null },
+    private val canMutateInventory: () -> Boolean = { true },
+    private val webViewStorage: PcGridWebViewStorageManager? = null,
+    private val gridKey: String = PcGridWebViewStorageManager.DEFAULT_GRID_KEY,
+    private val gridLabel: String = gridKey,
+    private val loginRaw: Map<String, Any?> = emptyMap(),
+    private val clock: () -> Long = { System.currentTimeMillis() },
 ) : JPanel(BorderLayout(0, 6)) {
 
     constructor(
@@ -617,9 +646,26 @@ class PcTeleportPanel(
             controller = controller,
         ),
         currentRegion = currentRegion,
+        clock = clock,
     )
 
+    private sealed class HistoryRow {
+        data class Header(val title: String) : HistoryRow() {
+            override fun toString(): String = "— $title —"
+        }
+
+        data class Entry(val location: TeleportLocation) : HistoryRow() {
+            override fun toString(): String = location.toDisplayLabel()
+        }
+    }
+
+    private data class FolderChoice(val folder: InventoryFolder) {
+        override fun toString(): String = folder.name
+    }
+
+    private val panelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var connected: Boolean = true
+
     private val backButton = JButton(PcStrings.desktop("Back"))
     private val forwardButton = JButton(PcStrings.desktop("Forward"))
     private val regionField = PcAccessibleControls.accessibleTextField("Destination", columns = 24).apply {
@@ -655,13 +701,11 @@ class PcTeleportPanel(
     private val retryButton = JButton(PcStrings.base("common.retry"))
     private val dismissButton = JButton(PcStrings.desktop("Dismiss"))
 
-    // History list
-    private val historyModel = DefaultListModel<String>()
-    private val historyList = JList(historyModel).apply {
-        selectionMode = ListSelectionModel.SINGLE_SELECTION
-    }
-    private val historyTeleportButton = JButton(PcStrings.base("screen.teleport"))
-    private var displayedHistory: List<TeleportLocation> = emptyList()
+    // Tab container
+    private val centerTabs = JTabbedPane()
+
+    val tabCountForTest: Int get() = centerTabs.tabCount
+    val setHomeButtonForTest: JButton get() = setHomeButton
 
     // Favorites list
     private val favoritesModel = DefaultListModel<String>()
@@ -673,14 +717,84 @@ class PcTeleportPanel(
     private val removeFavoriteButton = JButton(PcStrings.shell("shell_more_remove"))
     private var displayedFavorites: List<TeleportLocation> = emptyList()
 
-    // Landmarks list
-    private val landmarksModel = DefaultListModel<String>()
-    private val landmarksList = JList(landmarksModel).apply {
-        selectionMode = ListSelectionModel.SINGLE_SELECTION
+    // Landmarks hierarchical folder tree
+    private val landmarkSearchField = PcAccessibleControls.accessibleTextField("Filter landmarks", columns = 18)
+    private val landmarkTreeRoot = DefaultMutableTreeNode(PcStrings.desktop("Landmarks"))
+    private val landmarkTreeModel = DefaultTreeModel(landmarkTreeRoot)
+    private val landmarkTree = JTree(landmarkTreeModel).apply {
+        isRootVisible = false
+        showsRootHandles = true
+        cellRenderer = object : DefaultTreeCellRenderer() {
+            override fun getTreeCellRendererComponent(
+                tree: JTree,
+                value: Any?,
+                sel: Boolean,
+                expanded: Boolean,
+                leaf: Boolean,
+                row: Int,
+                hasFocus: Boolean,
+            ): Component {
+                val c = super.getTreeCellRendererComponent(tree, value, sel, expanded, leaf, row, hasFocus)
+                val node = value as? DefaultMutableTreeNode
+                val data = node?.userObject as? PcPlacesLogic.LandmarkTreeNodeData
+                if (data != null) {
+                    text = data.displayLabel
+                }
+                return c
+            }
+        }
     }
+    private val saveLandmarkHereButton = JButton(PcStrings.desktop("Save Landmark Here"))
+    private val createFolderButton = JButton(PcStrings.desktop("New Folder"))
+    private val renameLandmarkButton = JButton(PcStrings.desktop("Rename"))
+    private val editDescButton = JButton(PcStrings.desktop("Edit Description"))
+    private val moveLandmarkButton = JButton(PcStrings.desktop("Move"))
+    private val deleteLandmarkButton = JButton(PcStrings.desktop("Delete"))
+    private val pinLandmarkButton = JButton(PcStrings.desktop("Pin to Favorites"))
     private val refreshLandmarksButton = JButton(PcStrings.base("common.refresh"))
     private val landmarkTeleportButton = JButton(PcStrings.base("screen.teleport"))
-    private var displayedLandmarks: List<InventoryItem> = emptyList()
+
+    // Date-bucketed History list
+    private val historyModel = DefaultListModel<HistoryRow>()
+    private val historyList = JList(historyModel).apply {
+        selectionMode = ListSelectionModel.SINGLE_SELECTION
+        cellRenderer = object : DefaultListCellRenderer() {
+            override fun getListCellRendererComponent(
+                list: JList<*>,
+                value: Any?,
+                index: Int,
+                isSelected: Boolean,
+                cellHasFocus: Boolean,
+            ): Component {
+                val isHeader = value is HistoryRow.Header
+                val c = super.getListCellRendererComponent(
+                    list,
+                    value,
+                    index,
+                    if (isHeader) false else isSelected,
+                    if (isHeader) false else cellHasFocus,
+                )
+                if (isHeader) {
+                    font = font.deriveFont(Font.BOLD)
+                    foreground = PcTheme.colors.ink2
+                }
+                return c
+            }
+        }
+    }
+    private val historyTeleportButton = JButton(PcStrings.base("screen.teleport"))
+
+    // Destinations Guide tab
+    private val ownedWebViewStorage: PcGridWebViewStorageManager =
+        webViewStorage ?: PcGridWebViewStorageManager(initialGridKey = gridKey)
+    private val destinationsPane: PcDestinationsGuidePane = PcDestinationsGuidePane(
+        gridKey = gridKey,
+        gridLabel = gridLabel,
+        initialUrl = PcPlacesLogic.destinationsUrlForGrid(gridKey, loginRaw),
+        storageManager = ownedWebViewStorage,
+        onSlurlTeleport = { slurl -> coordinator.teleportToInput(slurl) },
+        onStatus = { msg -> reportStatus(msg) },
+    )
 
     private val statusLabel = JLabel("")
 
@@ -712,12 +826,7 @@ class PcTeleportPanel(
         homeRow.add(JLabel(PcStrings.desktop("Home:")))
         homeRow.add(homeButton)
         homeRow.add(setHomeButton)
-        setHomeButton.isEnabled = coordinator.canSetHome
-        setHomeButton.toolTipText = if (coordinator.canSetHome) {
-            "Set your current location as Home"
-        } else {
-            "Set Home is not exported by the core session yet."
-        }
+        updateSetHomeButtonState()
         north.add(homeRow)
 
         // Progress card layout
@@ -751,16 +860,7 @@ class PcTeleportPanel(
 
         add(north, BorderLayout.NORTH)
 
-        // Center tabs: Recent History / Favorites / Landmarks
-        val tabs = JTabbedPane()
-
-        val historyTab = JPanel(BorderLayout(0, 4))
-        historyTab.add(JScrollPane(historyList), BorderLayout.CENTER)
-        val historyButtons = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
-        historyButtons.add(historyTeleportButton)
-        historyTab.add(historyButtons, BorderLayout.SOUTH)
-        tabs.addTab(PcStrings.desktop("Recent History"), historyTab)
-
+        // Four tabs: Favorites / Landmarks / History / Destinations
         val favoritesTab = JPanel(BorderLayout(0, 4))
         favoritesTab.add(JScrollPane(favoritesList), BorderLayout.CENTER)
         val favoritesButtons = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
@@ -768,18 +868,38 @@ class PcTeleportPanel(
         favoritesButtons.add(favoriteTeleportButton)
         favoritesButtons.add(removeFavoriteButton)
         favoritesTab.add(favoritesButtons, BorderLayout.SOUTH)
-        tabs.addTab(PcStrings.desktop("Favorites"), favoritesTab)
+        centerTabs.addTab(PcStrings.desktop("Favorites"), favoritesTab)
 
         val landmarksTab = JPanel(BorderLayout(0, 4))
-        landmarksTab.add(JScrollPane(landmarksList), BorderLayout.CENTER)
-        val landmarksButtons = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
-        landmarksButtons.add(refreshLandmarksButton)
+        val landmarksTop = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
+        landmarksTop.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Filter:"), landmarkSearchField))
+        landmarksTop.add(landmarkSearchField)
+        landmarksTop.add(saveLandmarkHereButton)
+        landmarksTop.add(createFolderButton)
+        landmarksTop.add(refreshLandmarksButton)
+        landmarksTab.add(landmarksTop, BorderLayout.NORTH)
+        landmarksTab.add(JScrollPane(landmarkTree), BorderLayout.CENTER)
+        val landmarksButtons = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
         landmarksButtons.add(landmarkTeleportButton)
+        landmarksButtons.add(pinLandmarkButton)
+        landmarksButtons.add(renameLandmarkButton)
+        landmarksButtons.add(editDescButton)
+        landmarksButtons.add(moveLandmarkButton)
+        landmarksButtons.add(deleteLandmarkButton)
         landmarksTab.add(landmarksButtons, BorderLayout.SOUTH)
-        tabs.addTab(PcStrings.desktop("Landmarks"), landmarksTab)
+        centerTabs.addTab(PcStrings.desktop("Landmarks"), landmarksTab)
 
-        tabs.preferredSize = Dimension(520, 220)
-        add(tabs, BorderLayout.CENTER)
+        val historyTab = JPanel(BorderLayout(0, 4))
+        historyTab.add(JScrollPane(historyList), BorderLayout.CENTER)
+        val historyButtons = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
+        historyButtons.add(historyTeleportButton)
+        historyTab.add(historyButtons, BorderLayout.SOUTH)
+        centerTabs.addTab(PcStrings.desktop("History"), historyTab)
+
+        centerTabs.addTab(PcStrings.desktop("Destinations"), destinationsPane)
+
+        centerTabs.preferredSize = Dimension(560, 260)
+        add(centerTabs, BorderLayout.CENTER)
         add(statusLabel, BorderLayout.SOUTH)
 
         // Actions
@@ -806,10 +926,12 @@ class PcTeleportPanel(
             }
         }
         setHomeButton.addActionListener {
-            if (coordinator.setHome()) {
-                reportStatus("Home location updated.")
+            if (!connected) {
+                reportStatus("Connect to a region to set Home.")
+            } else if (coordinator.setHome()) {
+                reportStatus("Home location set to current position.")
             } else {
-                reportStatus("Set Home is not exported by the core session yet.")
+                reportStatus("Could not update Home location.")
             }
         }
 
@@ -817,17 +939,14 @@ class PcTeleportPanel(
             coordinator.cancel()
             reportStatus("Teleport cancelled locally.")
         }
-        retryButton.addActionListener {
-            coordinator.retry()
-        }
-        dismissButton.addActionListener {
-            coordinator.dismiss()
-        }
+        retryButton.addActionListener { coordinator.retry() }
+        dismissButton.addActionListener { coordinator.dismiss() }
 
+        // History wiring (skipping section headers on keyboard nav)
         historyTeleportButton.isEnabled = false
         historyList.addListSelectionListener { e ->
             if (!e.valueIsAdjusting) {
-                historyTeleportButton.isEnabled = historyList.selectedIndex in displayedHistory.indices
+                historyTeleportButton.isEnabled = connected && selectedHistoryEntry() != null
             }
         }
         historyTeleportButton.addActionListener { teleportSelectedHistory() }
@@ -836,13 +955,23 @@ class PcTeleportPanel(
                 if (e.clickCount == 2) teleportSelectedHistory()
             }
         })
+        historyList.addKeyListener(object : KeyAdapter() {
+            override fun keyPressed(e: KeyEvent) {
+                when (e.keyCode) {
+                    KeyEvent.VK_ENTER -> teleportSelectedHistory()
+                    KeyEvent.VK_DOWN -> selectNextHistoryEntry(1)
+                    KeyEvent.VK_UP -> selectNextHistoryEntry(-1)
+                }
+            }
+        })
 
+        // Favorites wiring
         favoriteTeleportButton.isEnabled = false
         removeFavoriteButton.isEnabled = false
         favoritesList.addListSelectionListener { e ->
             if (!e.valueIsAdjusting) {
                 val hasSelection = favoritesList.selectedIndex in displayedFavorites.indices
-                favoriteTeleportButton.isEnabled = hasSelection
+                favoriteTeleportButton.isEnabled = connected && hasSelection
                 removeFavoriteButton.isEnabled = hasSelection
             }
         }
@@ -867,23 +996,82 @@ class PcTeleportPanel(
             }
         }
 
-        landmarkTeleportButton.isEnabled = false
-        landmarksList.addListSelectionListener { e ->
-            if (!e.valueIsAdjusting) {
-                landmarkTeleportButton.isEnabled = landmarksList.selectedIndex in displayedLandmarks.indices
-            }
-        }
-        refreshLandmarksButton.addActionListener { refreshLandmarks() }
-        landmarkTeleportButton.addActionListener { teleportSelectedLandmark() }
-        landmarksList.addMouseListener(object : MouseAdapter() {
+        // Landmarks tree wiring
+        landmarkSearchField.document.addDocumentListener(object : DocumentListener {
+            override fun insertUpdate(e: DocumentEvent?) = refreshLandmarks()
+            override fun removeUpdate(e: DocumentEvent?) = refreshLandmarks()
+            override fun changedUpdate(e: DocumentEvent?) = refreshLandmarks()
+        })
+        landmarkTree.addTreeSelectionListener { updateLandmarkButtons() }
+        landmarkTree.addMouseListener(object : MouseAdapter() {
             override fun mouseClicked(e: MouseEvent) {
                 if (e.clickCount == 2) teleportSelectedLandmark()
             }
         })
+        refreshLandmarksButton.addActionListener { refreshLandmarks() }
+        landmarkTeleportButton.addActionListener { teleportSelectedLandmark() }
+        saveLandmarkHereButton.addActionListener { promptSaveLandmarkHere() }
+        createFolderButton.addActionListener { promptCreateLandmarkFolder() }
+        renameLandmarkButton.addActionListener { promptRenameSelectedLandmarkOrFolder() }
+        editDescButton.addActionListener { promptEditSelectedLandmarkDescription() }
+        moveLandmarkButton.addActionListener { promptMoveSelectedLandmark() }
+        deleteLandmarkButton.addActionListener { deleteSelectedLandmarkToTrash() }
+        pinLandmarkButton.addActionListener { pinSelectedLandmarkToFavorites() }
 
         coordinator.addListener(coordinatorListener)
         refreshLandmarks()
         refreshAll()
+    }
+
+    /** Expose tab count for verification (4 tabs: Favorites, Landmarks, History, Destinations). */
+    fun tabCount(): Int = centerTabs.tabCount
+
+    /** Expose Destinations pane for verification. */
+    fun destinationsGuidePane(): PcDestinationsGuidePane = destinationsPane
+
+    private fun updateSetHomeButtonState() {
+        setHomeButton.isEnabled = connected && coordinator.canSetHome
+        setHomeButton.toolTipText = when {
+            !connected -> PcStrings.desktop("Connect to a region to set Home.")
+            coordinator.canSetHome -> PcStrings.desktop("Set your current location as Home")
+            else -> PcStrings.desktop("Set Home is unavailable.")
+        }
+    }
+
+    private fun selectedHistoryEntry(): TeleportLocation? =
+        (historyList.selectedValue as? HistoryRow.Entry)?.location
+
+    private fun selectNextHistoryEntry(delta: Int) {
+        val size = historyModel.size()
+        if (size == 0) return
+        var idx = historyList.selectedIndex + delta
+        while (idx in 0 until size) {
+            if (historyModel.getElementAt(idx) is HistoryRow.Entry) {
+                historyList.selectedIndex = idx
+                historyList.ensureIndexIsVisible(idx)
+                return
+            }
+            idx += delta
+        }
+    }
+
+    private fun selectedLandmarkNode(): PcPlacesLogic.LandmarkTreeNodeData? {
+        val node = landmarkTree.lastSelectedPathComponent as? DefaultMutableTreeNode ?: return null
+        return node.userObject as? PcPlacesLogic.LandmarkTreeNodeData
+    }
+
+    private fun updateLandmarkButtons() {
+        val node = selectedLandmarkNode()
+        val hasItem = node?.item != null
+        val mutable = connected && canMutateInventory() && node != null && !node.isLibrary
+        landmarkTeleportButton.isEnabled = connected && hasItem
+        pinLandmarkButton.isEnabled = hasItem
+        saveLandmarkHereButton.isEnabled = connected && canMutateInventory()
+        createFolderButton.isEnabled = connected && canMutateInventory()
+        renameLandmarkButton.isEnabled = mutable
+        editDescButton.isEnabled = mutable && hasItem
+        moveLandmarkButton.isEnabled = mutable && hasItem
+        deleteLandmarkButton.isEnabled = mutable
     }
 
     /** Parse the destination field via [TeleportPanel.slurlTeleportTarget] and start an epoch-guarded attempt. */
@@ -909,10 +1097,11 @@ class PcTeleportPanel(
             regionField.isEnabled = isConnected
             goButton.isEnabled = isConnected
             homeButton.isEnabled = isConnected
-            setHomeButton.isEnabled = isConnected && coordinator.canSetHome
+            updateSetHomeButtonState()
             val tip = if (isConnected) null else "Connect to a region to teleport."
             goButton.toolTipText = tip
             homeButton.toolTipText = tip
+            updateLandmarkButtons()
             refreshAll()
         }
         if (SwingUtilities.isEventDispatchThread()) update() else SwingUtilities.invokeLater(update)
@@ -931,7 +1120,7 @@ class PcTeleportPanel(
     }
 
     private fun teleportSelectedHistory() {
-        val loc = displayedHistory.getOrNull(historyList.selectedIndex) ?: return
+        val loc = selectedHistoryEntry() ?: return
         if (coordinator.teleportTo(loc)) {
             reportStatus("Teleporting to ${loc.toDisplayLabel()}…")
         } else {
@@ -949,9 +1138,10 @@ class PcTeleportPanel(
     }
 
     private fun teleportSelectedLandmark() {
-        val item = displayedLandmarks.getOrNull(landmarksList.selectedIndex) ?: return
-        val label = item.name.ifBlank { item.id.toString() }
-        val ok = coordinator.teleportToLandmark(item.id, label) { result ->
+        val item = selectedLandmarkNode()?.item ?: return
+        val resolved = PcPlacesLogic.resolveFavoriteLandmarkTarget(inventoryProvider(), item)
+        val label = resolved.name.ifBlank { resolved.id.toString() }
+        val ok = coordinator.teleportToLandmark(resolved.id, label) { result ->
             SwingUtilities.invokeLater {
                 result.onFailure { e ->
                     reportStatus("Landmark teleport failed: ${e.message ?: e.javaClass.simpleName}")
@@ -965,26 +1155,384 @@ class PcTeleportPanel(
         }
     }
 
-    fun refreshLandmarks() {
-        val items = runCatching { landmarksProvider() }.getOrNull().orEmpty()
-        SwingUtilities.invokeLater {
-            displayedLandmarks = items
-            landmarksModel.clear()
-            items.forEach { item ->
-                landmarksModel.addElement(item.name.ifBlank { item.id.toString() })
-            }
-            landmarkTeleportButton.isEnabled = connected && landmarksList.selectedIndex in displayedLandmarks.indices
+    private fun requireMutableInventory(): Boolean {
+        if (!connected) {
+            reportStatus("Not connected to Second Life.")
+            return false
         }
+        if (!canMutateInventory()) {
+            reportStatus(PcRlvaEngine.INVENTORY_LOCKED_MESSAGE)
+            return false
+        }
+        return true
+    }
+
+    private fun promptSaveLandmarkHere() {
+        if (!requireMutableInventory()) return
+        val state = inventoryProvider()
+        val libRoot = libraryRootIdProvider()
+        val folders = PcPlacesLogic.writablePersonalLandmarkFolders(state, libRoot)
+        if (folders.isEmpty()) {
+            reportStatus("No writable personal folder is loaded yet — refresh inventory first.")
+            return
+        }
+        val nameField = JTextField(PcPlacesLogic.sanitizeLandmarkName(currentRegion().ifBlank { "New Landmark" }), 24)
+        val descField = JTextField("", 24)
+        val folderCombo = JComboBox(folders.map { FolderChoice(it) }.toTypedArray())
+        val form = JPanel(GridBagLayout())
+        val insets = Insets(3, 6, 3, 6)
+        PcAccessibleControls.accessibleFormRow(form, 0, "Name (max 63)", nameField, insets = insets)
+        PcAccessibleControls.accessibleFormRow(form, 1, "Description (max 127)", descField, insets = insets)
+        PcAccessibleControls.accessibleFormRow(form, 2, "Folder", folderCombo, insets = insets)
+
+        val result = JOptionPane.showConfirmDialog(
+            this,
+            form,
+            PcStrings.desktop("Save Landmark Here"),
+            JOptionPane.OK_CANCEL_OPTION,
+            JOptionPane.PLAIN_MESSAGE,
+        )
+        if (result != JOptionPane.OK_OPTION) return
+
+        val cleanName = PcPlacesLogic.sanitizeLandmarkName(nameField.text)
+        val cleanDesc = PcPlacesLogic.sanitizeLandmarkDescription(descField.text)
+        val chosen = (folderCombo.selectedItem as? FolderChoice)?.folder ?: return
+        if (cleanName.isEmpty()) {
+            reportStatus("Landmark name cannot be blank.")
+            return
+        }
+        if (PcPlacesLogic.isBlockedLandmarkSaveFolder(state, chosen.id, libRoot)) {
+            reportStatus("Cannot save a landmark into Library, Trash, or Current Outfit.")
+            return
+        }
+        val ok = when {
+            dirClient != null -> dirClient.createLandmarkInFolder(chosen.id, cleanName, cleanDesc)
+            session != null -> runCatching { session?.createLandmark(cleanName, cleanDesc) ?: false }.getOrDefault(false)
+            else -> false
+        }
+        if (ok) {
+            reportStatus("Saved landmark \"$cleanName\" in ${chosen.name}.")
+        } else {
+            reportStatus("Could not save landmark \"$cleanName\".")
+        }
+    }
+
+    private fun promptCreateLandmarkFolder() {
+        if (!requireMutableInventory()) return
+        val s = session ?: run {
+            reportStatus("Session unavailable.")
+            return
+        }
+        val state = inventoryProvider()
+        val libRoot = libraryRootIdProvider()
+        val selectedFolder = selectedLandmarkNode()?.folder?.takeIf {
+            !PcPlacesLogic.isBlockedLandmarkSaveFolder(state, it.id, libRoot)
+        }
+        val parentFolder = selectedFolder ?: state.folders.values.firstOrNull {
+            it.typeDefault == PcPlacesLogic.FT_LANDMARK && !PcPlacesLogic.isLibraryFolder(state, it.id, libRoot)
+        } ?: state.rootId?.let { state.folders[it] }
+        if (parentFolder == null) {
+            reportStatus("No writable parent folder loaded yet.")
+            return
+        }
+        val rawName = JOptionPane.showInputDialog(
+            this,
+            "New folder name under ${parentFolder.name}:",
+            PcStrings.desktop("Create Landmark Folder"),
+            JOptionPane.PLAIN_MESSAGE,
+        ) ?: return
+        val cleanName = PcPlacesLogic.sanitizeLandmarkName(rawName)
+        if (cleanName.isEmpty()) return
+        panelScope.launch {
+            runCatching { s.createInventoryFolder(parentFolder.id, cleanName) }
+                .onSuccess {
+                    SwingUtilities.invokeLater {
+                        reportStatus("Created folder \"$cleanName\".")
+                        refreshLandmarks()
+                    }
+                }
+                .onFailure { err ->
+                    SwingUtilities.invokeLater {
+                        reportStatus("Create folder failed: ${err.message ?: err.javaClass.simpleName}")
+                    }
+                }
+        }
+    }
+
+    private fun promptRenameSelectedLandmarkOrFolder() {
+        if (!requireMutableInventory()) return
+        val s = session ?: return
+        val node = selectedLandmarkNode() ?: return
+        if (node.isLibrary) {
+            reportStatus("Library items are read-only.")
+            return
+        }
+        val state = inventoryProvider()
+        val item = node.item
+        val folder = node.folder
+        if (item != null) {
+            val target = PcPlacesLogic.resolveFavoriteLandmarkTarget(state, item)
+            if (PcPlacesLogic.isLibraryItem(state, target, libraryRootIdProvider())) {
+                reportStatus("Library landmarks are read-only.")
+                return
+            }
+            val raw = JOptionPane.showInputDialog(this, "Rename landmark:", target.name) ?: return
+            val clean = PcPlacesLogic.sanitizeLandmarkName(raw)
+            if (clean.isEmpty()) return
+            panelScope.launch {
+                runCatching { s.renameInventoryItem(target.id, clean) }
+                    .onSuccess {
+                        SwingUtilities.invokeLater {
+                            reportStatus("Renamed landmark to \"$clean\".")
+                            refreshLandmarks()
+                        }
+                    }
+                    .onFailure { err ->
+                        SwingUtilities.invokeLater {
+                            reportStatus("Rename failed: ${err.message ?: err.javaClass.simpleName}")
+                        }
+                    }
+            }
+        } else if (folder != null) {
+            val raw = JOptionPane.showInputDialog(this, "Rename folder:", folder.name) ?: return
+            val clean = PcPlacesLogic.sanitizeLandmarkName(raw)
+            if (clean.isEmpty()) return
+            panelScope.launch {
+                runCatching { s.renameInventoryFolder(folder.id, clean) }
+                    .onSuccess {
+                        SwingUtilities.invokeLater {
+                            reportStatus("Renamed folder to \"$clean\".")
+                            refreshLandmarks()
+                        }
+                    }
+                    .onFailure { err ->
+                        SwingUtilities.invokeLater {
+                            reportStatus("Rename failed: ${err.message ?: err.javaClass.simpleName}")
+                        }
+                    }
+            }
+        }
+    }
+
+    private fun promptEditSelectedLandmarkDescription() {
+        if (!requireMutableInventory()) return
+        val s = session ?: return
+        val node = selectedLandmarkNode() ?: return
+        val item = node.item ?: return
+        if (node.isLibrary) {
+            reportStatus("Library landmarks are read-only.")
+            return
+        }
+        val state = inventoryProvider()
+        val target = PcPlacesLogic.resolveFavoriteLandmarkTarget(state, item)
+        if (PcPlacesLogic.isLibraryItem(state, target, libraryRootIdProvider())) {
+            reportStatus("Library landmarks are read-only.")
+            return
+        }
+        val raw = JOptionPane.showInputDialog(this, "Landmark description (max 127):", target.description) ?: return
+        val clean = PcPlacesLogic.sanitizeLandmarkDescription(raw)
+        panelScope.launch {
+            runCatching { s.updateInventoryItem(target.id, description = clean) }
+                .onSuccess {
+                    SwingUtilities.invokeLater {
+                        reportStatus("Updated description for \"${target.name}\".")
+                        refreshLandmarks()
+                    }
+                }
+                .onFailure { err ->
+                    SwingUtilities.invokeLater {
+                        reportStatus("Update description failed: ${err.message ?: err.javaClass.simpleName}")
+                    }
+                }
+        }
+    }
+
+    private fun promptMoveSelectedLandmark() {
+        if (!requireMutableInventory()) return
+        val s = session ?: return
+        val node = selectedLandmarkNode() ?: return
+        val item = node.item ?: return
+        if (node.isLibrary) {
+            reportStatus("Library landmarks are read-only.")
+            return
+        }
+        val state = inventoryProvider()
+        val libRoot = libraryRootIdProvider()
+        val target = PcPlacesLogic.resolveFavoriteLandmarkTarget(state, item)
+        if (PcPlacesLogic.isLibraryItem(state, target, libRoot)) {
+            reportStatus("Library landmarks are read-only.")
+            return
+        }
+        val folders = PcPlacesLogic.writablePersonalLandmarkFolders(state, libRoot)
+            .filter { it.id != target.parentId }
+        if (folders.isEmpty()) {
+            reportStatus("No other personal folder available.")
+            return
+        }
+        val chosen = JOptionPane.showInputDialog(
+            this,
+            "Move \"${target.name}\" to folder:",
+            PcStrings.desktop("Move Landmark"),
+            JOptionPane.PLAIN_MESSAGE,
+            null,
+            folders.map { FolderChoice(it) }.toTypedArray(),
+            FolderChoice(folders.first()),
+        ) as? FolderChoice ?: return
+        runCatching { s.moveInventoryItem(target.id, chosen.folder.id) }
+            .onSuccess {
+                reportStatus("Moved \"${target.name}\" to ${chosen.folder.name}.")
+                refreshLandmarks()
+            }
+            .onFailure { err ->
+                reportStatus("Move failed: ${err.message ?: err.javaClass.simpleName}")
+            }
+    }
+
+    private fun deleteSelectedLandmarkToTrash() {
+        if (!requireMutableInventory()) return
+        val s = session ?: return
+        val node = selectedLandmarkNode() ?: return
+        if (node.isLibrary) {
+            reportStatus("Library items are read-only.")
+            return
+        }
+        val state = inventoryProvider()
+        val trashFolder = state.folders.values.firstOrNull {
+            it.typeDefault == PcPlacesLogic.FT_TRASH && !PcPlacesLogic.isLibraryFolder(state, it.id, libraryRootIdProvider())
+        }
+        val item = node.item
+        val folder = node.folder
+        if (item != null) {
+            val target = PcPlacesLogic.resolveFavoriteLandmarkTarget(state, item)
+            if (PcPlacesLogic.isLibraryItem(state, target, libraryRootIdProvider())) {
+                reportStatus("Library landmarks are read-only.")
+                return
+            }
+            if (trashFolder != null) {
+                runCatching { s.moveInventoryItem(target.id, trashFolder.id) }
+                    .onSuccess {
+                        reportStatus("Moved \"${target.name}\" to Trash.")
+                        refreshLandmarks()
+                    }
+                    .onFailure { err ->
+                        reportStatus("Delete failed: ${err.message ?: err.javaClass.simpleName}")
+                    }
+            } else {
+                panelScope.launch {
+                    runCatching { s.deleteInventoryItem(target.id) }
+                        .onSuccess {
+                            SwingUtilities.invokeLater {
+                                reportStatus("Deleted \"${target.name}\".")
+                                refreshLandmarks()
+                            }
+                        }
+                        .onFailure { err ->
+                            SwingUtilities.invokeLater {
+                                reportStatus("Delete failed: ${err.message ?: err.javaClass.simpleName}")
+                            }
+                        }
+                }
+            }
+        } else if (folder != null) {
+            if (trashFolder != null && folder.id != trashFolder.id) {
+                runCatching { s.moveInventoryFolder(folder.id, trashFolder.id) }
+                    .onSuccess {
+                        reportStatus("Moved folder \"${folder.name}\" to Trash.")
+                        refreshLandmarks()
+                    }
+                    .onFailure { err ->
+                        reportStatus("Delete folder failed: ${err.message ?: err.javaClass.simpleName}")
+                    }
+            } else {
+                panelScope.launch {
+                    runCatching { s.deleteInventoryFolder(folder.id) }
+                        .onSuccess {
+                            SwingUtilities.invokeLater {
+                                reportStatus("Deleted folder \"${folder.name}\".")
+                                refreshLandmarks()
+                            }
+                        }
+                        .onFailure { err ->
+                            SwingUtilities.invokeLater {
+                                reportStatus("Delete folder failed: ${err.message ?: err.javaClass.simpleName}")
+                            }
+                        }
+                }
+            }
+        }
+    }
+
+    private fun pinSelectedLandmarkToFavorites() {
+        val node = selectedLandmarkNode() ?: return
+        val item = node.item ?: return
+        val state = inventoryProvider()
+        val resolved = PcPlacesLogic.resolveFavoriteLandmarkTarget(state, item)
+        val regionName = currentRegion().ifBlank { resolved.name.ifBlank { "Favorite" } }
+        val added = coordinator.addFavorite(
+            TeleportLocation(
+                region = regionName,
+                label = resolved.name.ifBlank { resolved.id.toString() },
+                timestampMs = clock(),
+            ),
+        )
+        if (added) {
+            reportStatus("Pinned \"${resolved.name}\" to Favorites.")
+        } else {
+            reportStatus("Already in Favorites.")
+        }
+    }
+
+    private fun buildSwingTreeNodes(data: PcPlacesLogic.LandmarkTreeNodeData): DefaultMutableTreeNode {
+        val node = DefaultMutableTreeNode(data)
+        for (child in data.children) {
+            node.add(buildSwingTreeNodes(child))
+        }
+        return node
+    }
+
+    fun refreshLandmarks() {
+        val state = runCatching { inventoryProvider() }.getOrElse { InventoryState() }
+        val libRoot = libraryRootIdProvider()
+        val query = landmarkSearchField.text.trim()
+        val treeRoots = if (state.folders.isNotEmpty()) {
+            PcPlacesLogic.buildLandmarkFolderTree(state, query, libRoot)
+        } else {
+            // Fallback when caller supplied only flat landmarksProvider without InventoryState.
+            val flat = runCatching { landmarksProvider() }.getOrNull().orEmpty()
+                .filter { query.isEmpty() || it.name.contains(query, ignoreCase = true) }
+            flat.map { PcPlacesLogic.LandmarkTreeNodeData(item = it, isLibrary = false) }
+        }
+        val apply = {
+            landmarkTreeRoot.removeAllChildren()
+            for (r in treeRoots) {
+                landmarkTreeRoot.add(buildSwingTreeNodes(r))
+            }
+            landmarkTreeModel.reload()
+            var row = 0
+            while (row < landmarkTree.rowCount) {
+                landmarkTree.expandRow(row)
+                row++
+            }
+            updateLandmarkButtons()
+        }
+        if (SwingUtilities.isEventDispatchThread()) apply() else SwingUtilities.invokeLater(apply)
     }
 
     fun refreshAll() {
         backButton.isEnabled = connected && coordinator.history.canGoBack
         forwardButton.isEnabled = connected && coordinator.history.canGoForward
+        updateSetHomeButtonState()
 
-        displayedHistory = coordinator.history.recentEntries()
+        val recent = coordinator.history.recentEntries()
+        val groups = PcPlacesLogic.bucketTeleportHistory(recent, nowMs = clock())
         historyModel.clear()
-        displayedHistory.forEach { historyModel.addElement(it.toDisplayLabel()) }
-        historyTeleportButton.isEnabled = connected && historyList.selectedIndex in displayedHistory.indices
+        for (group in groups) {
+            historyModel.addElement(HistoryRow.Header(PcStrings.desktop(group.bucket.label)))
+            for (entry in group.entries) {
+                historyModel.addElement(HistoryRow.Entry(entry))
+            }
+        }
+        historyTeleportButton.isEnabled = connected && selectedHistoryEntry() != null
 
         displayedFavorites = coordinator.favorites
         favoritesModel.clear()
@@ -992,7 +1540,7 @@ class PcTeleportPanel(
         val favSel = favoritesList.selectedIndex in displayedFavorites.indices
         favoriteTeleportButton.isEnabled = connected && favSel
         removeFavoriteButton.isEnabled = favSel
-        landmarkTeleportButton.isEnabled = connected && landmarksList.selectedIndex in displayedLandmarks.indices
+        updateLandmarkButtons()
 
         val region = currentRegion().ifBlank { "not connected" }
         if (statusLabel.text.isBlank() || statusLabel.text.startsWith("Current region:")) {
@@ -1051,6 +1599,8 @@ class PcTeleportPanel(
     fun stop() {
         elapsedTimer.stop()
         coordinator.removeListener(coordinatorListener)
+        destinationsPane.stop()
+        panelScope.cancel()
     }
 }
 

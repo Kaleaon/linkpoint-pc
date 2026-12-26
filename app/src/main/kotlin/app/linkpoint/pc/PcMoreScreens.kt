@@ -142,7 +142,7 @@ enum class PcMoreScreen(
         "Groups", null, true,
     ),
     GRID_SEARCH(
-        "Grid search", "Grid Search", "Places, people & events",
+        "Grid search", "Grid Search", "Places, land, events, groups, people & classifieds",
         "Search", null, true,
     ),
     GESTURES(
