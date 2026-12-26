@@ -34612,6 +34612,141 @@ object SelfTest {
             !unsafeParcelUi.playStopButtonForTest.isEnabled &&
                 !unsafeParcelUi.openMediaButtonForTest.isEnabled &&
                 playedUrl.isEmpty())
+
+        // 9. ParcelMusicState.isActive + shared ParcelMusicMediaController across PcParcelPanel & PcParcelAdminPanel
+        val activeStates = setOf(
+            ParcelMusicState.PLAYING,
+            ParcelMusicState.CONNECTING,
+            ParcelMusicState.BUFFERING,
+            ParcelMusicState.RECONNECTING,
+        )
+        check(
+            "parcel music: ParcelMusicState.isActive matches the 4 active states",
+            ParcelMusicState.entries.all { it.isActive == (it in activeStates) },
+        )
+
+        var parcelPanelSnap = ParcelMusicSnapshot(state = ParcelMusicState.STOPPED, url = goodParcel.musicUrl)
+        var parcelPanelPlayed = ""
+        var parcelPanelStopped = 0
+        val parcelPanelCopied = mutableListOf<String>()
+        val parcelPanelStatuses = mutableListOf<String>()
+        val controllerParcelUi = PcParcelPanel(
+            parcelProvider = { goodParcel },
+            regionProvider = { "Ahern" },
+            musicSnapshotProvider = { parcelPanelSnap },
+            onPlayMusic = {
+                parcelPanelPlayed = it
+                parcelPanelSnap = ParcelMusicSnapshot(state = ParcelMusicState.PLAYING, url = it)
+            },
+            onStopMusic = {
+                parcelPanelStopped++
+                parcelPanelSnap = ParcelMusicSnapshot(state = ParcelMusicState.STOPPED, url = goodParcel.musicUrl)
+            },
+            onCopyText = { parcelPanelCopied += it },
+            onStatus = { parcelPanelStatuses += it },
+        )
+        val idleMusicTooltip = controllerParcelUi.playStopButtonForTest.toolTipText
+        val validMediaTooltip = controllerParcelUi.openMediaButtonForTest.toolTipText
+        controllerParcelUi.playStopButtonForTest.doClick()
+        val activeMusicTooltip = controllerParcelUi.playStopButtonForTest.toolTipText
+        val activeLabel = controllerParcelUi.playStopButtonForTest.text
+        controllerParcelUi.playStopButtonForTest.doClick()
+        controllerParcelUi.copyMusicButtonForTest.doClick()
+        check(
+            "parcel panel: shared controller toggles play/stop, copies URL, and updates tooltips",
+            idleMusicTooltip == "Play parcel music stream: ${goodParcel.musicUrl}" &&
+                validMediaTooltip == "Open parcel media URL in your system browser" &&
+                parcelPanelPlayed == goodParcel.musicUrl &&
+                activeLabel == "Stop Music" &&
+                activeMusicTooltip == "Stop parcel music stream" &&
+                parcelPanelStopped == 1 &&
+                controllerParcelUi.playStopButtonForTest.text == "Play Music" &&
+                parcelPanelCopied == listOf(goodParcel.musicUrl) &&
+                parcelPanelStatuses.lastOrNull() == "Copied parcel music URL to clipboard." &&
+                unsafeParcelUi.playStopButtonForTest.toolTipText == "Blocked non-HTTP(S) music URL" &&
+                unsafeParcelUi.openMediaButtonForTest.toolTipText == "Blocked non-HTTP(S) media URL",
+        )
+
+        val noopGateway = object : PcWorldAdminGateway {
+            private fun noop() = PcAdminActionResult(false, "noop")
+            override fun updateParcelProperties(draft: PcParcelEditDraft, updateFlags: Long) = noop()
+            override fun setAutoReturnMinutes(localId: Int, minutes: Int) = noop()
+            override fun updateAccessList(localId: Int, isBanList: Boolean, entries: List<PcParcelAccessEntry>) = noop()
+            override fun returnParcelObjects(localId: Int, returnType: PcParcelReturnType) = noop()
+            override fun buyParcel(localId: Int, forGroup: Boolean, groupId: app.linkpoint.base.Uuid?, price: Int) = noop()
+            override fun setParcelSale(localId: Int, forSale: Boolean, salePrice: Int, authBuyerId: app.linkpoint.base.Uuid?) = noop()
+            override fun subdivideParcel(bounds: PcParcelSelectionBounds) = noop()
+            override fun joinParcels(bounds: PcParcelSelectionBounds) = noop()
+            override fun applyTerraform(bounds: PcParcelSelectionBounds, brush: PcTerraformBrush) = noop()
+            override fun updateEstateAccess(kind: PcEstateAccessListKind, targetId: app.linkpoint.base.Uuid, add: Boolean) = noop()
+            override fun kickOrTeleportHomeFromEstate(targetId: app.linkpoint.base.Uuid, kick: Boolean) = noop()
+            override fun applyEstateRegionSettings(draft: PcEstateRegionDraft) = noop()
+            override fun requestLandStats(reportType: PcLandStatReportType, filter: String) = noop()
+            override fun returnEstateObject(entry: PcLandStatEntry) = noop()
+            override fun disableEstateObject(entry: PcLandStatEntry) = noop()
+            override fun sendEstateMessage(message: String) = noop()
+            override fun restartRegion(cancel: Boolean) = noop()
+            override fun updateAgentExperiences(llsdXmlPayload: String, experienceId: app.linkpoint.base.Uuid, action: PcAgentExperienceAction) = noop()
+        }
+        var adminParcel: app.linkpoint.core.model.ParcelInfo? = goodParcel
+        var adminSnap = ParcelMusicSnapshot(state = ParcelMusicState.STOPPED, url = goodParcel.musicUrl)
+        var adminPlayed = ""
+        var adminStopped = 0
+        var adminOpened: java.net.URI? = null
+        val adminCopied = mutableListOf<String>()
+        val adminStatuses = mutableListOf<String>()
+        val adminPanel = PcParcelAdminPanel(
+            owner = null,
+            connectionStateProvider = { app.linkpoint.core.model.ConnectionState.DISCONNECTED },
+            parcelProvider = { adminParcel },
+            regionProvider = { null },
+            balanceProvider = { null },
+            groupsProvider = { emptyList() },
+            selfIdProvider = { null },
+            experienceStore = PcExperienceStore(),
+            gateway = noopGateway,
+            onStatus = { adminStatuses += it },
+            enableAutoRefresh = false,
+            musicSnapshotProvider = { adminSnap },
+            onPlayMusic = {
+                adminPlayed = it
+                adminSnap = ParcelMusicSnapshot(state = ParcelMusicState.CONNECTING, url = it)
+            },
+            onStopMusic = {
+                adminStopped++
+                adminSnap = ParcelMusicSnapshot(state = ParcelMusicState.STOPPED, url = goodParcel.musicUrl)
+            },
+            onOpenMediaUrl = { adminOpened = it },
+            onCopyText = { adminCopied += it },
+        )
+        val adminPlayTooltip = adminPanel.playStopButtonForTest.toolTipText
+        val adminMediaTooltip = adminPanel.openMediaButtonForTest.toolTipText
+        adminPanel.playStopButtonForTest.doClick()
+        val adminConnectingLabel = adminPanel.playStopButtonForTest.text
+        val adminConnectingTooltip = adminPanel.playStopButtonForTest.toolTipText
+        adminPanel.playStopButtonForTest.doClick()
+        adminPanel.openMediaButtonForTest.doClick()
+        adminPanel.copyMusicButtonForTest.doClick()
+        adminPanel.copyMediaButtonForTest.doClick()
+        adminParcel = goodParcel.copy(musicUrl = "", mediaUrl = "javascript:alert(1)")
+        adminPanel.refresh()
+        check(
+            "parcel admin panel: shared controller binds tooltips, actions, and URL gating",
+            adminPlayTooltip == "Play parcel music stream: ${goodParcel.musicUrl}" &&
+                adminMediaTooltip == "Open parcel media URL in your system browser" &&
+                adminPlayed == goodParcel.musicUrl &&
+                adminConnectingLabel == "Stop Music" &&
+                adminConnectingTooltip == "Stop parcel music stream" &&
+                adminStopped == 1 &&
+                adminOpened?.toString() == goodParcel.mediaUrl &&
+                adminCopied == listOf(goodParcel.musicUrl, goodParcel.mediaUrl) &&
+                adminStatuses.contains("Opening parcel media URL in browser…") &&
+                adminStatuses.contains("Copied parcel media URL to clipboard.") &&
+                !adminPanel.playStopButtonForTest.isEnabled &&
+                adminPanel.playStopButtonForTest.toolTipText == "This parcel has no music stream URL" &&
+                !adminPanel.openMediaButtonForTest.isEnabled &&
+                adminPanel.openMediaButtonForTest.toolTipText == "Blocked non-HTTP(S) media URL",
+        )
     }
 
     /**

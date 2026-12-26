@@ -166,6 +166,10 @@ enum class ParcelMusicState {
     PAUSED,
     RECONNECTING,
     ERROR,
+    ;
+
+    val isActive: Boolean
+        get() = this == PLAYING || this == CONNECTING || this == BUFFERING || this == RECONNECTING
 }
 
 data class ParcelMusicSnapshot(
