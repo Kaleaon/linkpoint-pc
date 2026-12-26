@@ -226,6 +226,15 @@ enum class PcQuickSkyPreset(
         hazeHorizon = 0.14,
         starBrightness = 0.0,
     ),
+    GOLDEN_HOUR(
+        "Golden Hour", 245.0, 18.0,
+        sunlight = doubleArrayOf(1.0, 0.72, 0.42),
+        ambient = doubleArrayOf(0.28, 0.22, 0.20),
+        blueHorizon = doubleArrayOf(0.88, 0.55, 0.34),
+        blueDensity = doubleArrayOf(0.32, 0.42, 0.64),
+        hazeHorizon = 0.34,
+        starBrightness = 20.0,
+    ),
     PORTRAIT(
         "Portrait", 42.0, 52.0,
         sunlight = doubleArrayOf(0.92, 0.91, 0.90),
@@ -283,7 +292,7 @@ object PcQuickPrefsAvailability {
     const val MOUSELOOK_LIVE = false
     const val MOUSELOOK_BLOCKED_REASON =
         "No mouselook camera mode in the bridge 3D view."
-    const val SKY_LIVE = false
+    const val SKY_LIVE = true
     const val SKY_BLOCKED_REASON =
-        "Needs base setFixedEnvironment / clearFixedEnvironment — no fixed-environment verb in linkpoint-base yet."
+        "Environment changes are restricted by RLVa"
 }

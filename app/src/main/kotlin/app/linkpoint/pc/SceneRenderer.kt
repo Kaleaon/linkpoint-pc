@@ -86,6 +86,7 @@ class SceneRenderer(
     private val sculptUploaded: (Uuid, Int) -> Unit = { _, _ -> },
     geometryBudgetBytes: Long = GpuGeometryStore.DEFAULT_BUDGET_BYTES,
     maxGeometryUploadsPerFrame: Int = DEFAULT_MAX_GEOMETRY_UPLOADS_PER_FRAME,
+    private val environmentOverride: ((Double) -> EnvSample?)? = null,
 ) {
     // ---- GL resources (render thread only) ----
     private var vaoId = 0
@@ -2423,7 +2424,9 @@ class SceneRenderer(
      */
     private fun sampleEnvironment(session: ViewerSession): EnvSample {
         return try {
-            val sample = session.environment.value.sample(System.currentTimeMillis() / 1000.0)
+            val nowSec = System.currentTimeMillis() / 1000.0
+            val sample = environmentOverride?.invoke(nowSec)
+                ?: session.environment.value.sample(nowSec)
             sampleFailureReported = false
             sample
         } catch (t: Throwable) {

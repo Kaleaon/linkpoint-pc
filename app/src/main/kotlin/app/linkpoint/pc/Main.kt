@@ -2524,6 +2524,17 @@ class SessionWindow(
         initialEnabled = AppConfig.load().rlvaEnabled,
     )
     private var rlvaStatusDialog: PcRlvaStatusDialog? = null
+    private val eepController: PcEepController = PcEepController(
+        session = session,
+        http = http,
+        scope = appScope,
+        canSetEnvironmentCheck = { rlvaAdapter.canSetEnvironment() },
+        onNotice = { msg -> SwingUtilities.invokeLater { statusLabel.text = msg } },
+    )
+    private var myEnvironmentsDialog: JDialog? = null
+    private var myEnvironmentsPanel: PcMyEnvironmentsPanel? = null
+    private var eepStudioDialog: JDialog? = null
+    private var eepStudioPanel: PcEepEditorPanel? = null
     private var inventoryLockHost: PcRlvaLockedPanelHost? = null
     private var mapLockHost: PcRlvaLockedPanelHost? = null
     private var worldMapLockHost: PcRlvaLockedPanelHost? = null
@@ -4005,6 +4016,8 @@ class SessionWindow(
             gridKey,
             poserAccount.username,
             canSetEnvironment = { rlvaAdapter.canSetEnvironment() },
+            onOpenMyEnvironments = { openMyEnvironmentsDialog() },
+            onOpenEepStudio = { openEepStudioDialog() },
         ) { msg -> statusLabel.text = msg }
         photoToolsPanel = photoTools
         val snapshot = SnapshotPanel(
@@ -4962,7 +4975,13 @@ class SessionWindow(
         // note and the rest of the session window still opens, instead of
         // the failure escaping show() and taking the whole login with it.
         val panel3d = guarded("3D view") {
-            View3DPanel(session, http, appScope, mediaPlayback = mediaPlayback)
+            View3DPanel(
+                session,
+                http,
+                appScope,
+                mediaPlayback = mediaPlayback,
+                environmentOverride = { nowSec -> eepController.sampleOverride(nowSec) },
+            )
         }
         if (panel3d != null) {
             val panel3dConfig = AppConfig.load()
@@ -5110,6 +5129,23 @@ class SessionWindow(
                 override fun setDisableCameraConstraints(disabled: Boolean) {
                     applyDisableCameraConstraintsSetting(disabled)
                 }
+                override val canSetEnvironment: Boolean
+                    get() = rlvaAdapter.canSetEnvironment()
+                override val activeSkyPreset: PcQuickSkyPreset
+                    get() = PcQuickSkyPreset.entries.firstOrNull {
+                        it.label.equals(eepController.activePresetLabel.value, ignoreCase = true)
+                    } ?: PcQuickSkyPreset.REGION
+                override fun applySkyPreset(preset: PcQuickSkyPreset) {
+                    eepController.applyQuickSkyPreset(preset)
+                    eepStudioPanel?.refresh()
+                    myEnvironmentsPanel?.refresh()
+                }
+                override fun openMyEnvironments() {
+                    openMyEnvironmentsDialog()
+                }
+                override fun openEepStudio() {
+                    openEepStudioDialog()
+                }
             }
             val quickPrefs = PcQuickPrefsPanel(quickPrefsHost) { msg -> statusLabel.text = msg }
             pcQuickPrefsPanel = quickPrefs
@@ -5123,14 +5159,17 @@ class SessionWindow(
             // the Quick-Prefs hover value through this provider.
             panel3d.onVoiceChipClick = { selectSessionPanel("voice") }
             panel3d.onToolsMenuEntry = { entry ->
-                if (entry.id == "rlva") {
-                    openRlvaStatusDialog()
-                } else {
-                    val registryId = entry.dockedRegistryId
-                    if (registryId == "snapshot") {
-                        openSnapshotFloater()
-                    } else if (registryId != null) {
-                        selectSessionPanel(registryId)
+                when (entry.id) {
+                    "rlva" -> openRlvaStatusDialog()
+                    "my_environments" -> openMyEnvironmentsDialog()
+                    "eep_studio" -> openEepStudioDialog()
+                    else -> {
+                        val registryId = entry.dockedRegistryId
+                        if (registryId == "snapshot") {
+                            openSnapshotFloater()
+                        } else if (registryId != null) {
+                            selectSessionPanel(registryId)
+                        }
                     }
                 }
             }
@@ -6776,6 +6815,13 @@ class SessionWindow(
         view3d?.stop()
         rlvaStatusDialog?.dispose()
         rlvaStatusDialog = null
+        myEnvironmentsDialog?.dispose()
+        myEnvironmentsDialog = null
+        myEnvironmentsPanel = null
+        eepStudioDialog?.dispose()
+        eepStudioDialog = null
+        eepStudioPanel = null
+        eepController.resetForLogout()
         rlvaAdapter.clearAll()
         inventoryPanel?.stop()
         searchPanel?.stop()
@@ -9624,6 +9670,57 @@ class SessionWindow(
         }.isVisible = true
     }
 
+    private fun openMyEnvironmentsDialog() {
+        val existing = myEnvironmentsDialog
+        if (existing != null && existing.isDisplayable) {
+            myEnvironmentsPanel?.refresh()
+            existing.isVisible = true
+            existing.toFront()
+            return
+        }
+        val panel = PcMyEnvironmentsPanel(
+            eepSession = eepController,
+            scope = appScope,
+            showUseSharedButton = true,
+            onStatus = { msg -> SwingUtilities.invokeLater { statusLabel.text = msg } },
+        )
+        myEnvironmentsPanel = panel
+        val dlg = JDialog(frame, PcStrings.desktop("My Environments"), false).apply {
+            defaultCloseOperation = javax.swing.WindowConstants.HIDE_ON_CLOSE
+            contentPane.add(panel, BorderLayout.CENTER)
+            PcTheme.applyTo(this)
+            pack()
+            setLocationRelativeTo(frame)
+        }
+        myEnvironmentsDialog = dlg
+        dlg.isVisible = true
+    }
+
+    private fun openEepStudioDialog() {
+        val existing = eepStudioDialog
+        if (existing != null && existing.isDisplayable) {
+            eepStudioPanel?.refresh()
+            existing.isVisible = true
+            existing.toFront()
+            return
+        }
+        val panel = PcEepEditorPanel(
+            eepSession = eepController,
+            scope = appScope,
+            onStatus = { msg -> SwingUtilities.invokeLater { statusLabel.text = msg } },
+        )
+        eepStudioPanel = panel
+        val dlg = JDialog(frame, PcStrings.desktop("EEP Studio"), false).apply {
+            defaultCloseOperation = javax.swing.WindowConstants.HIDE_ON_CLOSE
+            contentPane.add(panel, BorderLayout.CENTER)
+            PcTheme.applyTo(this)
+            pack()
+            setLocationRelativeTo(frame)
+        }
+        eepStudioDialog = dlg
+        dlg.isVisible = true
+    }
+
     private fun openRlvaStatusDialog() {
         val existing = rlvaStatusDialog
         if (existing != null && existing.isDisplayable) {
@@ -9673,6 +9770,10 @@ class SessionWindow(
         updateOfferDetail()
         nearbyList.repaint()
         rlvaStatusDialog?.refresh()
+        pcQuickPrefsPanel?.refresh()
+        photoToolsPanel?.refresh()
+        myEnvironmentsPanel?.refresh()
+        eepStudioPanel?.refresh()
     }
 
     private fun updateHeader() {

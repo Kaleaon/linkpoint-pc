@@ -2,6 +2,7 @@ package app.linkpoint.pc
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
+import app.linkpoint.core.env.EnvSample
 import app.linkpoint.core.image.TextureFetcher
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.Messages
@@ -340,6 +341,7 @@ class View3DPanel(
      * 3D view then draws every face diffuse-only, exactly as before.
      */
     mediaPlayback: MediaPlaybackSession? = null,
+    environmentOverride: ((Double) -> EnvSample?)? = null,
 ) : JPanel(BorderLayout()) {
 
     private val textureFetcher = TextureFetcher(http, scope, { session.capabilities.value["GetTexture"] })
@@ -786,6 +788,7 @@ class View3DPanel(
         meshUploaded = { id, lod -> meshFetcher.release(id, lod) },
         sculptUploaded = { id, type -> sculptGeometryWorker.release(id, type) },
         geometryBudgetBytes = AppConfig.load().geometryBudgetBytes(),
+        environmentOverride = environmentOverride,
     )
 
     /**

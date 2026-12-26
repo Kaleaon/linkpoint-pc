@@ -6065,20 +6065,22 @@ object SelfTest {
                     wasEngaged && !sink.engaged && dispatched.size == 2 &&
                         dispatched[1] == PcJoystickMovement.neutralDispatch(1.0f)
                 })
-            // W5: the Tools menu — Camera/Search/Photo/Gestures raise tabs; Quick-Touch/RLVa are disabled with reasons; Inspect 3D is dev-only.
+            // W5: the Tools menu — Camera/Search/Snapshot/Photo/My Environments/EEP Studio/Gestures raise tabs/floaters; Quick-Touch is disabled with reason; RLVa is enabled; Inspect 3D is dev-only.
             val tools = PcWorldToolsMenu.entries()
-            check("chrome c347: Tools menu lists Camera, Search, Snapshot, Photo, Gestures, Quick-Touch, RLVa (Inspect 3D hidden — no developer mode)",
-                tools.map { it.id } == listOf("camera", "search", "snapshot", "photo", "gestures", "quick_touch", "rlva"))
-            check("chrome c347: Camera/Search/Snapshot/Photo/Gestures raise their tabs (camera/search/snapshot/photo_tools/text_mode)",
+            check("chrome c347: Tools menu lists Camera, Search, Snapshot, Photo, My Environments, EEP Studio, Gestures, Quick-Touch, RLVa (Inspect 3D hidden — no developer mode)",
+                tools.map { it.id } == listOf("camera", "search", "snapshot", "photo", "my_environments", "eep_studio", "gestures", "quick_touch", "rlva"))
+            check("chrome c347: Camera/Search/Snapshot/Photo/My Environments/EEP Studio/Gestures raise their tabs or floaters",
                 tools[0].enabled && tools[0].dockedRegistryId == "camera" && tools[0].tabTitle == "Camera" &&
                     tools[1].enabled && tools[1].dockedRegistryId == "search" && tools[1].tabTitle == "Search" &&
                     tools[2].enabled && tools[2].dockedRegistryId == "snapshot" && tools[2].tabTitle == "Snapshot" &&
                     tools[3].enabled && tools[3].dockedRegistryId == "photo_tools" && tools[3].tabTitle == "Photo tools" &&
-                    tools[4].enabled && tools[4].dockedRegistryId == "text_mode" && tools[4].tabTitle == "Text mode")
+                    tools[4].enabled && tools[4].dockedRegistryId == "my_environments" && tools[4].tabTitle == "My Environments" &&
+                    tools[5].enabled && tools[5].dockedRegistryId == "eep_studio" && tools[5].tabTitle == "EEP Studio" &&
+                    tools[6].enabled && tools[6].dockedRegistryId == "text_mode" && tools[6].tabTitle == "Text mode")
             check("chrome c347: Quick-Touch is disabled with reason; RLVa is enabled in Tools menu",
-                !tools[5].enabled && tools[5].disabledReason != null &&
-                    tools[6].enabled && tools[6].dockedRegistryId == "rlva" &&
-                    tools[6].disabledReason == null && tools[6].tabTitle == "RLVa")
+                !tools[7].enabled && tools[7].disabledReason != null &&
+                    tools[8].enabled && tools[8].dockedRegistryId == "rlva" &&
+                    tools[8].disabledReason == null && tools[8].tabTitle == "RLVa")
             check("chrome c347: Inspect 3D appears only in developer mode (bridge has none, so it is hidden here)",
                 PcWorldToolsMenu.entries(developerMode = false).none { it.id == "inspect_3d" } &&
                     PcWorldToolsMenu.entries(developerMode = true).any { it.id == "inspect_3d" && it.developerOnly })
@@ -8961,29 +8963,34 @@ object SelfTest {
                     pcFormatMaxComplexity(120_000) == "120k ARC" &&
                     pcFormatMaxComplexity(20_000) == "20k ARC" &&
                     pcClampMaxComplexity(999_999) == 350_000)
-            // Sky presets: the five Android presets, verbatim numbers; Region clears.
-            check("quickprefs c344: sky presets carry Android's numbers (Midday/Sunset/Midnight/Portrait)",
-                PcQuickSkyPreset.entries.size == 5 &&
+            // Sky presets: all six Android presets (including Golden Hour), verbatim numbers; Region clears.
+            check("quickprefs c344: sky presets carry Android's numbers (Region/Midday/Golden Hour/Portrait/Sunset/Midnight)",
+                PcQuickSkyPreset.entries.size == 6 &&
                     PcQuickSkyPreset.MIDDAY.azimuthDeg == 20.0 &&
                     PcQuickSkyPreset.MIDDAY.elevationDeg == 76.0 &&
                     PcQuickSkyPreset.MIDDAY.sunlight.contentEquals(doubleArrayOf(0.95, 0.96, 1.0)) &&
                     PcQuickSkyPreset.MIDDAY.starBrightness == 0.0 &&
+                    PcQuickSkyPreset.GOLDEN_HOUR.azimuthDeg == 245.0 &&
+                    PcQuickSkyPreset.GOLDEN_HOUR.elevationDeg == 18.0 &&
+                    PcQuickSkyPreset.GOLDEN_HOUR.sunlight.contentEquals(doubleArrayOf(1.0, 0.72, 0.42)) &&
+                    PcQuickSkyPreset.GOLDEN_HOUR.starBrightness == 20.0 &&
                     PcQuickSkyPreset.SUNSET.starBrightness == 120.0 &&
                     PcQuickSkyPreset.MIDNIGHT.starBrightness == 500.0 &&
                     PcQuickSkyPreset.MIDNIGHT.elevationDeg == -28.0 &&
                     PcQuickSkyPreset.PORTRAIT.ambient.contentEquals(doubleArrayOf(0.56, 0.56, 0.58)) &&
                     PcQuickSkyPreset.REGION.clearsFixedEnvironment &&
+                    !PcQuickSkyPreset.GOLDEN_HOUR.clearsFixedEnvironment &&
                     !PcQuickSkyPreset.MIDDAY.clearsFixedEnvironment)
             // Availability table: what is live vs honestly disabled (see PcQuickPrefs.kt).
-            check("quickprefs c344: presence/movement/camera/graphics live; always-run/fly/hover/sky blocked on base",
+            check("quickprefs c344: presence/movement/camera/graphics/sky live; always-run/fly/hover blocked on base",
                 PcQuickPrefsAvailability.PRESENCE_LIVE &&
                     PcQuickPrefsAvailability.MOVEMENT_LIVE &&
                     PcQuickPrefsAvailability.CAMERA_ORBIT_LIVE &&
                     PcQuickPrefsAvailability.GRAPHICS_LIVE &&
+                    PcQuickPrefsAvailability.SKY_LIVE &&
                     !PcQuickPrefsAvailability.ALWAYS_RUN_LIVE &&
                     !PcQuickPrefsAvailability.FLY_LIVE &&
-                    !PcQuickPrefsAvailability.HOVER_LIVE &&
-                    !PcQuickPrefsAvailability.SKY_LIVE)
+                    !PcQuickPrefsAvailability.HOVER_LIVE)
             // AppConfig: max_avatar_complexity persists under Android's exact key, default 120_000.
             check("quickprefs c344: AppConfig max_avatar_complexity defaults to 120_000 and round-trips clamped",
                 run {
@@ -11113,6 +11120,7 @@ object SelfTest {
                 "Visible labels update immediately when you click Apply." &&
                 !LANGUAGE_HONEST_LINE.contains("stays in English"))
         runI18nCatalogAndLiveBindingChecks()
+        runEepStudioAndPresetsChecks()
 
         // Unified localization catalog + PcStrings resolver + Swing coverage guardrail.
         run {
@@ -32760,15 +32768,15 @@ object SelfTest {
             val skyIdx = labelIndex("Sky & Lighting")
             val compIdx = if (complexitySlider != null) all.indexOf(complexitySlider) else -1
             orderOk = gfxIdx in 0 until camIdx &&
-                camIdx < presenceIdx &&
+                camIdx < skyIdx &&
+                skyIdx < presenceIdx &&
                 presenceIdx < moveIdx &&
                 moveIdx < unavailableIdx &&
-                unavailableIdx < compIdx &&
-                compIdx < skyIdx
+                unavailableIdx < compIdx
         }
         check("quickprefs desktop: draw distance slider spans 16–512 m and syncs bidirectionally", drawOk)
         check("quickprefs desktop: Mesh LOD slider spans 0.01–4.00, writes renderVolumeLodFactor, and Reset restores 1.00", lodOk)
-        check("quickprefs desktop: live Graphics/Camera/Presence/Movement sections precede blocked/stored-only controls", orderOk)
+        check("quickprefs desktop: live Graphics/Camera/Sky/Presence/Movement sections precede blocked/stored-only controls", orderOk)
     }
 
     /** Headless verification for the in-app alert engine: watermarks, friend diffs,
@@ -34670,5 +34678,221 @@ object SelfTest {
             PcLocale.removeListener(listener)
             PcStrings.setLanguage(prevLang, "en-US")
         }
+    }
+
+    /**
+     * Desktop EEP Studio, My Environments inventory picker, live Quick-Prefs sky presets,
+     * EEP Settings XML serialization, RLVa lock enforcement, and theme contrast checks.
+     */
+    private fun runEepStudioAndPresetsChecks() {
+        // 1. All 6 Quick-Prefs sky presets + Golden Hour + SKY_LIVE == true
+        val builtSkies = PcQuickSkyPreset.entries.associateWith { PcEnvironmentSerializer.buildPresetSky(it) }
+        check(
+            "eep: 6 Quick-Prefs presets with GOLDEN_HOUR (245/18) and SKY_LIVE=true",
+            PcQuickSkyPreset.entries.size == 6 &&
+                PcQuickPrefsAvailability.SKY_LIVE &&
+                builtSkies[PcQuickSkyPreset.REGION] == null &&
+                builtSkies[PcQuickSkyPreset.MIDDAY] != null &&
+                builtSkies[PcQuickSkyPreset.GOLDEN_HOUR] != null &&
+                builtSkies[PcQuickSkyPreset.PORTRAIT] != null &&
+                builtSkies[PcQuickSkyPreset.SUNSET] != null &&
+                builtSkies[PcQuickSkyPreset.MIDNIGHT] != null,
+        )
+
+        // 2. Quaternion <-> azimuth/altitude round-trip
+        val ghSky = builtSkies[PcQuickSkyPreset.GOLDEN_HOUR]!!
+        val (ghAz, ghEl) = PcEnvironmentSerializer.quatToAzimuthAltitudeDeg(ghSky.sunRotation)
+        check(
+            "eep: sun azimuth/elevation quaternion round-trip within 0.5 deg",
+            kotlin.math.abs(ghAz - 245f) < 0.5f && kotlin.math.abs(ghEl - 18f) < 0.5f,
+            "az=$ghAz el=$ghEl",
+        )
+
+        // 3. Draft state serialization & parser round-trip (Sky, Water, 4-Phase Day Cycle)
+        val baseSample = EnvSample(ghSky, app.linkpoint.core.env.Env.DEFAULT_WATER, app.linkpoint.core.env.Env.skyState(ghSky), false)
+        val draft = PcEepDraftState.fromSample(baseSample, cloudScale = 1.75, probeAmbiance = 0.65)
+            .copy(useFourPhaseCycle = true, dayLengthHours = 6f, timeOfDayFraction = 0.75f)
+        val skyXml = draft.toSettingsXml(PcEepSaveTarget.SKY, "Golden Studio Sky")
+        val waterXml = draft.toSettingsXml(PcEepSaveTarget.WATER, "Clear Lagoon Water")
+        val dayXml = draft.toSettingsXml(PcEepSaveTarget.DAY_CYCLE, "4-Phase Studio Day")
+        val parsedSky = PcEnvironmentSettingsParser.parseXml(skyXml) as? PcParsedEnvironmentSettings.SkySettings
+        val parsedWater = PcEnvironmentSettingsParser.parseXml(waterXml) as? PcParsedEnvironmentSettings.WaterSettings
+        val parsedDay = PcEnvironmentSettingsParser.parseXml(dayXml) as? PcParsedEnvironmentSettings.DayCycleSettings
+        check(
+            "eep: PcEepDraftState serializes valid Sky, Water, and 4-Phase Day Cycle XML",
+            parsedSky != null && parsedSky.name == "Golden Studio Sky" &&
+                kotlin.math.abs(parsedSky.cloudScale - 1.75) < 0.01 &&
+                kotlin.math.abs(parsedSky.reflectionProbeAmbiance - 0.65) < 0.01 &&
+                parsedWater != null && parsedWater.name == "Clear Lagoon Water" &&
+                parsedDay != null && parsedDay.name == "4-Phase Studio Day",
+        )
+
+        // 4. Inventory discovery of AssetType=56 and AT_LINK (24), search & kind filters
+        val rootId = Uuid.fromString("00000000-0000-4000-8000-000000000001")
+        val settingsFolderId = Uuid.fromString("00000000-0000-4000-8000-000000000056")
+        val skyItemId = Uuid.fromString("00000000-0000-4000-8000-000000000101")
+        val waterItemId = Uuid.fromString("00000000-0000-4000-8000-000000000102")
+        val dayItemId = Uuid.fromString("00000000-0000-4000-8000-000000000103")
+        val linkItemId = Uuid.fromString("00000000-0000-4000-8000-000000000104")
+        val cycleLinkA = Uuid.fromString("00000000-0000-4000-8000-000000000105")
+        val cycleLinkB = Uuid.fromString("00000000-0000-4000-8000-000000000106")
+        val skyAssetId = Uuid.fromString("00000000-0000-4000-8000-000000000201")
+        val waterAssetId = Uuid.fromString("00000000-0000-4000-8000-000000000202")
+        val dayAssetId = Uuid.fromString("00000000-0000-4000-8000-000000000203")
+        val inv = app.linkpoint.core.model.InventoryState(
+            rootId = rootId,
+            folders = mapOf(
+                rootId to InventoryFolder(rootId, null, "My Inventory", 8, 1),
+                settingsFolderId to InventoryFolder(settingsFolderId, rootId, "Settings", 56, 1),
+            ),
+            items = mapOf(
+                settingsFolderId to listOf(
+                    InventoryItem(skyItemId, settingsFolderId, "Golden Studio Sky", 56, 25, "Warm sky", skyAssetId, flags = 0),
+                    InventoryItem(waterItemId, settingsFolderId, "Tropical Lagoon", 56, 25, "Clear water", waterAssetId, flags = 1),
+                    InventoryItem(dayItemId, settingsFolderId, "24h Island Day Cycle", 56, 25, "Full cycle", dayAssetId, flags = 2),
+                    InventoryItem(linkItemId, settingsFolderId, "Favorite Sky Link", 24, 25, "Link", skyItemId, flags = 0),
+                    InventoryItem(cycleLinkA, settingsFolderId, "Cycle A", 24, 25, "", cycleLinkB),
+                    InventoryItem(cycleLinkB, settingsFolderId, "Cycle B", 24, 25, "", cycleLinkA),
+                ),
+            ),
+        )
+        val allEntries = PcEepInventoryHelper.filterEntries(inv, "", PcMyEnvironmentsFilter.ALL)
+        val skyEntries = PcEepInventoryHelper.filterEntries(inv, "", PcMyEnvironmentsFilter.SKY)
+        val waterEntries = PcEepInventoryHelper.filterEntries(inv, "", PcMyEnvironmentsFilter.WATER)
+        val dayEntries = PcEepInventoryHelper.filterEntries(inv, "", PcMyEnvironmentsFilter.DAY_CYCLE)
+        val searchEntries = PcEepInventoryHelper.filterEntries(inv, "lagoon", PcMyEnvironmentsFilter.ALL)
+        check(
+            "eep: inventory helper discovers AssetType=56 + AT_LINK (cycle-safe) and filters by All/Sky/Water/Day Cycle",
+            allEntries.size == 4 &&
+                skyEntries.size == 2 &&
+                skyEntries.any { it.isLink && it.resolved.assetId == skyAssetId } &&
+                waterEntries.size == 1 && waterEntries[0].item.id == waterItemId &&
+                dayEntries.size == 1 && dayEntries[0].item.id == dayItemId &&
+                searchEntries.size == 1 && searchEntries[0].item.id == waterItemId,
+            "all=${allEntries.size} sky=${skyEntries.size} water=${waterEntries.size} day=${dayEntries.size}",
+        )
+
+        // 5. Fake PcEepEnvironmentSession: RLVa gating, live preview, PcMyEnvironmentsPanel & PcEepEditorPanel UI + theme contrast
+        var rlvaAllowed = true
+        var fixedApplies = 0
+        var clearCalls = 0
+        var previewDayCalls = 0
+        val fakeEepSession = object : PcEepEnvironmentSession {
+            private val _sel = kotlinx.coroutines.flow.MutableStateFlow(PcEnvironmentSelection.REGION)
+            private val _fixedId = kotlinx.coroutines.flow.MutableStateFlow<Uuid?>(null)
+            private val _preset = kotlinx.coroutines.flow.MutableStateFlow(PcQuickSkyPreset.REGION.label)
+            private var current = baseSample
+            override val environmentSelection = _sel
+            override val fixedSkyAssetId = _fixedId
+            override val activePresetLabel = _preset
+            override val inventoryState = inv
+            override val parcelLocalId = 42
+            override val parcelName = "Studio Parcel"
+            override val regionName = "Sandbox"
+            override val hasExtEnvironmentCap = true
+            override val hasNewFileAgentInventoryCap = true
+            override fun canSetEnvironment(): Boolean = rlvaAllowed
+            override fun currentSample(nowSeconds: Double): EnvSample = current
+            override fun peekCachedSettings(assetId: Uuid): PcParsedEnvironmentSettings? = null
+            override fun setFixedEnvironment(sky: app.linkpoint.core.env.Sky, water: app.linkpoint.core.env.Water, sourceAssetId: Uuid?, presetLabel: String): Boolean {
+                if (!rlvaAllowed) return false
+                fixedApplies++
+                current = EnvSample(sky, water, app.linkpoint.core.env.Env.skyState(sky), false)
+                _sel.value = PcEnvironmentSelection.LOCAL
+                _fixedId.value = sourceAssetId
+                _preset.value = presetLabel
+                return true
+            }
+            override fun clearFixedEnvironment(): Boolean {
+                if (!rlvaAllowed) return false
+                clearCalls++
+                _sel.value = PcEnvironmentSelection.REGION
+                _fixedId.value = null
+                _preset.value = PcQuickSkyPreset.REGION.label
+                return true
+            }
+            override fun applyQuickSkyPreset(preset: PcQuickSkyPreset): Boolean {
+                if (preset.clearsFixedEnvironment) return clearFixedEnvironment()
+                val s = PcEnvironmentSerializer.buildPresetSky(preset) ?: return clearFixedEnvironment()
+                return setFixedEnvironment(s, app.linkpoint.core.env.Env.DEFAULT_WATER, null, preset.label)
+            }
+            override fun setPreviewDayCycle(dayCycle: Map<String, Any?>, dayLength: Double, scrubFraction: Double): Boolean {
+                if (!rlvaAllowed) return false
+                previewDayCalls++
+                return true
+            }
+            override suspend fun applySettingsAssetLocally(assetId: Uuid, displayName: String?): PcParsedEnvironmentSettings? =
+                if (!rlvaAllowed) null else parsedSky
+            override suspend fun saveSettingsAsset(name: String, settingsXml: String): PcEepUploadedAsset =
+                PcEepUploadedAsset(skyAssetId, skyItemId, settingsFolderId)
+            override suspend fun applyEnvironmentToGrid(
+                sky: app.linkpoint.core.env.Sky,
+                water: app.linkpoint.core.env.Water,
+                parcelLocalId: Int?,
+                dayLength: Double,
+                dayCycleOverride: Map<String, Any?>?,
+                dayOffset: Double,
+            ) = Unit
+        }
+
+        val testScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        val pickerPanel = PcMyEnvironmentsPanel(fakeEepSession, testScope)
+        val editorPanel = PcEepEditorPanel(fakeEepSession, testScope)
+        javax.swing.SwingUtilities.invokeAndWait {
+            pickerPanel.refresh()
+            editorPanel.refresh()
+        }
+        val unlockedOk = pickerPanel.currentEntries().size == 4 &&
+            pickerPanel.applyButton.isEnabled &&
+            pickerPanel.useSharedButton.isEnabled &&
+            editorPanel.tabbedPane.tabCount == 3 &&
+            editorPanel.boundSliderCount() == 28 &&
+            editorPanel.revertButton.isEnabled &&
+            editorPanel.applyParcelButton.isEnabled &&
+            editorPanel.applyRegionButton.isEnabled
+
+        // Lock via RLVa and verify controls disable
+        rlvaAllowed = false
+        javax.swing.SwingUtilities.invokeAndWait {
+            pickerPanel.refresh()
+            editorPanel.refresh()
+        }
+        val lockedOk = !pickerPanel.applyButton.isEnabled &&
+            !pickerPanel.useSharedButton.isEnabled &&
+            !editorPanel.revertButton.isEnabled &&
+            !editorPanel.fixedModeButton.isEnabled &&
+            !editorPanel.fourPhaseModeButton.isEnabled &&
+            !fakeEepSession.applyQuickSkyPreset(PcQuickSkyPreset.GOLDEN_HOUR)
+        rlvaAllowed = true
+        val presetOk = fakeEepSession.applyQuickSkyPreset(PcQuickSkyPreset.GOLDEN_HOUR) &&
+            fakeEepSession.environmentSelection.value == PcEnvironmentSelection.LOCAL &&
+            fakeEepSession.setPreviewDayCycle(
+                PcEnvironmentSerializer.singleFrameDayCycle(ghSky, app.linkpoint.core.env.Env.DEFAULT_WATER),
+                14400.0,
+                0.5,
+            ) &&
+            fakeEepSession.clearFixedEnvironment() &&
+            fakeEepSession.environmentSelection.value == PcEnvironmentSelection.REGION &&
+            fixedApplies >= 1 && clearCalls >= 1 && previewDayCalls >= 1
+
+        check(
+            "eep: PcMyEnvironmentsPanel and PcEepEditorPanel (28 sliders across 3 tabs) enforce RLVa locks and live presets",
+            unlockedOk && lockedOk && presetOk,
+            "unlocked=$unlockedOk locked=$lockedOk preset=$presetOk sliders=${editorPanel.boundSliderCount()}",
+        )
+
+        // 6. Theme contrast compliance for PcEepEditorPanel and PcMyEnvironmentsPanel across representative palettes
+        var contrastOk = true
+        for (key in listOf("ink", "paper", "lcars", "pipboy", "forest", "obsidian")) {
+            val pal = PcPalettes.byKey(key)
+            val colors = PcTheme.resolve(pal, PcLayoutPacks.POLISHED)
+            val ratio = PcColorContrast.contrastRatio(colors.ink2, colors.bg)
+            if (ratio < PcColorContrast.WCAG_AA_TEXT - 0.01) contrastOk = false
+        }
+        javax.swing.SwingUtilities.invokeAndWait {
+            PcTheme.applyTo(pickerPanel)
+            PcTheme.applyTo(editorPanel)
+        }
+        check("eep: PcEepEditorPanel and PcMyEnvironmentsPanel pass PcTheme application and WCAG AA contrast", contrastOk)
     }
 }
