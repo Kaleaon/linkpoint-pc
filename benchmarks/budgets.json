@@ -99,15 +99,15 @@
       },
       "jpackage_app_image_mb": {
         "unit": "MB",
-        "baseline": 260.0,
+        "baseline": 340.0,
         "tolerance_pct": 25.0,
-        "min_budget": 325.0
+        "min_budget": 425.0
       },
       "release_zip_mb": {
         "unit": "MB",
-        "baseline": 120.0,
+        "baseline": 155.0,
         "tolerance_pct": 25.0,
-        "min_budget": 150.0
+        "min_budget": 195.0
       },
       "winui_output_mb": {
         "unit": "MB",

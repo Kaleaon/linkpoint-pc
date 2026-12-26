@@ -345,7 +345,8 @@ object Updater {
         return segments.any {
             it in PROTECTED_STATE_FILE_NAMES ||
                 it.startsWith("linkpoint-pc.log.") ||
-                it.startsWith("chat-history-")
+                it.startsWith("chat-history-") ||
+                it == "webview2"
         }
     }
 

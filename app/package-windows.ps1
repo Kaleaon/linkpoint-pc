@@ -104,6 +104,72 @@ function Invoke-AuthenticodeSign {
     Write-Host "SIGNED OK: $FilePath (Subject=$($sig.SignerCertificate.Subject), Timestamp=$($sig.TimeStamperCertificate.Subject))"
 }
 
+function Confirm-UpstreamOrSignBinary {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute(
+        'PSAvoidUsingPlainTextForPassword',
+        '',
+        Justification = 'Signing certificate password is supplied via CI secret env var and passed to Invoke-AuthenticodeSign.'
+    )]
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string]$CertPfxPath,
+        [string]$CertPassword,
+        [string]$TimestampServerUrl,
+        [bool]$MustSign = $false,
+        [bool]$AllowUntrusted = $false
+    )
+    if (-not (Test-Path $FilePath)) {
+        throw "Bundled native binary not found for signature verification: $FilePath"
+    }
+    $sig = Get-AuthenticodeSignature -FilePath $FilePath
+    if ($sig.Status -eq "Valid" -and $sig.SignerCertificate) {
+        Write-Host "UPSTREAM SIGNED OK: $FilePath (Subject=$($sig.SignerCertificate.Subject))"
+        return
+    }
+    if ($CertPfxPath -or $MustSign) {
+        Invoke-AuthenticodeSign -FilePath $FilePath `
+            -CertPfxPath $CertPfxPath `
+            -CertPassword $CertPassword `
+            -TimestampServerUrl $TimestampServerUrl `
+            -MustSign $MustSign `
+            -AllowUntrusted $AllowUntrusted
+        return
+    }
+    Write-Host "SKIP signing $FilePath (upstream signature status=$($sig.Status), no certificate configured)"
+}
+
+function Get-VerifiedManifestAsset {
+    param(
+        [Parameter(Mandatory = $true)][string]$ManifestPath,
+        [Parameter(Mandatory = $true)][string]$AssetName,
+        [Parameter(Mandatory = $true)][string]$CacheDir
+    )
+    if (-not (Test-Path $ManifestPath)) {
+        throw "Checksum manifest not found: $ManifestPath"
+    }
+    $entry = Get-Content -Path $ManifestPath |
+        Where-Object { $_ -match "^\s*[0-9a-fA-F]{64}\s+$([regex]::Escape($AssetName))\s+https://" } |
+        Select-Object -First 1
+    if (-not $entry) {
+        throw "Asset '$AssetName' not found in $ManifestPath"
+    }
+    $parts = $entry.Trim() -split '\s+'
+    $expectedSha = $parts[0].ToLowerInvariant()
+    $url = $parts[2]
+    New-Item -ItemType Directory -Force $CacheDir | Out-Null
+    $destFile = Join-Path $CacheDir $AssetName
+    if (-not (Test-Path $destFile)) {
+        Write-Host "Fetching $AssetName from $url ..."
+        Invoke-WebRequest -Uri $url -OutFile $destFile
+    }
+    $actualSha = (Get-FileHash -Path $destFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualSha -ne $expectedSha) {
+        Remove-Item -Path $destFile -Force -ErrorAction SilentlyContinue
+        throw "SHA-256 mismatch for ${AssetName}: expected $expectedSha, got $actualSha"
+    }
+    return $destFile
+}
+
 $SignParams = @{
     CertPfxPath        = $SignCertPfxPath
     CertPassword       = $SignCertPassword
@@ -123,14 +189,37 @@ $CdsWorkDir = Join-Path $DistDir "appcds-work"
 if (Test-Path $DistDir) { Remove-Item -Recurse -Force $DistDir }
 New-Item -ItemType Directory -Force $InputDir, $CdsWorkDir | Out-Null
 
-# jpackage input: the app jar, every dependency jar, and the native XInput bridge DLL, flat.
+$DepsCacheDir = Join-Path $AppDir ".deps"
+$DepsManifest = Join-Path $AppDir "deps.sha256"
+
+# Stage WebView2Loader.dll (64-bit) + license notice from the pinned NuGet package
+# into jpackage input so it lands at app\WebView2Loader.dll.
+$webView2Nupkg = Get-VerifiedManifestAsset `
+    -ManifestPath $DepsManifest `
+    -AssetName "microsoft.web.webview2.1.0.2903.40.nupkg" `
+    -CacheDir $DepsCacheDir
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$wv2Archive = [System.IO.Compression.ZipFile]::OpenRead($webView2Nupkg)
+try {
+    $loaderEntry = $wv2Archive.GetEntry("build/native/x64/WebView2Loader.dll")
+    if (-not $loaderEntry) { throw "WebView2Loader.dll (x64) not found in $webView2Nupkg" }
+    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($loaderEntry, (Join-Path $InputDir "WebView2Loader.dll"), $true)
+    $wv2License = $wv2Archive.GetEntry("LICENSE.txt")
+    if ($wv2License) {
+        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($wv2License, (Join-Path $InputDir "WebView2-LICENSE.txt"), $true)
+    }
+} finally {
+    $wv2Archive.Dispose()
+}
+
+# jpackage input: the app jar, every dependency jar, XInput bridge DLL, and WebView2Loader.dll, flat.
 $xinputDll = Join-Path $AppDir "build\linkpoint-xinput.dll"
 if (-not (Test-Path $xinputDll)) {
     throw "Native XInput bridge DLL not found: $xinputDll (run app/build-windows.ps1 first)"
 }
 Copy-Item (Join-Path $AppDir "build\linkpoint-pc.jar") $InputDir
 Copy-Item $xinputDll $InputDir
-Get-ChildItem (Join-Path $AppDir ".deps\*.jar") | Copy-Item -Destination $InputDir
+Get-ChildItem (Join-Path $DepsCacheDir "*.jar") | Copy-Item -Destination $InputDir
 
 # Build a minimal JDK 21 runtime image via jlink containing only the modules
 # needed by Swing/AWT (jawt.dll), LWJGL (jdk.unsupported), webrtc-java
@@ -255,10 +344,97 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Host "AppCDS archive ready: $cdsArchivePath ($([math]::Round((Get-Item $cdsArchivePath).Length / 1MB, 2)) MB, $($portableClasses.Count) classes)"
 
-# Sign LinkpointPC.exe and linkpoint-xinput.dll before packaging the zip and
-# per-user installer so both distribution channels carry signed binaries.
+# Stage trimmed 64-bit libvlc (libvlc.dll, libvlccore.dll, and required audio/video
+# plugins without Qt GUI, skins, or streaming-server/transcode modules) into app\vlc\
+# so parcel audio, video, and HLS playback work on clean Windows hosts without host VLC.
+$libVlcNupkg = Get-VerifiedManifestAsset `
+    -ManifestPath $DepsManifest `
+    -AssetName "videolan.libvlc.windows.3.0.21.nupkg" `
+    -CacheDir $DepsCacheDir
+$vlcDestDir = Join-Path $packagedAppDir "vlc"
+New-Item -ItemType Directory -Force $vlcDestDir | Out-Null
+$vlcRequiredPluginDirs = @(
+    "access",
+    "audio_filter",
+    "audio_mixer",
+    "audio_output",
+    "codec",
+    "d3d11",
+    "d3d9",
+    "demux",
+    "logger",
+    "meta_engine",
+    "misc",
+    "packetizer",
+    "stream_filter",
+    "video_chroma",
+    "video_output"
+)
+$vlcStagedCount = 0
+$vlcArchive = [System.IO.Compression.ZipFile]::OpenRead($libVlcNupkg)
+try {
+    foreach ($entry in $vlcArchive.Entries) {
+        $norm = $entry.FullName -replace '\\', '/'
+        if ($norm.EndsWith("/")) { continue }
+        $relTarget = $null
+        if ($norm -eq "build/x64/libvlc.dll") {
+            $relTarget = "libvlc.dll"
+        } elseif ($norm -eq "build/x64/libvlccore.dll") {
+            $relTarget = "libvlccore.dll"
+        } elseif ($norm.StartsWith("build/x64/plugins/") -and $norm.EndsWith(".dll")) {
+            $pluginRel = $norm.Substring("build/x64/plugins/".Length)
+            $category = $pluginRel.Split('/')[0]
+            if ($vlcRequiredPluginDirs -contains $category) {
+                $relTarget = "plugins/" + $pluginRel
+            }
+        }
+        if ($relTarget) {
+            $destPath = Join-Path $vlcDestDir ($relTarget -replace '/', '\')
+            $destParent = Split-Path -Parent $destPath
+            if (-not (Test-Path $destParent)) {
+                New-Item -ItemType Directory -Force $destParent | Out-Null
+            }
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destPath, $true)
+            $vlcStagedCount++
+        }
+    }
+} finally {
+    $vlcArchive.Dispose()
+}
+$packagedLibVlcDll = Join-Path $vlcDestDir "libvlc.dll"
+$packagedLibVlcCoreDll = Join-Path $vlcDestDir "libvlccore.dll"
+$packagedWebView2LoaderDll = Join-Path $packagedAppDir "WebView2Loader.dll"
+if (-not (Test-Path $packagedLibVlcDll) -or -not (Test-Path $packagedLibVlcCoreDll)) {
+    throw "Staged app\vlc is missing libvlc.dll or libvlccore.dll"
+}
+if (-not (Test-Path $packagedWebView2LoaderDll)) {
+    throw "Packaged app\WebView2Loader.dll was not produced"
+}
+$lgplNotice = @"
+VideoLAN libvlc 3.0.21 (64-bit Windows)
+Copyright (C) 1998-2024 VideoLAN and VLC authors.
+
+This distribution includes unmodified binary libraries from VideoLAN.LibVLC.Windows 3.0.21
+(libvlc.dll, libvlccore.dll, and audio/video playback plugins) licensed under the GNU Lesser
+General Public License version 2.1 (LGPL-2.1) or later.
+
+Source code and full license text:
+  https://www.videolan.org/vlc/download-sources.html
+  https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt
+
+Users may replace the libvlc dynamic libraries in app\vlc\ with a compatible LGPL-2.1 build.
+"@
+Set-Content -Path (Join-Path $vlcDestDir "LICENSE-LGPL-2.1.txt") -Value $lgplNotice -Encoding UTF8
+Write-Host "Staged trimmed libvlc into $vlcDestDir ($vlcStagedCount DLLs) and WebView2Loader.dll into $packagedAppDir"
+
+# Sign LinkpointPC.exe and linkpoint-xinput.dll, and verify upstream Authenticode
+# signatures (or sign if unsigned) on WebView2Loader.dll, libvlc.dll, and libvlccore.dll
+# before packaging the zip and per-user installer.
 Invoke-AuthenticodeSign -FilePath $appExe @SignParams
 Invoke-AuthenticodeSign -FilePath $packagedXinputDll @SignParams
+Confirm-UpstreamOrSignBinary -FilePath $packagedWebView2LoaderDll @SignParams
+Confirm-UpstreamOrSignBinary -FilePath $packagedLibVlcDll @SignParams
+Confirm-UpstreamOrSignBinary -FilePath $packagedLibVlcCoreDll @SignParams
 
 # Fallback launcher: prefer the exe; the old jre path stays for
 # installs that predate the exe layout. Includes a pre-launch recovery

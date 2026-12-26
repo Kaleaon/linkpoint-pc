@@ -238,19 +238,70 @@ internal interface WebView2LoaderNative : StdCallLibrary {
 }
 
 /**
- * Probes for the OS Microsoft Edge WebView2 Runtime (`WebView2Loader.dll`) without bundling
- * Chromium. Always binds a per-grid `grid_<key>` user-data folder through
- * [PcGridWebViewStorageManager] before any navigation occurs.
+ * Probes for an app-local Fixed Version WebView2 runtime (`app/webview2` or `webview2`) and,
+ * when permitted, the OS Microsoft Edge WebView2 Evergreen Runtime (`WebView2Loader.dll`).
+ * Always binds a per-grid `grid_<key>` user-data folder through [PcGridWebViewStorageManager]
+ * before any navigation occurs.
  */
 object WebView2Runtime {
     data class ProbeResult(
         val available: Boolean,
         val version: String?,
         val message: String,
+        val browserExecutableFolder: String? = null,
     )
 
-    fun probe(): ProbeResult {
-        val isWindows = System.getProperty("os.name", "").lowercase(Locale.ROOT).contains("win")
+    fun candidateLoaderDirs(installDir: File = AppDataPaths.installDir()): List<File> =
+        listOf(File(installDir, "app"), installDir, File(installDir, "runtime/bin")).distinct()
+
+    fun candidateFixedVersionDirs(installDir: File = AppDataPaths.installDir()): List<File> =
+        listOf(File(installDir, "app/webview2"), File(installDir, "webview2")).distinct()
+
+    private fun queryBrowserVersion(
+        loader: WebView2LoaderNative,
+        browserExecutableFolder: String?,
+        versionReader: (com.sun.jna.Pointer) -> String?,
+    ): String? {
+        val verRef = com.sun.jna.ptr.PointerByReference()
+        val folderArg = browserExecutableFolder?.let { WString(it) }
+        val hr = runCatching {
+            loader.GetAvailableCoreWebView2BrowserVersionString(folderArg, verRef)
+        }.getOrDefault(-1)
+        val ptr = verRef.value
+        return if (hr == 0 && ptr != null) {
+            runCatching { versionReader(ptr) }.getOrNull()?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+    }
+
+    fun probe(
+        installDir: File = AppDataPaths.installDir(),
+        isWindows: Boolean = System.getProperty("os.name", "").lowercase(Locale.ROOT).contains("win"),
+        portable: Boolean = AppDataPaths.isPortable(installDir),
+        allowHostFallback: Boolean = AppConfig.load().allowPortableHostMediaFallback,
+    ): ProbeResult = probeInternal(
+        installDir = installDir,
+        isWindows = isWindows,
+        portable = portable,
+        allowHostFallback = allowHostFallback,
+    )
+
+    internal fun probeInternal(
+        installDir: File = AppDataPaths.installDir(),
+        isWindows: Boolean = System.getProperty("os.name", "").lowercase(Locale.ROOT).contains("win"),
+        portable: Boolean = AppDataPaths.isPortable(installDir),
+        allowHostFallback: Boolean = AppConfig.load().allowPortableHostMediaFallback,
+        loaderProvider: (List<File>) -> WebView2LoaderNative? = { dirs ->
+            for (dir in dirs) {
+                if (dir.isDirectory) {
+                    runCatching { NativeLibrary.addSearchPath("WebView2Loader", dir.absolutePath) }
+                }
+            }
+            runCatching { Native.load("WebView2Loader", WebView2LoaderNative::class.java) }.getOrNull()
+        },
+        versionReader: (com.sun.jna.Pointer) -> String? = { ptr -> ptr.getWideString(0) },
+    ): ProbeResult {
         if (!isWindows) {
             return ProbeResult(
                 available = false,
@@ -258,33 +309,45 @@ object WebView2Runtime {
                 message = "WebView2 Runtime is available on Windows 10/11 — use Open in Browser on this platform.",
             )
         }
-        val appDir = File(System.getProperty("user.dir", "."))
-        for (dir in listOf(appDir, File(appDir, "app"), File(appDir, "runtime/bin"))) {
-            if (dir.isDirectory) {
-                runCatching { NativeLibrary.addSearchPath("WebView2Loader", dir.absolutePath) }
-            }
-        }
-        val loader = runCatching { Native.load("WebView2Loader", WebView2LoaderNative::class.java) }.getOrNull()
+        val loader = loaderProvider(candidateLoaderDirs(installDir))
             ?: return ProbeResult(
                 available = false,
                 version = null,
-                message = "Microsoft Edge WebView2 Runtime or WebView2Loader.dll not found — install the Evergreen WebView2 Runtime or use Open in Browser.",
+                message = "Microsoft Edge WebView2 Runtime or WebView2Loader.dll not found — restore app/WebView2Loader.dll or use Open in Browser.",
             )
-        val verRef = com.sun.jna.ptr.PointerByReference()
-        val hr = runCatching { loader.GetAvailableCoreWebView2BrowserVersionString(null, verRef) }.getOrDefault(-1)
-        val ptr = verRef.value
-        val version = if (hr == 0 && ptr != null) {
-            runCatching { ptr.getWideString(0) }.getOrNull()
-        } else {
-            null
+
+        // 1. Check app-local Fixed Version WebView2 folders before any host Evergreen probe.
+        for (folder in candidateFixedVersionDirs(installDir)) {
+            if (!folder.isDirectory) continue
+            val fixedVersion = queryBrowserVersion(loader, folder.absolutePath, versionReader)
+            if (!fixedVersion.isNullOrBlank()) {
+                return ProbeResult(
+                    available = true,
+                    version = fixedVersion,
+                    message = "WebView2 Fixed Version $fixedVersion ready (${folder.name})",
+                    browserExecutableFolder = folder.absolutePath,
+                )
+            }
         }
-        return if (!version.isNullOrBlank()) {
-            ProbeResult(true, version, "WebView2 Runtime $version ready")
+
+        // 2. Gate host OS Evergreen probe in portable mode unless explicitly opted in.
+        if (portable && !allowHostFallback) {
+            return ProbeResult(
+                available = false,
+                version = null,
+                message = "Portable mode: no app-local WebView2 runtime in app/webview2 — install a Fixed Version WebView2 sidecar, enable host fallback in Settings, or use Open in Browser.",
+            )
+        }
+
+        // 3. Probe host OS Evergreen WebView2 Runtime.
+        val evergreenVersion = queryBrowserVersion(loader, null, versionReader)
+        return if (!evergreenVersion.isNullOrBlank()) {
+            ProbeResult(true, evergreenVersion, "WebView2 Runtime $evergreenVersion ready")
         } else {
             ProbeResult(
                 available = false,
                 version = null,
-                message = "Microsoft Edge WebView2 Runtime is not installed — download Evergreen WebView2 Runtime from Microsoft or use Open in Browser.",
+                message = "Microsoft Edge WebView2 Runtime is not installed — place a Fixed Version pack in app/webview2, install Evergreen WebView2 Runtime, or use Open in Browser.",
             )
         }
     }
