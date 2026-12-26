@@ -26291,67 +26291,105 @@ object SelfTest {
             check("appdata-migration V-ADM-$migRun: $name", ok, detail)
         }
 
-        // 1. AppDataPaths resolution: Windows LocalAppData, Windows fallback, Linux, macOS, portable, explicit override.
-        mig("AppDataPaths: resolves %LOCALAPPDATA%\\Linkpoint on Windows, falls back to user.home, respects portable flags/marker and explicit override",
+        // 1. AppDataPaths resolution: default <installDir>/data on Windows/macOS/Linux, explicit override, OS-profile opt-in, and read-only fallback.
+        mig("AppDataPaths: defaults to <installDir>/data across Windows/macOS/Linux, honors explicit overrides, OS-profile opt-in, and read-only fallback",
             run {
                 val tmp = java.io.File.createTempFile("adm-paths-", "").also { it.delete(); it.mkdirs() }
                 try {
                     val install = java.io.File(tmp, "install").also { it.mkdirs() }
+                    val expectedData = java.io.File(install, AppDataPaths.DATA_SUBDIR_NAME)
                     val localApp = java.io.File(tmp, "LocalAppData").path
-                    val winResolved = AppDataPaths.resolveDataDir(
+                    val home = java.io.File(tmp, "Home").path
+                    val xdg = java.io.File(tmp, "xdg").path
+
+                    val winDefault = AppDataPaths.resolveStorage(
                         installDir = install,
                         osName = "Windows 11",
                         env = mapOf("LOCALAPPDATA" to localApp),
-                        props = mapOf("user.home" to java.io.File(tmp, "Home").path),
-                        cliPortable = false,
+                        props = mapOf("user.home" to home),
                     )
-                    val winFallback = AppDataPaths.resolveDataDir(
+                    val macDefault = AppDataPaths.resolveStorage(
+                        installDir = install,
+                        osName = "Mac OS X",
+                        env = emptyMap(),
+                        props = mapOf("user.home" to home),
+                    )
+                    val linuxDefault = AppDataPaths.resolveStorage(
+                        installDir = install,
+                        osName = "Linux",
+                        env = mapOf("XDG_DATA_HOME" to xdg),
+                        props = mapOf("user.home" to home),
+                    )
+                    val explicitProp = AppDataPaths.resolveStorage(
+                        installDir = install,
+                        osName = "Windows 11",
+                        env = mapOf("LOCALAPPDATA" to localApp, AppDataPaths.STORAGE_ENV to AppDataPaths.STORAGE_MODE_OS_PROFILE),
+                        props = mapOf(AppDataPaths.DATA_DIR_PROP to java.io.File(tmp, "custom-prop").path),
+                    )
+                    val explicitEnv = AppDataPaths.resolveStorage(
+                        installDir = install,
+                        osName = "Linux",
+                        env = mapOf(AppDataPaths.DATA_DIR_ENV to java.io.File(tmp, "custom-env").path),
+                        props = emptyMap(),
+                    )
+                    val cliOsProfile = AppDataPaths.resolveStorage(
+                        installDir = install,
+                        osName = "Windows 11",
+                        env = mapOf("LOCALAPPDATA" to localApp),
+                        props = mapOf("user.home" to home),
+                        cliOsProfile = true,
+                    )
+                    val envOsProfileMac = AppDataPaths.resolveStorage(
+                        installDir = install,
+                        osName = "Mac OS X",
+                        env = mapOf(AppDataPaths.STORAGE_ENV to AppDataPaths.STORAGE_MODE_OS_PROFILE),
+                        props = mapOf("user.home" to home),
+                    )
+                    val propOsProfileLinux = AppDataPaths.resolveStorage(
+                        installDir = install,
+                        osName = "Linux",
+                        env = mapOf("XDG_DATA_HOME" to xdg),
+                        props = mapOf(
+                            "user.home" to home,
+                            AppDataPaths.STORAGE_PROP to AppDataPaths.STORAGE_MODE_OS_PROFILE,
+                        ),
+                    )
+                    val readOnlyFallback = AppDataPaths.resolveStorage(
                         installDir = install,
                         osName = "Windows 11",
                         env = emptyMap(),
-                        props = mapOf("user.home" to java.io.File(tmp, "Home").path),
-                        cliPortable = false,
+                        props = mapOf("user.home" to home),
+                        installDirWritable = false,
                     )
-                    val linuxXdg = AppDataPaths.resolveDataDir(
-                        installDir = install,
+                    // Real filesystem unwritable data/ path: a regular file named "data" blocks <installDir>/data creation on every OS.
+                    val blockedInstall = java.io.File(tmp, "blocked-install").also { it.mkdirs() }
+                    java.io.File(blockedInstall, AppDataPaths.DATA_SUBDIR_NAME).writeText("blocker")
+                    val blockedFallback = AppDataPaths.resolveStorage(
+                        installDir = blockedInstall,
                         osName = "Linux",
-                        env = mapOf("XDG_DATA_HOME" to java.io.File(tmp, "xdg").path),
-                        props = mapOf("user.home" to java.io.File(tmp, "Home").path),
-                        cliPortable = false,
+                        env = mapOf("XDG_DATA_HOME" to xdg),
+                        props = mapOf("user.home" to home),
                     )
-                    val cliPortable = AppDataPaths.resolveDataDir(
-                        installDir = install,
-                        osName = "Windows 11",
-                        env = mapOf("LOCALAPPDATA" to localApp),
-                        props = emptyMap(),
-                        cliPortable = true,
-                    )
-                    val explicitOverride = AppDataPaths.resolveDataDir(
-                        installDir = install,
-                        osName = "Windows 11",
-                        env = mapOf("LOCALAPPDATA" to localApp),
-                        props = mapOf(AppDataPaths.DATA_DIR_PROP to java.io.File(tmp, "custom").path),
-                        cliPortable = false,
-                    )
-                    java.io.File(install, "portable.txt").writeText("portable\n")
-                    val markerPortable = AppDataPaths.resolveDataDir(
-                        installDir = install,
-                        osName = "Windows 11",
-                        env = mapOf("LOCALAPPDATA" to localApp),
-                        props = emptyMap(),
-                        cliPortable = false,
-                    )
-                    winResolved == java.io.File(localApp, "Linkpoint") &&
-                        winFallback == java.io.File(java.io.File(java.io.File(tmp, "Home"), "AppData"), "Local").let { java.io.File(it, "Linkpoint") } &&
-                        linuxXdg == java.io.File(java.io.File(tmp, "xdg"), "Linkpoint") &&
-                        cliPortable == install &&
-                        markerPortable == install &&
-                        explicitOverride == java.io.File(tmp, "custom")
+
+                    winDefault.dataDir == expectedData && winDefault.mode == AppDataPaths.StorageMode.APP_RELATIVE &&
+                        macDefault.dataDir == expectedData && macDefault.mode == AppDataPaths.StorageMode.APP_RELATIVE &&
+                        linuxDefault.dataDir == expectedData && linuxDefault.mode == AppDataPaths.StorageMode.APP_RELATIVE &&
+                        explicitProp.dataDir == java.io.File(tmp, "custom-prop") && explicitProp.mode == AppDataPaths.StorageMode.EXPLICIT_OVERRIDE &&
+                        explicitEnv.dataDir == java.io.File(tmp, "custom-env") && explicitEnv.mode == AppDataPaths.StorageMode.EXPLICIT_OVERRIDE &&
+                        cliOsProfile.dataDir == java.io.File(localApp, "Linkpoint") && cliOsProfile.mode == AppDataPaths.StorageMode.OS_PROFILE_OPT_IN &&
+                        envOsProfileMac.dataDir == java.io.File(java.io.File(java.io.File(home, "Library"), "Application Support"), "Linkpoint") &&
+                        envOsProfileMac.mode == AppDataPaths.StorageMode.OS_PROFILE_OPT_IN &&
+                        propOsProfileLinux.dataDir == java.io.File(xdg, "Linkpoint") &&
+                        propOsProfileLinux.mode == AppDataPaths.StorageMode.OS_PROFILE_OPT_IN &&
+                        readOnlyFallback.dataDir == java.io.File(java.io.File(java.io.File(home, "AppData"), "Local"), "Linkpoint") &&
+                        readOnlyFallback.mode == AppDataPaths.StorageMode.OS_PROFILE_FALLBACK_READ_ONLY &&
+                        blockedFallback.dataDir == java.io.File(xdg, "Linkpoint") &&
+                        blockedFallback.mode == AppDataPaths.StorageMode.OS_PROFILE_FALLBACK_READ_ONLY
                 } finally { tmp.deleteRecursively() }
             })
 
-        // 2. All 30 persistent user-state stores resolve inside AppDataPaths.dataDir() and never touch the install root.
-        mig("AppDataPaths: all 30 persistent user-state stores resolve inside AppDataPaths.dataDir()",
+        // 2. All 30+ persistent user-state stores (including credentials, Cache/, pinned outfits, gestures) resolve inside AppDataPaths.dataDir().
+        mig("AppDataPaths: all 30+ persistent user-state stores resolve inside AppDataPaths.dataDir()",
             run {
                 val dataRoot = java.io.File.createTempFile("adm-stores-", "").also { it.delete(); it.mkdirs() }
                 try {
@@ -26359,6 +26397,7 @@ object SelfTest {
                         val rootPath = dataRoot.canonicalFile.toPath()
                         val resolvedPaths = listOf(
                             AppConfig.FILE,
+                            PcCredentialStore.DEFAULT_FILE,
                             AppLog.file,
                             BugReports.reportsDir,
                             app.linkpoint.pc.layout.swing.PcDockedSessionWindow.LAYOUT_FILE,
@@ -26375,6 +26414,8 @@ object SelfTest {
                             GroupSnooze.snoozeFile("agni", "Alice Resident"),
                             DirectorTrackStore.tracksDir("agni", "Alice Resident"),
                             PcInventoryFavourites.file(),
+                            PcPinnedOutfitsStore.file(),
+                            PcGestureStore.activeFile("agni", "Alice Resident"),
                             LanguagePreferenceStore.settingsFile("agni", "Alice Resident"),
                             MacroStore.settingsFile(),
                             MacroStore.scriptFile(MacroSettings.DEFAULT),
@@ -26396,39 +26437,49 @@ object SelfTest {
                 } finally { dataRoot.deleteRecursively() }
             })
 
-        // 3. Fresh install migration: 0 legacy files -> marker written, second run skips.
-        mig("AppDataMigration: fresh install writes marker with 0 migrated files and skips subsequent runs",
+        // 3. Fresh install migration: 0 legacy files -> marker written with relative metadata only, second run skips.
+        mig("AppDataMigration: fresh install writes relative-only marker with 0 migrated files and skips subsequent runs",
             run {
                 val tmp = java.io.File.createTempFile("adm-fresh-", "").also { it.delete(); it.mkdirs() }
                 try {
                     val legacy = java.io.File(tmp, "install").also { it.mkdirs() }
-                    val target = java.io.File(tmp, "appdata")
+                    val target = java.io.File(legacy, AppDataPaths.DATA_SUBDIR_NAME)
                     java.io.File(legacy, "LinkpointPC.exe").writeText("MZ")
                     val first = AppDataMigration.migrateIfNeeded(legacy, target)
                     val second = AppDataMigration.migrateIfNeeded(legacy, target)
+                    val marker = java.io.File(target, AppDataMigration.MIGRATION_MARKER_NAME)
+                    val markerText = if (marker.isFile) marker.readText() else ""
+                    val noAbsolutePaths = !markerText.contains(legacy.path) &&
+                        !markerText.contains(legacy.canonicalPath) &&
+                        !markerText.contains("source=")
                     first.status == AppDataMigration.Status.MIGRATED &&
                         first.migratedCount == 0 &&
-                        java.io.File(target, AppDataMigration.MIGRATION_MARKER_NAME).isFile &&
+                        first.sourceKind == "none" &&
+                        marker.isFile &&
+                        markerText.contains("source_kind=none") &&
+                        noAbsolutePaths &&
                         !java.io.File(target, "LinkpointPC.exe").exists() &&
                         second.status == AppDataMigration.Status.ALREADY_MIGRATED
                 } finally { tmp.deleteRecursively() }
             })
 
-        // 4. Full legacy migration across all 30 store types + rotated log + custom macro script; shipped binaries & updater files excluded; legacy files kept intact.
-        mig("AppDataMigration: copies all 30 legacy user-state store types atomically, excludes shipped/updater files, keeps legacy files intact, and skips on rerun",
+        // 4. Full flat install-root consolidation into <installDir>/data/: copies all 30+ stores + credentials + Cache/, verifies & cleans up root duplicates, excludes binaries/updater/data/, omits absolute paths.
+        mig("AppDataMigration: consolidates all 30+ legacy stores and credentials into <installDir>/data, cleans up verified root duplicates, excludes binaries, and omits absolute paths",
             run {
                 val tmp = java.io.File.createTempFile("adm-legacy-", "").also { it.delete(); it.mkdirs() }
                 try {
                     val legacy = java.io.File(tmp, "install").also { it.mkdirs() }
-                    val target = java.io.File(tmp, "appdata")
+                    val target = java.io.File(legacy, AppDataPaths.DATA_SUBDIR_NAME)
                     val slug = languagePreferenceSlug("agni", "Alice Resident")
                     val userFiles = listOf(
                         "linkpoint-pc.properties" to "deviceId=dev-1234\nusername=Alice Resident\n",
+                        "linkpoint-pc.credentials" to "# creds\nagni|alice=ENC\n",
                         "linkpoint-layout.properties" to "pack=polished\n",
                         "linkpoint-pc.log" to "line1\n",
                         "linkpoint-pc.log.1" to "rotated\n",
                         "linkpoint-camera-presets.txt" to "preset=rear\n",
                         "linkpoint-inventory-favourites.txt" to "# favs\n",
+                        "linkpoint-pinned-outfits.txt" to "# pinned\n",
                         "linkpoint-macro-settings.txt" to "automation_script=custom-auto.lua\n",
                         "automation.macro" to "say hi\n",
                         "custom-auto.lua" to "print('hi')\n",
@@ -26451,6 +26502,9 @@ object SelfTest {
                         "render-exceptions-$slug.txt" to "# exc\n",
                         "viewer-mode-$slug.txt" to "mode=extended\n",
                         "controls-$slug.txt" to "# controls\n",
+                        "gestures-active-$slug.txt" to "# gestures\n",
+                        "gesture-$slug-wave.gesture" to "wave\n",
+                        "shape-$slug-default.wearable" to "shape\n",
                         "bug-reports/crash-1.json" to "{\"id\":\"crash-1\"}\n",
                         "chat_logs/local.txt" to "[12:00] Alice: hello\n",
                         "transaction_logs/agni_Alice_Resident/transactions.tsv" to "1000\tt1\toutgoing\t10\t0000\tBob\tgift\tsettled\ttest\n",
@@ -26463,7 +26517,7 @@ object SelfTest {
                         f.parentFile?.mkdirs()
                         f.writeText(body)
                     }
-                    // Shipped binaries and updater files must NOT be migrated.
+                    // Shipped binaries and updater files must NOT be migrated or deleted.
                     val excludedFiles = listOf(
                         "LinkpointPC.exe",
                         "LinkpointPC.bat",
@@ -26488,34 +26542,43 @@ object SelfTest {
                         val dst = java.io.File(target, rel)
                         dst.isFile && dst.readText() == body
                     }
-                    val allLegacyKept = userFiles.all { (rel, body) ->
-                        val src = java.io.File(legacy, rel)
-                        src.isFile && src.readText() == body
-                    }
+                    val allLegacyCleaned = userFiles.none { (rel, _) ->
+                        java.io.File(legacy, rel).exists()
+                    } && !java.io.File(legacy, "Cache").exists() &&
+                        !java.io.File(legacy, "chat_logs").exists() &&
+                        !java.io.File(legacy, "bug-reports").exists()
                     val noneExcludedCopied = excludedFiles.none { rel ->
                         java.io.File(target, rel).exists()
+                    } && excludedFiles.all { rel ->
+                        java.io.File(legacy, rel).isFile
                     }
+                    val markerText = java.io.File(target, AppDataMigration.MIGRATION_MARKER_NAME).readText()
+                    val markerRelativeOnly = markerText.contains("source_kind=install-root") &&
+                        !markerText.contains(legacy.path) &&
+                        !markerText.contains(legacy.canonicalPath) &&
+                        !markerText.contains("source=")
                     // Modify target after migration and verify second run skips without overwriting.
                     java.io.File(target, "linkpoint-pc.properties").writeText("deviceId=updated-after-migration\n")
                     val second = AppDataMigration.migrateIfNeeded(legacy, target)
                     val keptAfterRerun = java.io.File(target, "linkpoint-pc.properties").readText() == "deviceId=updated-after-migration\n"
 
                     first.status == AppDataMigration.Status.MIGRATED &&
+                        first.sourceKind == "install-root" &&
                         first.migratedCount == userFiles.size &&
                         first.failedCount == 0 &&
-                        allCopied && allLegacyKept && noneExcludedCopied &&
+                        allCopied && allLegacyCleaned && noneExcludedCopied && markerRelativeOnly &&
                         second.status == AppDataMigration.Status.ALREADY_MIGRATED &&
                         keptAfterRerun
                 } finally { tmp.deleteRecursively() }
             })
 
-        // 5. Partial-migration recovery and non-throwing failure handling.
-        mig("AppDataMigration: recovers partial migration without clobbering existing target files and never throws on unwritable target",
+        // 5. Partial-migration recovery and non-throwing failure handling (never deletes source on failed copy).
+        mig("AppDataMigration: recovers partial migration without clobbering existing target files and keeps source intact on failure",
             run {
                 val tmp = java.io.File.createTempFile("adm-partial-", "").also { it.delete(); it.mkdirs() }
                 try {
                     val legacy = java.io.File(tmp, "install").also { it.mkdirs() }
-                    val target = java.io.File(tmp, "appdata").also { it.mkdirs() }
+                    val target = java.io.File(legacy, AppDataPaths.DATA_SUBDIR_NAME).also { it.mkdirs() }
                     java.io.File(legacy, "linkpoint-pc.properties").writeText("deviceId=old-legacy\n")
                     java.io.File(legacy, "linkpoint-camera-presets.txt").writeText("preset=front\n")
                     // Simulate partial prior run: properties already present in target, no marker yet.
@@ -26527,27 +26590,91 @@ object SelfTest {
                         res.migratedCount == 1 &&
                         java.io.File(target, "linkpoint-pc.properties").readText() == "deviceId=newer-target\n" &&
                         java.io.File(target, "linkpoint-camera-presets.txt").readText() == "preset=front\n" &&
+                        !java.io.File(legacy, "linkpoint-pc.properties").exists() &&
+                        !java.io.File(legacy, "linkpoint-camera-presets.txt").exists() &&
                         java.io.File(target, AppDataMigration.MIGRATION_MARKER_NAME).isFile
 
-                    // Non-throwing failure when target path is a regular file (cannot create dir/files inside it).
-                    val badTarget = java.io.File(tmp, "not-a-dir").also { it.writeText("blocker") }
-                    val failRes = AppDataMigration.migrateIfNeeded(legacy, badTarget)
-                    recovered && failRes.status == AppDataMigration.Status.PARTIAL_FAILURE && failRes.failedCount > 0
+                    // Non-throwing failure when target path is a regular file: source must NOT be deleted.
+                    val failLegacy = java.io.File(tmp, "fail-install").also { it.mkdirs() }
+                    val failSource = java.io.File(failLegacy, "linkpoint-pc.properties").also { it.writeText("deviceId=must-survive\n") }
+                    val badTarget = java.io.File(failLegacy, AppDataPaths.DATA_SUBDIR_NAME).also { it.writeText("blocker") }
+                    val failRes = AppDataMigration.migrateIfNeeded(failLegacy, badTarget)
+                    recovered &&
+                        failRes.status == AppDataMigration.Status.PARTIAL_FAILURE &&
+                        failRes.failedCount > 0 &&
+                        failSource.isFile &&
+                        failSource.readText() == "deviceId=must-survive\n"
                 } finally { tmp.deleteRecursively() }
             })
 
-        // 6. Portable mode skips migration when legacyDir == targetDir.
-        mig("AppDataMigration: portable mode (same dir) skips migration without creating a marker",
+        // 6. One-time reverse import from PR-#60 OS-global folder into empty <installDir>/data/, without overwriting existing local state or leaking absolute paths.
+        mig("AppDataMigration: reverse-imports PR-#60 OS-global state into empty <installDir>/data once without absolute paths or overwriting local state",
             run {
-                val tmp = java.io.File.createTempFile("adm-portable-", "").also { it.delete(); it.mkdirs() }
+                val tmp = java.io.File.createTempFile("adm-reverse-", "").also { it.delete(); it.mkdirs() }
                 try {
-                    java.io.File(tmp, "portable.txt").writeText("portable\n")
+                    val install = java.io.File(tmp, "install").also { it.mkdirs() }
+                    val dataDir = java.io.File(install, AppDataPaths.DATA_SUBDIR_NAME)
+                    val osProfile = java.io.File(tmp, "os-profile").also { it.mkdirs() }
+                    java.io.File(osProfile, "linkpoint-pc.properties").writeText("deviceId=pr60-dev\n")
+                    java.io.File(osProfile, "linkpoint-pc.credentials").writeText("# creds\nagni|bob=ENC2\n")
+                    java.io.File(osProfile, "Cache/textures/t1.bin").also { it.parentFile.mkdirs(); it.writeText("TEX") }
+                    // PR-#60's old marker containing an absolute path must NOT be copied into <installDir>/data/.
+                    java.io.File(osProfile, AppDataMigration.MIGRATION_MARKER_NAME).writeText("source=/old/abs/path\n")
+
+                    val first = AppDataMigration.migrateIfNeeded(
+                        legacyDir = install,
+                        targetDir = dataDir,
+                        osProfileDir = osProfile,
+                    )
+                    val second = AppDataMigration.migrateIfNeeded(
+                        legacyDir = install,
+                        targetDir = dataDir,
+                        osProfileDir = osProfile,
+                    )
+                    val markerText = java.io.File(dataDir, AppDataMigration.MIGRATION_MARKER_NAME).readText()
+                    val importedOk = first.status == AppDataMigration.Status.MIGRATED &&
+                        first.sourceKind == "os-profile" &&
+                        first.migratedCount == 3 &&
+                        java.io.File(dataDir, "linkpoint-pc.properties").readText() == "deviceId=pr60-dev\n" &&
+                        java.io.File(dataDir, "linkpoint-pc.credentials").readText() == "# creds\nagni|bob=ENC2\n" &&
+                        java.io.File(dataDir, "Cache/textures/t1.bin").readText() == "TEX" &&
+                        java.io.File(osProfile, "linkpoint-pc.properties").isFile &&
+                        markerText.contains("source_kind=os-profile") &&
+                        !markerText.contains(osProfile.path) &&
+                        !markerText.contains(osProfile.canonicalPath) &&
+                        !markerText.contains("/old/abs/path") &&
+                        !markerText.contains("source=") &&
+                        second.status == AppDataMigration.Status.ALREADY_MIGRATED
+
+                    // When <installDir>/data/ already holds local user state (no marker yet), reverse import must NOT run or overwrite.
+                    val install2 = java.io.File(tmp, "install-existing-local").also { it.mkdirs() }
+                    val dataDir2 = java.io.File(install2, AppDataPaths.DATA_SUBDIR_NAME).also { it.mkdirs() }
+                    java.io.File(dataDir2, "linkpoint-pc.properties").writeText("deviceId=newer-local\n")
+                    val existingRes = AppDataMigration.migrateIfNeeded(
+                        legacyDir = install2,
+                        targetDir = dataDir2,
+                        osProfileDir = osProfile,
+                    )
+                    val localPreserved = existingRes.status == AppDataMigration.Status.MIGRATED &&
+                        existingRes.sourceKind == "none" &&
+                        existingRes.migratedCount == 0 &&
+                        java.io.File(dataDir2, "linkpoint-pc.properties").readText() == "deviceId=newer-local\n" &&
+                        !java.io.File(dataDir2, "linkpoint-pc.credentials").exists()
+
+                    importedOk && localPreserved
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 7. Same-dir override skips migration without creating a marker.
+        mig("AppDataMigration: same legacy and target dir skips migration without creating a marker",
+            run {
+                val tmp = java.io.File.createTempFile("adm-same-", "").also { it.delete(); it.mkdirs() }
+                try {
                     val resolved = AppDataPaths.resolveDataDir(
                         installDir = tmp,
                         osName = "Windows 11",
                         env = mapOf("LOCALAPPDATA" to java.io.File(tmp, "ignored").path),
-                        props = emptyMap(),
-                        cliPortable = false,
+                        props = mapOf(AppDataPaths.DATA_DIR_PROP to tmp.path),
                     )
                     val res = AppDataMigration.migrateIfNeeded(tmp, resolved)
                     resolved == tmp &&
@@ -26556,8 +26683,8 @@ object SelfTest {
                 } finally { tmp.deleteRecursively() }
             })
 
-        // 7. Real zip payload audit: clean shipped release zip passes; dirty zip with user-state stores, log.1, updater files, or traversal fails.
-        mig("payloadStateViolationsInZip: clean shipped zip passes and dirty zip catches user-state stores, linkpoint-pc.log.1, updater files, and traversal",
+        // 8. Real zip payload audit: clean shipped zip passes; dirty zip with user-state stores, credentials, data/, log.1, updater files, or traversal fails.
+        mig("payloadStateViolationsInZip: clean shipped zip passes and dirty zip catches user-state stores, credentials, data/, linkpoint-pc.log.1, updater files, and traversal",
             run {
                 val tmp = java.io.File.createTempFile("adm-zip-", "").also { it.delete(); it.mkdirs() }
                 try {
@@ -26584,9 +26711,11 @@ object SelfTest {
 
                     val disallowed = listOf(
                         "linkpoint-pc.properties",
+                        "linkpoint-pc.credentials",
                         "linkpoint-layout.properties",
                         "linkpoint-pc.log",
                         "linkpoint-pc.log.1",
+                        "data/linkpoint-pc.properties",
                         "Cache/textures/a.bin",
                         "chat_logs/local.txt",
                         "bug-reports/1.json",
@@ -26605,7 +26734,7 @@ object SelfTest {
                 } finally { tmp.deleteRecursively() }
             })
 
-        mig("all 7 appdata-migration vectors ran", migRun == 7)
+        mig("all 8 appdata-migration vectors ran", migRun == 8)
     }
 
     private fun runPass2Checks() {

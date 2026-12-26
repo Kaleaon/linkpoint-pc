@@ -565,18 +565,37 @@ fun main(args: Array<String>) {
     if ("--appcds-warmup" in args) {
         kotlin.system.exitProcess(runAppCdsWarmup())
     }
-    // User-state root & one-time legacy migration: resolve %LOCALAPPDATA%\Linkpoint
-    // (or portable override) and copy any pre-existing install-root state before
-    // AppLog, BugReports, or AppConfig open any files. Non-throwing by design.
+    // User-state root & one-time migration: default to app-relative <installDir>/data/
+    // (or explicit override / --os-profile / read-only fallback) and consolidate any
+    // flat install-root or prior OS-global PR-#60 state before AppLog, BugReports, or
+    // AppConfig open any files. Non-throwing by design.
     AppDataPaths.configure(args)
-    val migrationResult = AppDataMigration.migrateIfNeeded()
+    val storageResolution = AppDataPaths.activeResolution()
+    val osProfileForReverseImport = if (storageResolution.mode == AppDataPaths.StorageMode.APP_RELATIVE) {
+        AppDataPaths.resolveOsProfileDir()
+    } else {
+        null
+    }
+    val migrationResult = AppDataMigration.migrateIfNeeded(
+        legacyDir = AppDataPaths.installDir(),
+        targetDir = storageResolution.dataDir,
+        osProfileDir = osProfileForReverseImport,
+    )
     // Crash evidence first (M5.1): an uncaught-exception handler plus a
     // plain log file in the data folder, so a failure after the login
     // window closes is written down instead of vanishing with javaw.
     AppLog.install()
+    when (storageResolution.mode) {
+        AppDataPaths.StorageMode.OS_PROFILE_OPT_IN ->
+            AppLog.info("storage: using OS profile directory (explicit opt-in)")
+        AppDataPaths.StorageMode.OS_PROFILE_FALLBACK_READ_ONLY ->
+            AppLog.info("storage: install directory is not writable; falling back to OS profile directory")
+        else -> Unit
+    }
     if (migrationResult.migratedCount > 0 || migrationResult.failedCount > 0) {
         AppLog.info(
             "data migration: status=${migrationResult.status}, " +
+                "source=${migrationResult.sourceKind}, " +
                 "migrated=${migrationResult.migratedCount}, " +
                 "skipped=${migrationResult.skippedExistingCount}, " +
                 "failed=${migrationResult.failedCount}",
