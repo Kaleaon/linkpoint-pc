@@ -2227,17 +2227,7 @@ class SessionWindow(
     private var sharedMediaEnabled = true
     @Volatile private var extraObjectMediaCaps: Map<String, String> = emptyMap()
     private val webViewStorage = PcGridWebViewStorageManager(initialGridKey = gridKey)
-    private val parcelAudioPlayer: PcParcelAudioPlayer by lazy {
-        val cfg = AppConfig.load()
-        PcParcelAudioPlayer(
-            scope = sessionScope,
-            initialCustomUrl = cfg.customMusicUrl,
-            initialMusicEnabled = cfg.parcelMusicEnabled,
-            initialMusicVolume = cfg.parcelMusicVolume,
-            initialMediaEnabled = cfg.parcelMediaEnabled,
-            initialMediaVolume = cfg.parcelMediaVolume,
-        )
-    }
+    private var parcelAudioPlayer: PcParcelAudioPlayer? = null
     private var parcelPanelRef: PcParcelPanel? = null
     private var objectsPanelRef: PcObjectsPanel? = null
     private val mediaPlayback = MediaPlaybackSession(
@@ -2656,13 +2646,12 @@ class SessionWindow(
     private val rlvaOpenDialogButton = JButton(PcStrings.desktop("Open RLVa Status & Emergency Controls"))
     private val rlvaStatusLabel = JLabel(PcStrings.desktop("RLVa is OFF."))
 
-    // Sound (Milestone 4 Phase A): OpenAL Soft backend + pure-JVM parcel music & 7-channel audio mixer.
+    // Sound (Milestone 4 Phase A): unified OpenAL Soft backend + parcel audio coordinator & 7-channel mixer.
     private var soundScene: SoundScene? = null
     private var soundBackend: OpenAlSoundBackend? = null
     private var soundPreviewController: PcSoundPreviewController? = null
     private var outfitsPanelComp: PcOutfitsPanel? = null
     private var shareSessionAdapter: PcShareSession? = null
-    private var parcelMusicPlayer: ParcelMusicPlayer? = null
     private var parcelPanelComp: PcParcelAdminPanel? = null
     @Volatile private var audioMixerState: AudioMixerState = AudioMixerState()
     private var audioMixerPopover: AudioMixerPopover? = null
@@ -3850,7 +3839,7 @@ class SessionWindow(
         val localSoundPreview = PcSoundPreviewController(
             scope = appScope,
             fetcher = sharedSoundFetcher,
-            outputDevice = { AppConfig.load().outputDevice.takeIf { it.isNotBlank() } },
+            backendProvider = { soundBackend },
         )
         soundPreviewController = localSoundPreview
         val outfitsReconciler = PcAttachmentStateReconciler()
@@ -5522,7 +5511,7 @@ class SessionWindow(
         cameraPanelRef = cameraPanel
         view3d?.onCameraModeChanged = { cameraPanel.refreshCameraMode() }
 
-        // ---- Sound (M4 Phase A) + 7-channel audio mixer + parcel music player --------
+        // ---- Sound (M4 Phase A) + 7-channel audio mixer + unified OpenAL parcel audio ----
         val prefs = AppConfig.load()
         audioMixerState = prefs.toAudioMixerState()
         val soundFetcher = sharedSoundFetcher
@@ -5534,25 +5523,30 @@ class SessionWindow(
                     SoundCategory.SOUNDS -> audioMixerState.categoryRelativeGain(AudioChannel.SOUNDS)
                     SoundCategory.AMBIENT -> audioMixerState.categoryRelativeGain(AudioChannel.AMBIENT)
                     SoundCategory.UI -> audioMixerState.effectiveGain(AudioChannel.UI)
+                    SoundCategory.PREVIEW -> audioMixerState.effectiveGain(AudioChannel.MASTER)
                 }
             },
         )
         val scene = SoundScene(backend, soundFetcher)
         backend.onFinished = { ch -> scene.onChannelFinished(ch) }
-        val musicPlayer = ParcelMusicPlayer(
-            outputDevice = { AppConfig.load().outputDevice.takeIf { it.isNotBlank() } },
+        val parcelAudio = PcParcelAudioPlayer(
+            scope = sessionScope,
+            musicBackend = OpenAlStreamMediaBackend(backend),
+            mediaBackend = OpenAlStreamMediaBackend(backend),
+            initialCustomUrl = prefs.customMusicUrl,
+            initialMusicEnabled = prefs.parcelMusicEnabled,
+            initialMusicVolume = prefs.parcelMusicVolume,
+            initialMediaEnabled = prefs.parcelMediaEnabled,
+            initialMediaVolume = prefs.parcelMediaVolume,
         )
-        musicPlayer.onStateChanged = { snap ->
-            SwingUtilities.invokeLater { updateMusicUi(snap) }
-        }
         soundBackend = backend
         soundScene = scene
-        parcelMusicPlayer = musicPlayer
+        parcelAudioPlayer = parcelAudio
         audioMixerPopover = AudioMixerPopover(audioMixerState) { next, commitPersist ->
             applyAudioMixerState(next, commitPersist)
         }
         applyAudioMixerState(audioMixerState, commitPersist = false)
-        updateMusicUi(musicPlayer.currentSnapshot)
+        updateMusicUi(parcelAudio.toMusicSnapshot())
 
         // ---- Voice tab (M4 Phase B, engine wired in M5, deferred in M5.1) ---------------
         // The panel is built WITHOUT an engine. The engine — the app's half
@@ -5573,7 +5567,6 @@ class SessionWindow(
             AppConfig.load().copy(inputDevice = input ?: "", outputDevice = output ?: "").save()
             soundBackend?.setOutputDevice(output?.takeIf { it.isNotBlank() })
             voiceEngine?.applyDeviceChoices()
-            parcelMusicPlayer?.onOutputDeviceChanged()
         }
         voicePanel = voice
 
@@ -5662,20 +5655,21 @@ class SessionWindow(
         val liveAudioPanel = PcParcelPanel(
             parcelProvider = { session.parcel.value },
             regionProvider = { session.region.value?.name ?: "" },
-            musicSnapshotProvider = { parcelMusicPlayer?.currentSnapshot ?: ParcelMusicSnapshot() },
-            onPlayMusic = { url ->
+            musicSnapshotProvider = { parcelAudioPlayer?.toMusicSnapshot() ?: ParcelMusicSnapshot() },
+            onPlayMusic = { _ ->
                 if (audioMixerState.musicMuted) {
                     applyAudioMixerState(audioMixerState.withMuted(AudioChannel.MUSIC, false), commitPersist = true)
                 }
-                parcelMusicPlayer?.play(url)
+                parcelAudioPlayer?.playMusic()
             },
-            onStopMusic = { parcelMusicPlayer?.stop() },
+            onStopMusic = { parcelAudioPlayer?.stopMusic() },
             onStatus = { msg -> statusLabel.text = msg },
             audioPlayer = parcelAudioPlayer,
             onCustomUrlSaved = { url ->
                 AppConfig.load().copy(customMusicUrl = url).save()
             },
             onVolumeChanged = { vol ->
+                applyAudioMixerState(audioMixerState.withVolume(AudioChannel.MUSIC, vol), commitPersist = true)
                 AppConfig.load().copy(parcelMusicVolume = vol, parcelMediaVolume = vol).save()
             },
         ).also { parcelPanelRef = it }
@@ -5685,14 +5679,14 @@ class SessionWindow(
             experienceStore = experienceStore,
             onStatus = { msg -> statusLabel.text = msg },
             gateway = worldAdminGateway,
-            musicSnapshotProvider = { parcelMusicPlayer?.currentSnapshot ?: ParcelMusicSnapshot() },
-            onPlayMusic = { url ->
+            musicSnapshotProvider = { parcelAudioPlayer?.toMusicSnapshot() ?: ParcelMusicSnapshot() },
+            onPlayMusic = { _ ->
                 if (audioMixerState.musicMuted) {
                     applyAudioMixerState(audioMixerState.withMuted(AudioChannel.MUSIC, false), commitPersist = true)
                 }
-                parcelMusicPlayer?.play(url)
+                parcelAudioPlayer?.playMusic()
             },
-            onStopMusic = { parcelMusicPlayer?.stop() },
+            onStopMusic = { parcelAudioPlayer?.stopMusic() },
             liveAudioComponent = liveAudioPanel,
         )
         parcelPanelComp = parcelPanel
@@ -6932,22 +6926,18 @@ class SessionWindow(
         }
         musicToggleButton.addActionListener {
             if (syncingAudioControls) return@addActionListener
-            val snap = parcelMusicPlayer?.currentSnapshot ?: ParcelMusicSnapshot()
+            val player = parcelAudioPlayer
+            val snap = player?.toMusicSnapshot() ?: ParcelMusicSnapshot()
             val active = snap.state.isActive
             if (!active) {
                 if (audioMixerState.musicMuted) {
                     applyAudioMixerState(audioMixerState.withMuted(AudioChannel.MUSIC, false), commitPersist = true)
                 }
-                val url = session.parcel.value?.musicUrl?.trim().orEmpty()
-                if (url.isNotEmpty()) {
-                    parcelMusicPlayer?.play(url)
-                } else {
-                    parcelMusicPlayer?.play()
-                }
+                player?.playMusic()
             } else {
-                parcelMusicPlayer?.pause()
+                player?.pauseMusic()
             }
-            updateMusicUi(parcelMusicPlayer?.currentSnapshot ?: ParcelMusicSnapshot())
+            updateMusicUi(player?.toMusicSnapshot() ?: ParcelMusicSnapshot())
         }
         mediaToggleButton.addActionListener {
             if (syncingAudioControls) return@addActionListener
@@ -7248,11 +7238,13 @@ class SessionWindow(
         val masterOn = !clamped.masterMuted
         soundScene?.masterVolume = masterGain
         soundScene?.enabled = masterOn
-        if (!masterOn) soundScene?.stopAll()
+        if (!masterOn) {
+            soundScene?.stopAll()
+            soundPreviewController?.stop()
+        }
         soundBackend?.refreshCategoryGains()
 
-        parcelMusicPlayer?.setGain(clamped.effectiveGain(AudioChannel.MUSIC))
-        parcelMusicPlayer?.setEnabled(masterOn && !clamped.musicMuted)
+        parcelAudioPlayer?.applyMixerState(clamped)
 
         voiceEngine?.setPlayoutVolume(
             clamped.effectiveGain(AudioChannel.VOICE),
@@ -7324,9 +7316,8 @@ class SessionWindow(
     }
 
     private fun stopAudio() {
-        runCatching { parcelMusicPlayer?.shutdown() }
         voicePanel?.stop()
-        runCatching { parcelAudioPlayer.release() }
+        runCatching { parcelAudioPlayer?.release() }
         outfitsPanelComp?.stop()
         runCatching { soundPreviewController?.stop() }
         runCatching { soundScene?.stopAll() }
@@ -7343,7 +7334,7 @@ class SessionWindow(
         mediaTentativeAutoPlay = sessionConfig.mediaTentativeAutoPlay
         sharedMediaEnabled = sessionConfig.sharedMediaEnabled
         webViewStorage.onGridSwitched(gridKey)
-        parcelAudioPlayer.updatePreferences(
+        parcelAudioPlayer?.updatePreferences(
             musicOn = sessionConfig.parcelMusicEnabled,
             musicVol = sessionConfig.parcelMusicVolume,
             mediaOn = sessionConfig.parcelMediaEnabled,
@@ -7456,33 +7447,46 @@ class SessionWindow(
                     // presence reply history + resets the status to
                     // ONLINE (same session-local rule as the chat log).
                     if (state == ConnectionState.DISCONNECTED) pcPresenceHost?.onDisconnected()
-                    if (state == ConnectionState.DISCONNECTED) parcelMusicPlayer?.stop()
                     if (disconnectDialogGate.onConnectionState(state)) {
                         showDisconnectDialog("Connection to the region was lost.")
                     }
                 }
             }
         }
-        // Parcel audio & live ObjectMedia (MOAP) collectors.
+        // Single unified parcel audio coordinator collector (session.state, parcel, parcelMedia, mediaPlayback).
         sessionScope.launch {
+            val audio = parcelAudioPlayer ?: return@launch
             fun syncParcelAudio() {
                 val connected = session.state.value == app.linkpoint.core.model.ConnectionState.CONNECTED
                 val parcel = session.parcel.value
                 val pm = session.parcelMedia.value
                 val pb = session.mediaPlayback.value
-                parcelAudioPlayer.updateFromSession(
+                audio.updateFromSession(
                     isConnected = connected,
                     musicUrl = parcel?.musicUrl,
                     media = pm,
                     simState = pb.state,
                     simLoop = pb.loop,
                 )
-                SwingUtilities.invokeLater { parcelPanelRef?.refresh() }
+                SwingUtilities.invokeLater {
+                    parcelPanelRef?.refresh()
+                    parcelPanelComp?.refresh()
+                    updateMusicUi(audio.toMusicSnapshot())
+                }
             }
+            launch { session.state.collect { syncParcelAudio() } }
             launch { session.parcel.collect { syncParcelAudio() } }
             launch { session.parcelMedia.collect { syncParcelAudio() } }
             launch { session.mediaPlayback.collect { syncParcelAudio() } }
-            launch { parcelAudioPlayer.state.collect { SwingUtilities.invokeLater { parcelPanelRef?.refresh() } } }
+            launch {
+                audio.state.collect {
+                    SwingUtilities.invokeLater {
+                        parcelPanelRef?.refresh()
+                        parcelPanelComp?.refresh()
+                        updateMusicUi(audio.toMusicSnapshot())
+                    }
+                }
+            }
         }
         sessionScope.launch {
             val inFlight = java.util.Collections.synchronizedSet(HashSet<Uuid>())
@@ -7550,15 +7554,6 @@ class SessionWindow(
         sessionScope.launch { session.teleportSession.collect { tpState ->
             teleportNav?.onCoreTeleportSession(tpState)
         } }
-        sessionScope.launch {
-            session.parcel.collect { parcel ->
-                parcelMusicPlayer?.onParcelChanged(parcel?.musicUrl)
-                SwingUtilities.invokeLater {
-                    parcelPanelComp?.refresh()
-                    updateMusicUi(parcelMusicPlayer?.currentSnapshot ?: ParcelMusicSnapshot())
-                }
-            }
-        }
         sessionScope.launch { session.capabilities.collect { SwingUtilities.invokeLater { assetUploadPanel?.refreshSessionState() } } }
         sessionScope.launch { session.inventory.collect { SwingUtilities.invokeLater { assetUploadPanel?.refreshSessionState() } } }
         sessionScope.launch { session.balance.collect { SwingUtilities.invokeLater { updateHeader(); assetUploadPanel?.refreshSessionState() } } }
@@ -9413,7 +9408,7 @@ class SessionWindow(
         mediaAutoPlayEnable = saved.mediaAutoPlayEnable
         mediaTentativeAutoPlay = saved.mediaTentativeAutoPlay
         sharedMediaEnabled = saved.sharedMediaEnabled
-        parcelAudioPlayer.updatePreferences(
+        parcelAudioPlayer?.updatePreferences(
             musicOn = saved.parcelMusicEnabled,
             musicVol = saved.parcelMusicVolume,
             mediaOn = saved.parcelMediaEnabled,

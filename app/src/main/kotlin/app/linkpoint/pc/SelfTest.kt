@@ -25229,7 +25229,9 @@ object SelfTest {
             var posX: Float = 0f
             var posZ: Float = -1f
             var playing: Boolean = false
+            var paused: Boolean = false
             var finishAtMs: Long = Long.MAX_VALUE
+            val queuedBuffers = ArrayDeque<Int>()
         }
 
         class FakeOpenAlApi(
@@ -25247,6 +25249,8 @@ object SelfTest {
             val sources = HashMap<Int, FakeSource>()
             var destroyContextCalls = 0
             var closeDeviceCalls = 0
+            var stereoUploads = 0
+            var totalStreamShortsUploaded = 0L
 
             override fun enumerateOutputDevices(): List<String> = devicesList
             override fun openDevice(deviceName: String?): Long {
@@ -25277,7 +25281,13 @@ object SelfTest {
                 liveBuffers.remove(buffer)
                 deletedBuffers += buffer
             }
-            override fun bufferDataFromStereoPcm(buffer: Int, stereoSamples: ShortArray, sampleRate: Int) {}
+            override fun bufferDataFromStereoPcm(buffer: Int, stereoSamples: ShortArray, sampleRate: Int) {
+                stereoUploads++
+            }
+            override fun bufferDataStereo16(buffer: Int, stereoSamples: java.nio.ShortBuffer, sampleRate: Int) {
+                stereoUploads++
+                totalStreamShortsUploaded += stereoSamples.remaining()
+            }
             override fun genSource(): Int {
                 val id = nextSourceId++
                 sources[id] = FakeSource(id)
@@ -25294,31 +25304,66 @@ object SelfTest {
                 s.posX = posX
                 s.posZ = posZ
             }
+            override fun configureStreamingSource(source: Int, gain: Float) {
+                val s = sources[source]!!
+                s.buffer = 0
+                s.loop = false
+                s.gain = gain
+                s.posX = 0f
+                s.posZ = -1f
+            }
             override fun updateSourceGainPan(source: Int, gain: Float, posX: Float, posZ: Float) {
                 val s = sources[source]!!
                 s.gain = gain
                 s.posX = posX
                 s.posZ = posZ
             }
+            override fun setSourceGain(source: Int, gain: Float) {
+                sources[source]?.gain = gain
+            }
             override fun playSource(source: Int) {
                 val s = sources[source]!!
                 s.playing = true
+                s.paused = false
                 s.finishAtMs = if (s.loop) Long.MAX_VALUE else System.currentTimeMillis() + oneShotDurationMs
             }
+            override fun pauseSource(source: Int) {
+                val s = sources[source] ?: return
+                s.playing = false
+                s.paused = true
+            }
             override fun stopSource(source: Int) {
-                sources[source]?.playing = false
+                val s = sources[source] ?: return
+                s.playing = false
+                s.paused = false
             }
             override fun detachBuffer(source: Int) {
-                sources[source]?.buffer = 0
+                val s = sources[source] ?: return
+                s.buffer = 0
+                s.queuedBuffers.clear()
             }
             override fun isSourcePlaying(source: Int): Boolean {
                 val s = sources[source] ?: return false
                 if (!s.playing) return false
+                if (s.queuedBuffers.isNotEmpty()) return true
                 if (!s.loop && System.currentTimeMillis() >= s.finishAtMs) {
                     s.playing = false
                     return false
                 }
                 return true
+            }
+            override fun sourceQueueBuffer(source: Int, buffer: Int) {
+                sources[source]?.queuedBuffers?.addLast(buffer)
+            }
+            override fun sourceUnqueueBuffer(source: Int): Int {
+                val q = sources[source]?.queuedBuffers ?: return 0
+                return if (q.isEmpty()) 0 else q.removeFirst()
+            }
+            override fun getSourceBuffersQueued(source: Int): Int =
+                sources[source]?.queuedBuffers?.size ?: 0
+            override fun getSourceBuffersProcessed(source: Int): Int {
+                val s = sources[source] ?: return 0
+                return if (s.playing && !s.paused && s.queuedBuffers.isNotEmpty()) 1 else 0
             }
         }
 
@@ -35669,20 +35714,18 @@ object SelfTest {
     }
 
     private fun runPcParityMediaAndSwingChecks() {
-        // 1. Local-only PcSoundPreviewController: decodes & writes to fake PcmLine with zero simulator packets, stops on mute/supersede
+        // 1. Local-only PcSoundPreviewController: decodes & plays via PcSoundPreviewSink (OpenAL Soft) with zero simulator packets, stops on mute/supersede
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
         try {
-            var writtenBytes = 0
+            var playedSamples = 0
             var stopCalls = 0
-            val fakeLineFactory = LineFactory { _, _ ->
-                object : PcmLine {
-                    override fun write(bytes: ByteArray, off: Int, len: Int): Int {
-                        writtenBytes += len
-                        return len
-                    }
-                    override fun drain() {}
-                    override fun stop() { stopCalls++ }
-                    override fun close() {}
+            val fakeSink = object : PcSoundPreviewSink {
+                override fun playPreview(pcm: DecodedPcm, onComplete: () -> Unit): Int {
+                    playedSamples += pcm.samples.size
+                    return 1
+                }
+                override fun stopPreview(handle: Int) {
+                    stopCalls++
                 }
             }
             val fakeDecoder = VorbisDecoder { DecodedPcm(44100, ShortArray(512 * 2) { 1000 }) }
@@ -35690,19 +35733,19 @@ object SelfTest {
                 scope = scope,
                 byteProvider = PcSoundByteProvider { byteArrayOf(1, 2, 3, 4) },
                 decoder = fakeDecoder,
-                lineFactory = fakeLineFactory,
+                previewSink = fakeSink,
             )
             val soundAsset = Uuid(0L, 99_101L)
             ctrl.play(soundAsset)
             val deadline = System.currentTimeMillis() + 3000L
-            while (writtenBytes == 0 && System.currentTimeMillis() < deadline) {
+            while (playedSamples == 0 && System.currentTimeMillis() < deadline) {
                 Thread.sleep(10)
             }
             ctrl.setMuted(true)
             val mutedBlocksPlay = ctrl.muted
             ctrl.play(Uuid(0L, 99_102L))
-            check("parity sound preview: plays locally via fake PcmLine, stops on mute, blocks play while muted",
-                writtenBytes > 0 && stopCalls > 0 && mutedBlocksPlay && ctrl.state is PcSoundPreviewState.Stopped)
+            check("parity sound preview: plays locally via PcSoundPreviewSink, stops on mute, blocks play while muted",
+                playedSamples > 0 && stopCalls > 0 && mutedBlocksPlay && ctrl.state is PcSoundPreviewState.Stopped)
         } finally {
             scope.cancel()
         }
@@ -36241,16 +36284,20 @@ object SelfTest {
                 ParcelMusicPlayer.reconnectDelayMs(5) == 16_000L &&
                 ParcelMusicPlayer.reconnectDelayMs(6) == 16_000L)
 
+        val noopSinkFactory = PcmStreamSinkFactory { _ ->
+            object : PcmStreamSink {
+                override fun enqueueStereoPcm(pcm: java.nio.ShortBuffer, sampleRate: Int) {}
+                override fun setGain(gain: Float) {}
+                override fun setPaused(paused: Boolean) {}
+                override fun drain() {}
+                override fun stop() {}
+                override fun close() {}
+            }
+        }
+
         var openCalls = 0
         val blockedPlayer = ParcelMusicPlayer(
-            lineFactory = LineFactory { _, _ ->
-                object : PcmLine {
-                    override fun write(bytes: ByteArray, off: Int, len: Int): Int = len
-                    override fun drain() {}
-                    override fun stop() {}
-                    override fun close() {}
-                }
-            },
+            sinkFactory = noopSinkFactory,
             streamOpener = StreamOpener { openCalls++; throw java.io.IOException("should not open") },
             sleepFn = {},
         )
@@ -36261,14 +36308,7 @@ object SelfTest {
 
         var retryOpens = 0
         val retryPlayer = ParcelMusicPlayer(
-            lineFactory = LineFactory { _, _ ->
-                object : PcmLine {
-                    override fun write(bytes: ByteArray, off: Int, len: Int): Int = len
-                    override fun drain() {}
-                    override fun stop() {}
-                    override fun close() {}
-                }
-            },
+            sinkFactory = noopSinkFactory,
             streamOpener = StreamOpener {
                 retryOpens++
                 throw java.io.IOException("simulated disconnect")
@@ -36290,14 +36330,7 @@ object SelfTest {
         val streamGate = java.util.concurrent.CountDownLatch(1)
         val closedFlag = java.util.concurrent.atomic.AtomicBoolean(false)
         val blockingPlayer = ParcelMusicPlayer(
-            lineFactory = LineFactory { _, _ ->
-                object : PcmLine {
-                    override fun write(bytes: ByteArray, off: Int, len: Int): Int = len
-                    override fun drain() {}
-                    override fun stop() {}
-                    override fun close() {}
-                }
-            },
+            sinkFactory = noopSinkFactory,
             streamOpener = StreamOpener {
                 val pipe = object : java.io.InputStream() {
                     override fun read(): Int {
@@ -36332,7 +36365,7 @@ object SelfTest {
                 blockingPlayer.activeWorkerCount == 0)
         blockingPlayer.shutdown()
 
-        // Real Ogg Vorbis streaming + ICY metadata demux end-to-end (no network, no audio hardware)
+        // Real Ogg Vorbis streaming via native LWJGL stb_vorbis push-mode + ICY metadata demux end-to-end (no network, no audio hardware)
         val realOggBytes = java.util.Base64.getDecoder().decode(REAL_OGG_TONE_B64)
         val oggMetaInterval = 256
         val oggMetaTitle = "StreamTitle='Linkpoint Radio - Ogg Live';"
@@ -36355,15 +36388,18 @@ object SelfTest {
                 }
             }
         }.toByteArray()
-        val oggBytesWritten = java.util.concurrent.atomic.AtomicInteger(0)
+        val oggShortsWritten = java.util.concurrent.atomic.AtomicInteger(0)
         val seenOggTitles = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val oggLastGain = java.util.concurrent.atomic.AtomicReference(1f)
         val oggStreamPlayer = ParcelMusicPlayer(
-            lineFactory = LineFactory { _, _ ->
-                object : PcmLine {
-                    override fun write(bytes: ByteArray, off: Int, len: Int): Int {
-                        oggBytesWritten.addAndGet(len)
-                        return len
+            sinkFactory = PcmStreamSinkFactory { initialGain ->
+                oggLastGain.set(initialGain)
+                object : PcmStreamSink {
+                    override fun enqueueStereoPcm(pcm: java.nio.ShortBuffer, sampleRate: Int) {
+                        oggShortsWritten.addAndGet(pcm.remaining())
                     }
+                    override fun setGain(gain: Float) { oggLastGain.set(gain) }
+                    override fun setPaused(paused: Boolean) {}
                     override fun drain() {}
                     override fun stop() {}
                     override fun close() {}
@@ -36388,62 +36424,58 @@ object SelfTest {
         while (oggStreamPlayer.activeWorkerCount > 0 && System.currentTimeMillis() < oggDeadline) {
             Thread.sleep(10)
         }
-        check("parcel music: decodes real Ogg Vorbis stream with inline ICY metadata to PcmLine",
-            oggBytesWritten.get() > 1_000 &&
+        check("parcel music: decodes real Ogg Vorbis stream via native stb_vorbis push-mode with inline ICY metadata",
+            oggShortsWritten.get() > 500 &&
+                kotlin.math.abs(oggLastGain.get() - 0.5f) < 0.01f &&
                 seenOggTitles.any { it == "Linkpoint Radio - Ogg Live" } &&
                 oggStreamPlayer.activeWorkerCount == 0)
         oggStreamPlayer.shutdown()
 
-        // Real MP3 stream decoding end-to-end via JLayer and unified StreamOutput helper
-        val mp3FrameSize = 417 // MPEG-1 Layer III, 128 kbps, 44.1 kHz, stereo, no padding
-        val mp3Bytes = ByteArray(mp3FrameSize * 4)
-        for (f in 0 until 4) {
-            val base = f * mp3FrameSize
-            mp3Bytes[base] = 0xFF.toByte()
-            mp3Bytes[base + 1] = 0xFB.toByte()
-            mp3Bytes[base + 2] = 0x90.toByte()
-            mp3Bytes[base + 3] = 0x00.toByte()
-        }
-        val mp3BytesWritten = java.util.concurrent.atomic.AtomicInteger(0)
-        val mp3OpenedRates = java.util.concurrent.CopyOnWriteArrayList<Float>()
-        val mp3States = java.util.concurrent.CopyOnWriteArrayList<ParcelMusicState>()
-        val mp3StreamPlayer = ParcelMusicPlayer(
-            lineFactory = LineFactory { fmt, _ ->
-                mp3OpenedRates += fmt.sampleRate
-                object : PcmLine {
-                    override fun write(bytes: ByteArray, off: Int, len: Int): Int {
-                        mp3BytesWritten.addAndGet(len)
-                        return len
-                    }
-                    override fun drain() {}
-                    override fun stop() {}
-                    override fun close() {}
-                }
-            },
-            streamOpener = StreamOpener {
-                OpenedAudioStream(
-                    stream = java.io.ByteArrayInputStream(mp3Bytes),
-                    contentType = "audio/mpeg",
-                    stationName = "Linkpoint MP3 Radio",
+        // 5b. Native libmpg123 MP3 frame decode + MpegHeaderParser end-to-end check
+        val mpegFrame = ByteArray(417)
+        // Valid MPEG-1 Layer III 128kbps 44.1kHz stereo silent frame header (0xFF 0xFB 0x90 0x00)
+        mpegFrame[0] = 0xFF.toByte()
+        mpegFrame[1] = 0xFB.toByte()
+        mpegFrame[2] = 0x90.toByte()
+        mpegFrame[3] = 0x00.toByte()
+        val parsedHdr = MpegHeaderParser.findFirstFrame(mpegFrame, 0, mpegFrame.size)
+        val mp3NativeOk = parsedHdr != null &&
+            parsedHdr.sampleRate == 44100 &&
+            parsedHdr.channels == 2 &&
+            run {
+                val mp3Shorts = java.util.concurrent.atomic.AtomicInteger(0)
+                val mp3StreamBytes = mpegFrame + mpegFrame + mpegFrame
+                val mp3Player = ParcelMusicPlayer(
+                    sinkFactory = PcmStreamSinkFactory { _ ->
+                        object : PcmStreamSink {
+                            override fun enqueueStereoPcm(pcm: java.nio.ShortBuffer, sampleRate: Int) {
+                                mp3Shorts.addAndGet(pcm.remaining())
+                            }
+                            override fun setGain(gain: Float) {}
+                            override fun setPaused(paused: Boolean) {}
+                            override fun drain() {}
+                            override fun stop() {}
+                            override fun close() {}
+                        }
+                    },
+                    streamOpener = StreamOpener {
+                        OpenedAudioStream(
+                            stream = java.io.ByteArrayInputStream(mp3StreamBytes),
+                            contentType = "audio/mpeg",
+                            stationName = "Native MP3 Test",
+                        )
+                    },
+                    sleepFn = {},
                 )
-            },
-            sleepFn = {},
-        )
-        mp3StreamPlayer.onStateChanged = { snap -> mp3States += snap.state }
-        mp3StreamPlayer.setGain(0.5f)
-        mp3StreamPlayer.play("https://radio.example.org/live.mp3")
-        val mp3Deadline = System.currentTimeMillis() + 3_000
-        while (mp3StreamPlayer.activeWorkerCount > 0 && System.currentTimeMillis() < mp3Deadline) {
-            Thread.sleep(10)
-        }
-        check(
-            "parcel music: decodes MP3 stream via JLayer to PcmLine and enters PLAYING",
-            mp3BytesWritten.get() > 1_000 &&
-                mp3OpenedRates.any { kotlin.math.abs(it - 44100f) < 1f } &&
-                mp3States.contains(ParcelMusicState.PLAYING) &&
-                mp3StreamPlayer.activeWorkerCount == 0,
-        )
-        mp3StreamPlayer.shutdown()
+                mp3Player.play("https://radio.example.org/test.mp3")
+                val mp3Deadline = System.currentTimeMillis() + 3_000
+                while (mp3Player.activeWorkerCount > 0 && System.currentTimeMillis() < mp3Deadline) {
+                    Thread.sleep(10)
+                }
+                mp3Player.shutdown()
+                mp3Shorts.get() >= 1152 * 2
+            }
+        check("parcel music: native libmpg123 decodes real MPEG-1 Layer III frames into PcmStreamSink", mp3NativeOk)
 
         // 6. OpenAlSoundBackend category gain routing (AMBIENT vs SOUNDS vs UI + live refresh)
         val configuredGains = java.util.concurrent.CopyOnWriteArrayList<Float>()
@@ -36492,6 +36524,7 @@ object SelfTest {
                     SoundCategory.UI -> uiGainScale
                     SoundCategory.AMBIENT -> 0.25f
                     SoundCategory.SOUNDS -> 0.75f
+                    SoundCategory.PREVIEW -> 0.9f
                 }
             },
         )
@@ -36505,7 +36538,176 @@ object SelfTest {
                 kotlin.math.abs(updatedGains.first() - 0.2f) < 0.01f)
         catBackend.shutdown()
 
-        // 6b. OpenAlSoundBackend.playOneShotPcm: pre-scaled gain, non-colliding ephemeral IDs, and buffer cleanup
+        // 6b. OpenAlSoundBackend.playUiSound decodes outside synchronized(lock) and caches buffers in LRU
+        val uiDecodeEntered = java.util.concurrent.CountDownLatch(1)
+        val uiDecodeRelease = java.util.concurrent.CountDownLatch(1)
+        val uiDecodeCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val uiDeletedBuffers = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val uiFakeAl = object : OpenAlApi {
+            private var nextId = 1
+            override fun enumerateOutputDevices(): List<String> = listOf("FakeDevice")
+            override fun openDevice(deviceName: String?): Long = 1L
+            override fun createContext(device: Long): Long = 2L
+            override fun makeContextCurrent(device: Long, context: Long): Boolean = true
+            override fun destroyContext(context: Long) {}
+            override fun closeDevice(device: Long) {}
+            override fun genBuffer(): Int = nextId++
+            override fun deleteBuffer(buffer: Int) { uiDeletedBuffers += buffer }
+            override fun bufferDataFromStereoPcm(buffer: Int, stereoSamples: ShortArray, sampleRate: Int) {}
+            override fun genSource(): Int = nextId++
+            override fun deleteSource(source: Int) {}
+            override fun configureSource(source: Int, buffer: Int, loop: Boolean, gain: Float, posX: Float, posZ: Float) {}
+            override fun updateSourceGainPan(source: Int, gain: Float, posX: Float, posZ: Float) {}
+            override fun playSource(source: Int) {}
+            override fun stopSource(source: Int) {}
+            override fun detachBuffer(source: Int) {}
+            override fun isSourcePlaying(source: Int): Boolean = false
+        }
+        val uiCacheBackend = OpenAlSoundBackend(
+            fetcher = fakeFetcher,
+            decoder = VorbisDecoder {
+                uiDecodeCalls.incrementAndGet()
+                uiDecodeEntered.countDown()
+                uiDecodeRelease.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                DecodedPcm(44100, ShortArray(256) { 1000 })
+            },
+            al = uiFakeAl,
+        )
+        val uiPayload = byteArrayOf(7, 8, 9, 10)
+        val uiPlayThread = Thread { uiCacheBackend.playUiSound(uiPayload, gain = 0.8f) }
+        uiPlayThread.start()
+        val enteredDecode = uiDecodeEntered.await(2, java.util.concurrent.TimeUnit.SECONDS)
+        // While decoder is blocked, calling activeCount/cachedBufferCount must acquire lock immediately (no deadlock).
+        val lockResponsiveWhileDecoding = enteredDecode && uiCacheBackend.activeCount >= 0 && uiCacheBackend.cachedBufferCount == 0
+        uiDecodeRelease.countDown()
+        uiPlayThread.join(2_000)
+        val cachedAfterFirst = uiCacheBackend.cachedBufferCount
+        // Second call with same payload must hit bufferCache without calling decoder again or deleting buffer.
+        uiCacheBackend.playUiSound(uiPayload, gain = 0.8f)
+        check("sound backend: playUiSound decodes outside lock and reuses LRU cached OpenAL buffer",
+            lockResponsiveWhileDecoding &&
+                uiDecodeCalls.get() == 1 &&
+                cachedAfterFirst == 1 &&
+                uiCacheBackend.cachedBufferCount == 1 &&
+                uiDeletedBuffers.isEmpty())
+        uiCacheBackend.shutdown()
+
+        // 6c. OpenAlSoundBackend.openStream: reusable streaming buffers, native AL_GAIN, pause/resume, preview channel
+        val streamQueued = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val streamGains = java.util.concurrent.CopyOnWriteArrayList<Float>()
+        var streamPausedCount = 0
+        var streamPlayedCount = 0
+        val streamFakeAl = object : OpenAlApi {
+            private var nextId = 1
+            private val q = ArrayDeque<Int>()
+            override fun enumerateOutputDevices(): List<String> = listOf("FakeDevice")
+            override fun openDevice(deviceName: String?): Long = 1L
+            override fun createContext(device: Long): Long = 2L
+            override fun makeContextCurrent(device: Long, context: Long): Boolean = true
+            override fun destroyContext(context: Long) {}
+            override fun closeDevice(device: Long) {}
+            override fun genBuffer(): Int = nextId++
+            override fun deleteBuffer(buffer: Int) {}
+            override fun bufferDataFromStereoPcm(buffer: Int, stereoSamples: ShortArray, sampleRate: Int) {}
+            override fun bufferDataStereo16(buffer: Int, stereoSamples: java.nio.ShortBuffer, sampleRate: Int) {}
+            override fun genSource(): Int = nextId++
+            override fun deleteSource(source: Int) {}
+            override fun configureSource(source: Int, buffer: Int, loop: Boolean, gain: Float, posX: Float, posZ: Float) {
+                streamGains += gain
+            }
+            override fun configureStreamingSource(source: Int, gain: Float) {
+                streamGains += gain
+            }
+            override fun updateSourceGainPan(source: Int, gain: Float, posX: Float, posZ: Float) {
+                streamGains += gain
+            }
+            override fun setSourceGain(source: Int, gain: Float) {
+                streamGains += gain
+            }
+            override fun playSource(source: Int) { streamPlayedCount++ }
+            override fun pauseSource(source: Int) { streamPausedCount++ }
+            override fun stopSource(source: Int) {}
+            override fun detachBuffer(source: Int) { q.clear() }
+            override fun isSourcePlaying(source: Int): Boolean = q.isNotEmpty()
+            override fun sourceQueueBuffer(source: Int, buffer: Int) { q.addLast(buffer); streamQueued += buffer }
+            override fun sourceUnqueueBuffer(source: Int): Int = if (q.isEmpty()) 0 else q.removeFirst()
+            override fun getSourceBuffersQueued(source: Int): Int = q.size
+            override fun getSourceBuffersProcessed(source: Int): Int = if (q.isNotEmpty()) 1 else 0
+        }
+        val streamBackend = OpenAlSoundBackend(
+            fetcher = fakeFetcher,
+            decoder = VorbisDecoder { DecodedPcm(44100, ShortArray(512) { 1000 }) },
+            al = streamFakeAl,
+        )
+        val streamSink = streamBackend.openStream(initialGain = 0.6f, bufferCount = 4)
+        val pcmBuf = java.nio.ShortBuffer.allocate(512)
+        streamSink?.enqueueStereoPcm(pcmBuf, 44100)
+        streamSink?.setGain(0.25f)
+        streamSink?.setPaused(true)
+        streamSink?.setPaused(false)
+        streamSink?.close()
+        val previewHandle = streamBackend.playPreviewPcm(DecodedPcm(44100, ShortArray(512) { 1000 }), gain = 0.7f)
+        streamBackend.stopPreview(previewHandle)
+        check("sound backend: openStream queues buffers with native AL_GAIN/pause and playPreviewPcm uses OpenAL Soft",
+            streamSink != null &&
+                streamQueued.isNotEmpty() &&
+                streamGains.any { kotlin.math.abs(it - 0.6f) < 0.01f } &&
+                streamGains.any { kotlin.math.abs(it - 0.25f) < 0.01f } &&
+                streamPausedCount == 1 &&
+                streamPlayedCount >= 2 &&
+                previewHandle != 0)
+        streamBackend.shutdown()
+
+        // 6d. OpenAlStreamMediaBackend: plays natively without VLC; falls back only on AAC/HLS when available; never concurrent
+        var fallbackPlayCount = 0
+        var fallbackStopCount = 0
+        val fakeFallback = object : StreamMediaBackend {
+            override val isAvailable: Boolean = true
+            override val unavailableMessage: String? = null
+            override fun play(url: String, volume: Int, muted: Boolean, loop: Boolean, videoHwnd: Long): Boolean {
+                fallbackPlayCount++
+                return true
+            }
+            override fun setPaused(paused: Boolean) {}
+            override fun stop() { fallbackStopCount++ }
+            override fun setVolume(volume: Int) {}
+            override fun setMuted(muted: Boolean) {}
+            override fun seekMs(positionMs: Long) {}
+            override fun currentMeta(): StreamMeta = StreamMeta()
+            override fun isStreamEndedOrError(): Boolean = false
+            override fun release() { stop() }
+        }
+        val unifiedNoVlc = OpenAlStreamMediaBackend(
+            sinkFactory = noopSinkFactory,
+            streamOpener = StreamOpener {
+                OpenedAudioStream(
+                    stream = java.io.ByteArrayInputStream(realOggBytes),
+                    contentType = "application/ogg",
+                )
+            },
+            fallbackAvailable = { false },
+            fallbackBackendFactory = { fakeFallback },
+        )
+        val hlsDenied = !unifiedNoVlc.play("https://stream.example.org/live.m3u8", volume = 80, muted = false)
+        val hlsErrorMsg = unifiedNoVlc.unavailableMessage ?: ""
+        unifiedNoVlc.release()
+
+        val unifiedWithVlc = OpenAlStreamMediaBackend(
+            sinkFactory = noopSinkFactory,
+            fallbackAvailable = { true },
+            fallbackBackendFactory = { fakeFallback },
+        )
+        val hlsFallbackOk = unifiedWithVlc.play("https://stream.example.org/live.m3u8", volume = 80, muted = false) && unifiedWithVlc.isUsingFallback
+        unifiedWithVlc.stop()
+        unifiedWithVlc.release()
+        check("parcel media backend: HLS requires optional fallback, reports clear error without VLC, delegates when available",
+            hlsDenied &&
+                hlsErrorMsg.contains("VLC", ignoreCase = true) &&
+                hlsFallbackOk &&
+                fallbackPlayCount == 1 &&
+                fallbackStopCount >= 1)
+
+        // 6e. OpenAlSoundBackend.playOneShotPcm: pre-scaled gain, non-colliding ephemeral IDs, and ephemeral buffer cleanup
         var oneShotPlaying = true
         val oneShotConfigured = java.util.concurrent.CopyOnWriteArrayList<Float>()
         val oneShotDeletedBuffers = java.util.concurrent.CopyOnWriteArrayList<Int>()
@@ -36559,7 +36761,8 @@ object SelfTest {
                 kotlin.math.abs(oneShotConfigured[0] - 0.6f) < 0.01f &&
                 kotlin.math.abs(oneShotConfigured[1] - 0.25f) < 0.01f &&
                 oneShotBackend.activeCount == 0 &&
-                oneShotDeletedBuffers.size == 2 &&
+                oneShotDeletedBuffers.size == 1 &&
+                oneShotBackend.cachedBufferCount == 1 &&
                 oneShotFinished.isEmpty(),
         )
         oneShotBackend.shutdown()
