@@ -229,14 +229,19 @@ class SceneRenderer(
     private var terrainGpu: GpuMesh? = null
     private var terrainCompTex = 0
     private var terrainBuiltVersion = -1
+    private var terrainRequestedVersion = -1
     private var terrainBuiltAt = 0L
     private var terrainDetailIds: List<Uuid> = emptyList()
+    private val terrainBuilder = AsyncTerrainBuilder()
     private val layerFallbackTex = HashMap<Int, Int>()
     private var waterGpu: GpuMesh? = null
     private var glReady = false
     /** Whether the OpenGL shader programs initialized cleanly in [init]. */
     val isGlReady: Boolean get() = glReady
     private var useVao = false
+    private val faceStateCache = FaceGlStateCache()
+    private var meshVertexBuf: FloatBuffer? = null
+    private var meshIndexBuf: IntBuffer? = null
 
     // ---- Reusable per-frame off-heap buffers, math scratch, and draw buckets ----
     private val lightPosBuf: FloatBuffer = BufferUtils.createFloatBuffer(MAX_LOCAL_LIGHTS * 3)
@@ -251,12 +256,18 @@ class SceneRenderer(
     private val scratchNormal = FloatArray(9)
     private val scratchHudItemModel = FloatArray(16)
     private val scratchHudCombined = FloatArray(16)
+    private val scratchSunDirDouble = DoubleArray(3)
     private val scratchSunScreen = FloatArray(3)
+    private class FaceTextureLookup(var texId: Int = 0, var hasAlpha: Boolean = false)
+    private val scratchFaceTexLookup = FaceTextureLookup()
 
     // ---- scene snapshot ----
     private class Item(val obj: SimObject, val pos: Vec3, val rot: Quat)
     private var items: List<Item> = emptyList()
     private var itemsVersion = -1L
+    private var cachedItemsByLocalId: Map<Long, Item> = emptyMap()
+    private var cachedItemsByLocalIdVersion = Long.MIN_VALUE
+    private var lastStatsFormattedAtMs = Long.MIN_VALUE
 
     // ---- Killer Frost water prims (mirror cycle 85) ----
     /**
@@ -1468,9 +1479,10 @@ class SceneRenderer(
     private class GpuMesh(
         val vao: Int,
         val vbo: Int,
-        val nbo: Int,
-        val uvbo: Int,
-        val cbo: Int,
+        val strideBytes: Int,
+        val normOffsetBytes: Int,
+        val uvOffsetBytes: Int,
+        val compOffsetBytes: Int,
         val ibo: Int,
         val indexCount: Int,
         val jbo: Int = 0,
@@ -1503,6 +1515,9 @@ class SceneRenderer(
         frameActiveFaces.clear()
         geometryUploadsThisFrame = 0
         texStore.clear(); layerFallbackTex.clear(); uploadBuf = null
+        meshVertexBuf = null; meshIndexBuf = null
+        faceStateCache.reset()
+        lastStatsFormattedAtMs = Long.MIN_VALUE
         // Object-media textures die with the context too (never delete dead handles).
         mediaGlTex.clear(); mediaRegistry.clear()
         // Reflections cubemap (mirror cycle 93, D93-6): forget dead context handle.
@@ -1514,13 +1529,16 @@ class SceneRenderer(
         instancedEffects.resetOnContextRebuild()
         waterPrimGpu.clear(); waterPrimGpuPositions.clear()
         waterPrimWallGpu.clear(); waterPrimWallGpuPositions.clear()
-        terrainGpu = null; terrainCompTex = 0; terrainBuiltVersion = -1; waterGpu = null
+        terrainBuilder.reset()
+        terrainGpu = null; terrainCompTex = 0; terrainBuiltVersion = -1; terrainRequestedVersion = -1
+        terrainBuiltAt = 0L; waterGpu = null
         vaoId = 0; boneUbo = 0
         useVao = runCatching { GL.getCapabilities().OpenGL30 }.getOrDefault(false)
 
         // OpenGL 3.3 Core requires a bound VAO for all vertex array state and draw calls.
         vaoId = GL30.glGenVertexArrays()
         GL30.glBindVertexArray(vaoId)
+        faceStateCache.onExternalVaoBind(vaoId)
 
         // Bone matrix-palette UBO for GPU-skinned avatars and Animesh.
         boneUbo = GL15.glGenBuffers()
@@ -1591,6 +1609,10 @@ class SceneRenderer(
 
     /** Clean teardown on the OpenGL render thread while the context is still current. */
     fun destroy() {
+        terrainBuilder.shutdown()
+        terrainBuiltVersion = -1
+        terrainRequestedVersion = -1
+        terrainBuiltAt = 0L
         primCache.destroyAll { deleteMesh(it.gpu) }
         primDetailCache.clear()
         geometryStore.destroy()
@@ -1621,6 +1643,12 @@ class SceneRenderer(
         litProg = 0; riggedLitProg = 0; terrainProg = 0; toneMapProg = 0
         shadowMaskedProg = 0; shadowRiggedMaskedProg = 0; particleProg = 0; grassProg = 0
         uploadBuf = null
+        meshVertexBuf = null
+        meshIndexBuf = null
+        faceStateCache.reset()
+        cachedItemsByLocalId = emptyMap()
+        cachedItemsByLocalIdVersion = Long.MIN_VALUE
+        lastStatsFormattedAtMs = Long.MIN_VALUE
         glReady = false
     }
 
@@ -2111,7 +2139,10 @@ class SceneRenderer(
         )
         if (!forceRender && !PcAdaptiveVSyncController.shouldRenderFrame(frameNowNs, lastRenderedFrameNanos, decision)) return
         lastRenderedFrameNanos = frameNowNs
-        if (vaoId != 0) GL30.glBindVertexArray(vaoId)
+        if (vaoId != 0) {
+            GL30.glBindVertexArray(vaoId)
+            faceStateCache.onExternalVaoBind(vaoId)
+        }
         frameActiveFaces.clear()
         // Region-change / teleport geometry trim: release inactive cached meshes immediately.
         val currentRegionName = session.region.value?.name
@@ -2226,7 +2257,15 @@ class SceneRenderer(
         // the same sky either way, no pop). `destroyRetired` runs after
         // the binds: the retired id is only deleted once the new id is
         // recorded in every consumer's state, and the draws read that state.
-        reflectionsManager.update(env, System.nanoTime(), LwjglCubemapGl)
+        val activeReflectionsConsumer = hasActiveReflectionsConsumer(
+            hasRegionWater = waterGpu != null || session.heightmap.patchCount > 0,
+        )
+        reflectionsManager.update(
+            env,
+            System.nanoTime(),
+            LwjglCubemapGl,
+            hasActiveConsumer = activeReflectionsConsumer,
+        )
         syncWaterPrimEnvironmentMap(reflectionsManager.reflections)
         syncRegionWaterEnvironmentMap(reflectionsManager.reflections)
         // Screen-space refraction (mirror cycle 118): the trunk's
@@ -2399,8 +2438,24 @@ class SceneRenderer(
         // End-of-frame deferred retirement of evicted LRU geometry buffers on the GL render thread.
         sweepRetiredGeometry()
 
+        val statsNowMs = System.currentTimeMillis()
+        if (shouldRefreshStats(statsNowMs)) {
+            lastStatsFormattedAtMs = statsNowMs
+            lastStats = formatStatsLine(session)
+        }
+    }
+
+    internal fun shouldRefreshStats(nowMs: Long): Boolean =
+        lastStats.isEmpty() || lastStatsFormattedAtMs == Long.MIN_VALUE || nowMs - lastStatsFormattedAtMs >= STATS_REFRESH_MS
+
+    internal fun markStatsRefreshedForTest(nowMs: Long, stats: String) {
+        lastStatsFormattedAtMs = nowMs
+        lastStats = stats
+    }
+
+    private fun formatStatsLine(session: ViewerSession): String {
         val regionName = session.region.value?.name ?: "…"
-        lastStats = "Region $regionName — ${items.size} objects in view set" +
+        return "Region $regionName — ${items.size} objects in view set" +
             (if (skippedByCap > 0) " ($skippedByCap beyond the draw cap)" else "") +
             (if (skippedHidden > 0) " ($skippedHidden hidden: derendered/blacklisted)" else "") +
             (if (lightObjects > 0) ", $lightObjects carry a light block" else "") +
@@ -2799,6 +2854,7 @@ class SceneRenderer(
         val aspect = (width.toFloat() / height.toFloat()).coerceAtLeast(0.1f)
 
         GL20.glUseProgram(litProg)
+        faceStateCache.invalidateUniforms()
         setMatrix(litU, "uView", Mat4.identity())
         setMatrix(litU, "uProj", Hud.orthoProjection(aspect))
         setLitLighting(sun, sunColor, ambient, horizon, Vec3.ZERO)
@@ -2835,6 +2891,7 @@ class SceneRenderer(
                 pass++
             }
         }
+        unbindMeshVao()
         GL20.glUseProgram(0)
     }
 
@@ -2916,28 +2973,37 @@ class SceneRenderer(
     ) {
         val hm = session.heightmap
         if (hm.patchCount == 0) return
+        // Upload any completed background terrain build on the OpenGL render thread.
+        terrainBuilder.pollCompleted()?.let { built ->
+            terrainGpu?.let { deleteMesh(it) }
+            terrainGpu = uploadTerrainMesh(built.mesh)
+            if (terrainCompTex != 0) { GL11.glDeleteTextures(terrainCompTex); terrainCompTex = 0 }
+            if (built.compositionBytes != null) {
+                terrainCompTex = uploadRawTexture(
+                    HeightmapSize, HeightmapSize,
+                    built.compositionBytes, singleChannel = true,
+                )
+            }
+            terrainDetailIds = built.detailTextureIds
+            terrainBuiltVersion = built.version
+        }
         val now = System.currentTimeMillis()
-        if (hm.version != terrainBuiltVersion && now - terrainBuiltAt >= TERRAIN_REBUILD_MS) {
-            terrainBuiltVersion = hm.version
+        if (hm.version != terrainRequestedVersion && now - terrainBuiltAt >= TERRAIN_REBUILD_MS) {
+            terrainRequestedVersion = hm.version
             terrainBuiltAt = now
             val heights = synchronized(hm) { hm.heights.copyOf() }
             val terrainInfo = session.region.value?.terrain
-            val composition = if (terrainInfo != null && terrainInfo.startHeights.size == 4 && terrainInfo.heightRanges.size == 4) {
-                runCatching {
-                    TerrainComposition.compose(heights, HeightmapSize, TerrainComposition.Params(terrainInfo.startHeights, terrainInfo.heightRanges))
-                }.getOrNull()
-            } else null
-            val mesh = TerrainMeshBuilder.build(heights, HeightmapSize, TERRAIN_STRIDE, composition)
-            terrainGpu?.let { deleteMesh(it) }
-            terrainGpu = uploadTerrainMesh(mesh)
-            if (terrainCompTex != 0) { GL11.glDeleteTextures(terrainCompTex); terrainCompTex = 0 }
-            if (composition != null) {
-                terrainCompTex = uploadRawTexture(
-                    HeightmapSize, HeightmapSize,
-                    TerrainComposition.toBytes(composition), singleChannel = true,
-                )
-            }
-            terrainDetailIds = terrainInfo?.detailTextureIds ?: emptyList()
+            terrainBuilder.submit(
+                TerrainBuildRequest(
+                    version = hm.version,
+                    heights = heights,
+                    size = HeightmapSize,
+                    stride = TERRAIN_STRIDE,
+                    startHeights = terrainInfo?.startHeights?.copyOf(),
+                    heightRanges = terrainInfo?.heightRanges?.copyOf(),
+                    detailTextureIds = terrainInfo?.detailTextureIds?.toList() ?: emptyList(),
+                ),
+            )
         }
         val gpu = terrainGpu ?: return
         GL20.glUseProgram(terrainProg)
@@ -2969,8 +3035,7 @@ class SceneRenderer(
         for (layer in 0..3) {
             val id = terrainDetailIds.getOrNull(layer)
             val tex = if (id != null) {
-                textureRequest(id)
-                glTexture(id, srgb = true) ?: layerFallback(layer)
+                resolveOrRequestGlTexture(id, srgb = true) ?: layerFallback(layer)
             } else layerFallback(layer)
             bindTexture(layer, tex)
             GL20.glUniform1i(terU["uTex$layer"] ?: -1, layer)
@@ -2978,6 +3043,7 @@ class SceneRenderer(
             GL20.glUniform1i(terU["uMrTex$layer"] ?: -1, 6 + layer)
         }
         drawMesh(gpu, posLoc = terPos, normLoc = terNorm, uvLoc = -1, compLoc = terComp)
+        unbindMeshVao()
         GL20.glUseProgram(0)
     }
 
@@ -3008,6 +3074,17 @@ class SceneRenderer(
      * consumes [waterPrimEnvMap] is F91-2; until it lands this records
      * the decision without touching any program state.
      */
+    /**
+     * True when at least one active shader consumer binds the reflections
+     * cubemap sampler (F91-2: `uEnvironmentMap` / `uUseEnvironmentMap`).
+     * While F91-2 is not yet wired into [syncWaterPrimEnvironmentMap] or
+     * [syncRegionWaterEnvironmentMap], [litU] has no `uEnvironmentMap`
+     * uniform, so cubemap rebuilds are skipped until a live sampler binds it.
+     */
+    internal fun hasActiveReflectionsConsumer(hasRegionWater: Boolean = waterGpu != null): Boolean =
+        (litU["uEnvironmentMap"] ?: -1) >= 0 &&
+            (waterPrimFootprints.isNotEmpty() || hasRegionWater)
+
     private fun syncWaterPrimEnvironmentMap(textureId: Int?) {
         val bind = primWaterEnvBind.bind(textureId)
         if (bind.changed) {
@@ -3250,7 +3327,7 @@ class SceneRenderer(
         // here rather than relying on the object passes' values.
         val underwater = WaterFog.cameraUnderWater(eye.z.toDouble(), z.toDouble())
         val rough = WaterGlint.glintRoughness(water.blurMultiplier)
-        val spec = WaterGlint.waterSpecular(sunColor, sun.map { it.toDouble() }.toDoubleArray())
+        val spec = WaterGlint.waterSpecular(sunColor, copySunDirDouble(sun))
         GL20.glUniform1f(litU["uUseWaterGlint"] ?: -1, 1f)
         GL20.glUniform1f(litU["uGlintRoughness"] ?: -1, rough.toFloat())
         GL20.glUniform3f(litU["uGlintSpecular"] ?: -1, spec[0].toFloat(), spec[1].toFloat(), spec[2].toFloat())
@@ -3272,6 +3349,7 @@ class SceneRenderer(
         GL20.glUniformMatrix3fv(litU["uNormalMat"] ?: -1, false, Mat4.normalMatrix(Mat4.translation(Vec3(128f, 128f, z))))
         GL20.glUniform4f(litU["uColor"] ?: -1, water.fogColor[0].toFloat(), water.fogColor[1].toFloat(), water.fogColor[2].toFloat(), 0.78f)
         drawUntexturedDoubleSidedMesh(gpu)
+        unbindMeshVao()
         GL20.glUseProgram(0)
     }
 
@@ -3395,7 +3473,8 @@ class SceneRenderer(
         // transform per prim, built once per frame — the parity test
         // needs the current world position/rotation/scale, and the plan
         // cache never re-plans on movement (D92-3).
-        val itemsByLocalId = items.associateBy { it.obj.localId }
+        val itemsByLocalId = itemsByLocalId()
+        val sunDouble = copySunDirDouble(sun)
         for ((localId, geometry) in waterPrimFootprints) {
             val plan = waterPrimPlans.planFor(localId) as? WaterPrimRender.Plan.Water ?: continue
             if (geometry.indexCount == 0) continue
@@ -3458,7 +3537,7 @@ class SceneRenderer(
             )
             waterPrimWind[localId] = wind
             val rough = WaterGlint.glintRoughness(p.blurMultiplier.toDouble())
-            val spec = WaterGlint.waterSpecular(sunColor, sun.map { it.toDouble() }.toDoubleArray())
+            val spec = WaterGlint.waterSpecular(sunColor, sunDouble)
             GL20.glUniform1f(litU["uUseWaterGlint"] ?: -1, 1f)
             GL20.glUniform1f(litU["uGlintRoughness"] ?: -1, rough.toFloat())
             GL20.glUniform3f(litU["uGlintSpecular"] ?: -1, spec[0].toFloat(), spec[1].toFloat(), spec[2].toFloat())
@@ -3546,8 +3625,7 @@ class SceneRenderer(
             } else {
                 GL20.glUniform1f(litU["uUseRefraction"] ?: -1, 0f)
             }
-            textureRequest(p.normalMapId)
-            val normalTex = glTexture(p.normalMapId)
+            val normalTex = resolveOrRequestGlTexture(p.normalMapId)
             if (normalTex != null) {
                 bindTexture(2, normalTex)
                 GL20.glUniform1i(litU["uNormalMap"] ?: -1, 2)
@@ -3639,6 +3717,7 @@ class SceneRenderer(
             wallsDrawn++
         }
         waterPrimWallsDrawnCount = wallsDrawn
+        unbindMeshVao()
         GL20.glUseProgram(0)
         waterPrimDrawnCount = drawn
     }
@@ -3748,6 +3827,7 @@ class SceneRenderer(
         transparent: Boolean, water: Water, waterHeight: Float,
     ) {
         GL20.glUseProgram(litProg)
+        faceStateCache.invalidateUniforms()
         setMatrix(litU, "uView", view)
         setMatrix(litU, "uProj", proj)
         setLitLighting(sun, sunColor, ambient, fog, eye)
@@ -3818,6 +3898,7 @@ class SceneRenderer(
                 }
             }
         }
+        unbindMeshVao()
         GL20.glUseProgram(0)
     }
 
@@ -4011,14 +4092,18 @@ class SceneRenderer(
             val allRigged = faces.all { it.gpu.jbo != 0 && it.gpu.wbo != 0 }
             val anyCpuRequired = faces.any { gf ->
                 val app = o.textures?.face(gf.faceIndex)
-                val col = app?.color ?: floatArrayOf(0.78f, 0.78f, 0.78f, 1f)
-                val td = if (app != null && app.hasTexture) texturePeek(app.textureId) else null
+                val col = app?.color ?: DEFAULT_FACE_COLOR
+                val texHasAlpha = if (app != null && app.hasTexture) {
+                    texStore.hasAlpha(app.textureId) ?: (texturePeek(app.textureId)?.hasAlpha == true)
+                } else {
+                    false
+                }
                 PcRenderOptimization.faceRequiresCpuSkinning(
                     fullbright = app?.fullbright == true,
                     alpha = col[3],
                     isInvisible = col[3] <= 0.01f,
                     isBom = false,
-                    textureHasAlpha = td?.hasAlpha == true,
+                    textureHasAlpha = texHasAlpha,
                     textureFullyTransparent = false,
                 )
             }
@@ -4033,7 +4118,9 @@ class SceneRenderer(
             )
             if (useGpuSkinning) {
                 uploadBonePalette(boneCount)
+                unbindMeshVao()
                 GL20.glUseProgram(riggedLitProg)
+                faceStateCache.invalidateUniforms()
                 setMatrix(riggedLitU, "uView", view)
                 setMatrix(riggedLitU, "uProj", proj)
                 setLitLighting(sun, sunColor, ambient, fog, eye, u = riggedLitU)
@@ -4041,7 +4128,9 @@ class SceneRenderer(
                 setMatrix(riggedLitU, "uModel", modelArr)
                 GL20.glUniformMatrix3fv(riggedLitU["uNormalMat"] ?: -1, false, scratchNormal)
                 drawFacesWithProgram(o, faces, transparent, riggedLitU, riggedPos, riggedNorm, riggedUv, riggedJoints, riggedWeights)
+                unbindMeshVao()
                 GL20.glUseProgram(litProg)
+                faceStateCache.invalidateUniforms()
                 return
             } else {
                 // CPU skinning fallback for alpha/fullbright/partially-rigged Animesh faces.
@@ -4110,46 +4199,77 @@ class SceneRenderer(
         weightsLoc: Int,
     ) {
         val appearance = o.textures?.face(faceIndex)
-        val rawColor = appearance?.color ?: floatArrayOf(0.78f, 0.78f, 0.78f, 1f)
+        val rawColor = appearance?.color ?: DEFAULT_FACE_COLOR
         val color = if (linearOutputActive) PcGl33Pipeline.linearizeColorRgba(rawColor) else rawColor
-        var texData: TextureData? = null
+        var texHasAlpha = false
         var texId = 0
         val mediaTexId = mediaGlTextureForFace(o, faceIndex)
         if (mediaTexId != null) {
             texId = mediaTexId
         } else if (appearance != null && appearance.hasTexture) {
-            textureRequest(appearance.textureId)
-            texData = texturePeek(appearance.textureId)
-            if (texData != null) texId = glTexture(appearance.textureId, srgb = true) ?: 0
+            resolveFaceTexture(appearance.textureId, srgb = true, out = scratchFaceTexLookup)
+            texId = scratchFaceTexLookup.texId
+            texHasAlpha = scratchFaceTexLookup.hasAlpha
         }
-        val isTransparent = rawColor[3] < 0.999f || (texData?.hasAlpha == true) || mediaTexId != null
+        val isTransparent = rawColor[3] < 0.999f || texHasAlpha || mediaTexId != null
         if (isTransparent != transparent) return
-        GL20.glUniform4f(u["uColor"] ?: -1, color[0], color[1], color[2], color[3])
-        GL20.glUniform1f(u["uFullbright"] ?: -1, if (appearance?.fullbright == true) 1f else 0f)
+        if (faceStateCache.needsColor(color[0], color[1], color[2], color[3])) {
+            GL20.glUniform4f(u["uColor"] ?: -1, color[0], color[1], color[2], color[3])
+        }
+        val fb = if (appearance?.fullbright == true) 1f else 0f
+        if (faceStateCache.needsFullbright(fb)) {
+            GL20.glUniform1f(u["uFullbright"] ?: -1, fb)
+        }
         val pbr = PcGl33Pipeline.resolveLegacyDielectricPbr(appearance)
-        GL20.glUniform3f(u["uPbrParams"] ?: -1, pbr.roughness, pbr.metallic, pbr.envIntensity)
+        if (faceStateCache.needsPbrParams(pbr.roughness, pbr.metallic, pbr.envIntensity)) {
+            GL20.glUniform3f(u["uPbrParams"] ?: -1, pbr.roughness, pbr.metallic, pbr.envIntensity)
+        }
         val glow = appearance?.glow ?: 0f
         val emissive = glowEmissiveAdditive(color, glow)
-        GL20.glUniform3f(u["uEmissive"] ?: -1, emissive[0], emissive[1], emissive[2])
+        if (faceStateCache.needsEmissive(emissive[0], emissive[1], emissive[2])) {
+            GL20.glUniform3f(u["uEmissive"] ?: -1, emissive[0], emissive[1], emissive[2])
+        }
         if (texId != 0) {
-            bindTexture(0, texId)
-            GL20.glUniform1f(u["uUseTex"] ?: -1, 1f)
+            if (faceStateCache.needsTexUnit0(texId)) {
+                bindTexture(0, texId)
+            }
+            if (faceStateCache.needsUseTex(1f)) {
+                GL20.glUniform1f(u["uUseTex"] ?: -1, 1f)
+            }
             if (appearance != null) {
-                GL20.glUniform4f(
-                    u["uUvT"] ?: -1,
-                    appearance.repeatU, appearance.repeatV, appearance.offsetU, appearance.offsetV,
-                )
+                if (faceStateCache.needsUvT(appearance.repeatU, appearance.repeatV, appearance.offsetU, appearance.offsetV)) {
+                    GL20.glUniform4f(
+                        u["uUvT"] ?: -1,
+                        appearance.repeatU, appearance.repeatV, appearance.offsetU, appearance.offsetV,
+                    )
+                }
                 val rot = appearance.rotation
-                GL20.glUniform2f(u["uUvRot"] ?: -1, kotlin.math.cos(rot), kotlin.math.sin(rot))
+                val cosRot = kotlin.math.cos(rot)
+                val sinRot = kotlin.math.sin(rot)
+                if (faceStateCache.needsUvRot(cosRot, sinRot)) {
+                    GL20.glUniform2f(u["uUvRot"] ?: -1, cosRot, sinRot)
+                }
             } else {
-                GL20.glUniform4f(u["uUvT"] ?: -1, 1f, 1f, 0f, 0f)
-                GL20.glUniform2f(u["uUvRot"] ?: -1, 1f, 0f)
+                if (faceStateCache.needsUvT(1f, 1f, 0f, 0f)) {
+                    GL20.glUniform4f(u["uUvT"] ?: -1, 1f, 1f, 0f, 0f)
+                }
+                if (faceStateCache.needsUvRot(1f, 0f)) {
+                    GL20.glUniform2f(u["uUvRot"] ?: -1, 1f, 0f)
+                }
             }
         } else {
-            bindTexture(0, whiteTex)
-            GL20.glUniform1f(u["uUseTex"] ?: -1, 0f)
-            GL20.glUniform4f(u["uUvT"] ?: -1, 1f, 1f, 0f, 0f)
-            GL20.glUniform2f(u["uUvRot"] ?: -1, 1f, 0f)
+            if (faceStateCache.needsTexUnit0(whiteTex)) {
+                bindTexture(0, whiteTex)
+            }
+            if (faceStateCache.needsUseTex(0f)) {
+                GL20.glUniform1f(u["uUseTex"] ?: -1, 0f)
+            }
+            if (faceStateCache.needsUvT(1f, 1f, 0f, 0f)) {
+                GL20.glUniform4f(u["uUvT"] ?: -1, 1f, 1f, 0f, 0f)
+            }
+            if (faceStateCache.needsUvRot(1f, 0f)) {
+                GL20.glUniform2f(u["uUvRot"] ?: -1, 1f, 0f)
+            }
         }
         drawMesh(gpu, posLoc = posLoc, normLoc = normLoc, uvLoc = uvLoc, compLoc = -1, jointsLoc = jointsLoc, weightsLoc = weightsLoc)
     }
@@ -4409,6 +4529,7 @@ class SceneRenderer(
             }
             casters++
         }
+        unbindMeshVao()
         GL20.glUseProgram(0)
         shadowTarget.endPass()
         shadowPassActive = true
@@ -4508,8 +4629,7 @@ class SceneRenderer(
             eye = eye,
             linearOutput = if (linearOutputActive) 1f else 0f,
             bindTextureForSpecies = { texId ->
-                textureRequest(texId)
-                glTexture(texId, srgb = true) ?: whiteTex
+                resolveOrRequestGlTexture(texId, srgb = true) ?: whiteTex
             },
         )
     }
@@ -4552,8 +4672,7 @@ class SceneRenderer(
             camUp = camUp,
             linearOutput = if (linearOutputActive) 1f else 0f,
             bindTextureForSprite = { texId ->
-                textureRequest(texId)
-                glTexture(texId, srgb = true) ?: whiteTex
+                resolveOrRequestGlTexture(texId, srgb = true) ?: whiteTex
             },
         )
     }
@@ -4575,13 +4694,27 @@ class SceneRenderer(
         setMatrix(litU, "uModel", model)
         Mat4.writeNormalMatrix(model, scratchNormal)
         GL20.glUniformMatrix3fv(litU["uNormalMat"] ?: -1, false, scratchNormal)
-        GL20.glUniform4f(litU["uColor"] ?: -1, color[0], color[1], color[2], color[3])
-        GL20.glUniform1f(litU["uUseTex"] ?: -1, 0f)
-        GL20.glUniform1f(litU["uFullbright"] ?: -1, 0f)
-        GL20.glUniform3f(litU["uEmissive"] ?: -1, 0f, 0f, 0f)
-        GL20.glUniform4f(litU["uUvT"] ?: -1, 1f, 1f, 0f, 0f)
-        GL20.glUniform2f(litU["uUvRot"] ?: -1, 1f, 0f)
-        bindTexture(0, whiteTex)
+        if (faceStateCache.needsColor(color[0], color[1], color[2], color[3])) {
+            GL20.glUniform4f(litU["uColor"] ?: -1, color[0], color[1], color[2], color[3])
+        }
+        if (faceStateCache.needsUseTex(0f)) {
+            GL20.glUniform1f(litU["uUseTex"] ?: -1, 0f)
+        }
+        if (faceStateCache.needsFullbright(0f)) {
+            GL20.glUniform1f(litU["uFullbright"] ?: -1, 0f)
+        }
+        if (faceStateCache.needsEmissive(0f, 0f, 0f)) {
+            GL20.glUniform3f(litU["uEmissive"] ?: -1, 0f, 0f, 0f)
+        }
+        if (faceStateCache.needsUvT(1f, 1f, 0f, 0f)) {
+            GL20.glUniform4f(litU["uUvT"] ?: -1, 1f, 1f, 0f, 0f)
+        }
+        if (faceStateCache.needsUvRot(1f, 0f)) {
+            GL20.glUniform2f(litU["uUvRot"] ?: -1, 1f, 0f)
+        }
+        if (faceStateCache.needsTexUnit0(whiteTex)) {
+            bindTexture(0, whiteTex)
+        }
         for (gf in faces) drawMesh(gf.gpu, posLoc = litPos, normLoc = litNorm, uvLoc = litUv, compLoc = -1)
     }
 
@@ -4664,6 +4797,71 @@ class SceneRenderer(
         }
     }
 
+    /**
+     * Check resident GPU textures in [texStore] first; only call [textureRequest]
+     * and [glTexture] when the texture is not already uploaded.
+     */
+    internal fun resolveOrRequestGlTexture(id: Uuid, srgb: Boolean = true): Int? {
+        texStore.get(id)?.let { return it }
+        textureRequest(id)
+        return glTexture(id, srgb = srgb)
+    }
+
+    private fun resolveFaceTexture(id: Uuid, srgb: Boolean, out: FaceTextureLookup) {
+        val resident = texStore.get(id)
+        if (resident != null) {
+            out.texId = resident
+            out.hasAlpha = texStore.hasAlpha(id) == true
+            return
+        }
+        textureRequest(id)
+        val texData = texturePeek(id)
+        if (texData != null) {
+            out.hasAlpha = texData.hasAlpha
+            out.texId = glTexture(id, srgb = srgb) ?: 0
+        } else {
+            out.texId = 0
+            out.hasAlpha = false
+        }
+    }
+
+    /** Selftest hook: seed [texStore] without a GL context to verify GPU-first texture checks. */
+    internal fun recordResidentTextureForTest(id: Uuid, glId: Int, dataBytes: Long, width: Int, hasAlpha: Boolean) {
+        texStore.record(id, glId, dataBytes, width = width, hasAlpha = hasAlpha)
+    }
+
+    /** Selftest hook: run the exact GPU-first face texture lookup path and return `(glId, hasAlpha)`. */
+    internal fun resolveFaceTextureForTest(id: Uuid): Pair<Int, Boolean> {
+        resolveFaceTexture(id, srgb = true, out = scratchFaceTexLookup)
+        return scratchFaceTexLookup.texId to scratchFaceTexLookup.hasAlpha
+    }
+
+    internal fun copySunDirDouble(sun: FloatArray): DoubleArray {
+        scratchSunDirDouble[0] = sun[0].toDouble()
+        scratchSunDirDouble[1] = sun[1].toDouble()
+        scratchSunDirDouble[2] = sun[2].toDouble()
+        return scratchSunDirDouble
+    }
+
+    private fun itemsByLocalId(): Map<Long, Item> {
+        if (cachedItemsByLocalIdVersion != itemsVersion) {
+            val map = HashMap<Long, Item>(items.size)
+            for (item in items) map[item.obj.localId] = item
+            cachedItemsByLocalId = map
+            cachedItemsByLocalIdVersion = itemsVersion
+        }
+        return cachedItemsByLocalId
+    }
+
+    /** Selftest hook: set scene items + version to verify [itemsByLocalId] caching across frames. */
+    internal fun setItemsForTest(version: Long, objs: List<SimObject>) {
+        itemsVersion = version
+        items = objs.map { Item(it, it.position, it.rotation) }
+    }
+
+    /** Selftest hook: expose cached `itemsByLocalId` map reference for identity/reuse assertions. */
+    internal fun itemsByLocalIdForTest(): Map<Long, Any> = itemsByLocalId()
+
     private fun glTexture(id: Uuid, srgb: Boolean = true): Int? {
         texStore.get(id)?.let { return it }
         if (!texStore.canUpload()) return null
@@ -4671,9 +4869,9 @@ class SceneRenderer(
         val bytes = TextureEviction.gpuBytes(data)
         texStore.evictFor(bytes)
         val tex = uploadTextureData(data, srgb = srgb)
-        // The width is remembered for the spot-projector PROJECTOR_LOD
-        // (design §6, E-3 material pass, mirror cycle 31).
-        texStore.record(id, tex, bytes, width = data.levelWidth(0))
+        // Remember both width (for spot-projector PROJECTOR_LOD) and hasAlpha
+        // (for GPU-first transparency checks after textureFetcher releases decoded pixels).
+        texStore.record(id, tex, bytes, width = data.levelWidth(0), hasAlpha = data.hasAlpha)
         textureUploaded(id)
         return tex
     }
@@ -4719,17 +4917,61 @@ class SceneRenderer(
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE)
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR)
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR)
-        val buf = BufferUtils.createByteBuffer(bytes.size)
-        buf.put(bytes); buf.flip()
-        if (singleChannel) {
-            // OpenGL 3.3 Core removes GL_LUMINANCE8 / GL_LUMINANCE; use GL_R8 / GL_RED.
-            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_R8, w, h, 0, GL11.GL_RED, GL11.GL_UNSIGNED_BYTE, buf)
-        } else {
-            GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, w, h, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, buf)
+        try {
+            var buf = uploadBuf
+            if (buf == null || buf.capacity() < bytes.size) {
+                buf = BufferUtils.createByteBuffer(bytes.size)
+                uploadBuf = buf
+            }
+            buf.clear()
+            buf.put(bytes)
+            buf.flip()
+            if (singleChannel) {
+                // OpenGL 3.3 Core removes GL_LUMINANCE8 / GL_LUMINANCE; use GL_R8 / GL_RED.
+                GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL30.GL_R8, w, h, 0, GL11.GL_RED, GL11.GL_UNSIGNED_BYTE, buf)
+            } else {
+                GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, w, h, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, buf)
+            }
+        } finally {
+            if ((uploadBuf?.capacity() ?: 0) > MAX_REUSABLE_UPLOAD_BUFFER_BYTES) {
+                uploadBuf = null
+            }
         }
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0)
         return tex
     }
+
+    internal fun acquireMeshVertexBuffer(minFloats: Int): FloatBuffer {
+        val required = minFloats.coerceAtLeast(1)
+        var buf = meshVertexBuf
+        if (buf == null || buf.capacity() < required) {
+            buf = BufferUtils.createFloatBuffer(required)
+            meshVertexBuf = buf
+        }
+        return buf
+    }
+
+    internal fun acquireMeshIndexBuffer(minInts: Int): IntBuffer {
+        val required = minInts.coerceAtLeast(1)
+        var buf = meshIndexBuf
+        if (buf == null || buf.capacity() < required) {
+            buf = BufferUtils.createIntBuffer(required)
+            meshIndexBuf = buf
+        }
+        return buf
+    }
+
+    internal fun releaseOversizedMeshStagingBuffers() {
+        if ((meshVertexBuf?.capacity() ?: 0) > MAX_REUSABLE_UPLOAD_BUFFER_FLOATS) {
+            meshVertexBuf = null
+        }
+        if ((meshIndexBuf?.capacity() ?: 0) > MAX_REUSABLE_UPLOAD_BUFFER_INTS) {
+            meshIndexBuf = null
+        }
+    }
+
+    internal fun meshVertexBufferRefForTest(): FloatBuffer? = meshVertexBuf
+    internal fun meshIndexBufferRefForTest(): IntBuffer? = meshIndexBuf
 
     private fun uploadMesh(
         positions: FloatArray,
@@ -4744,18 +4986,6 @@ class SceneRenderer(
         uvLoc: Int = litUv,
         compLoc: Int = -1,
     ): GpuMesh {
-        fun vbo(data: FloatArray, loc: Int, size: Int): Int {
-            val id = GL15.glGenBuffers()
-            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, id)
-            val buf: FloatBuffer = BufferUtils.createFloatBuffer(data.size)
-            buf.put(data); buf.flip()
-            GL15.glBufferData(GL15.GL_ARRAY_BUFFER, buf, GL15.GL_STATIC_DRAW)
-            if (useVao && loc >= 0) {
-                GL20.glEnableVertexAttribArray(loc)
-                GL20.glVertexAttribPointer(loc, size, GL11.GL_FLOAT, false, 0, 0)
-            }
-            return id
-        }
         val vao = if (useVao) {
             val id = GL30.glGenVertexArrays()
             GL30.glBindVertexArray(id)
@@ -4763,45 +4993,100 @@ class SceneRenderer(
         } else {
             0
         }
-        val vboId = vbo(positions, posLoc, 3)
-        val nboId = vbo(normals, normLoc, 3)
-        val uvboId = if (uvs.isEmpty()) 0 else vbo(uvs, uvLoc, 2)
-        val cboId = if (comps == null) 0 else vbo(comps, compLoc, 1)
-        val jbo = if (jointIndices != null && jointIndices.isNotEmpty()) {
-            vbo(FloatArray(jointIndices.size) { i -> jointIndices[i].toFloat() }, -1, 4)
-        } else 0
-        val wbo = if (jointWeights != null && jointWeights.isNotEmpty()) vbo(jointWeights, -1, 4) else 0
-        val ibo = GL15.glGenBuffers()
-        GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, ibo)
-        val ib: IntBuffer = BufferUtils.createIntBuffer(indices.size)
-        ib.put(indices); ib.flip()
-        GL15.glBufferData(GL15.GL_ELEMENT_ARRAY_BUFFER, ib, GL15.GL_STATIC_DRAW)
-        if (vao != 0) {
-            // Restore fallback core VAO BEFORE unbinding GL_ELEMENT_ARRAY_BUFFER so the per-mesh VAO keeps its IBO binding
-            // and OpenGL 3.3 Core never has VAO 0 bound.
-            GL30.glBindVertexArray(vaoId)
+        try {
+            val vertexCount = positions.size / 3
+            val hasUv = vertexCount > 0 && uvs.size >= vertexCount * 2
+            val hasComp = vertexCount > 0 && comps != null && comps.size >= vertexCount
+            val expectedLayout = InterleavedVertexLayout.compute(vertexCount, hasUv = hasUv, hasComp = hasComp)
+            val vBuf = acquireMeshVertexBuffer(expectedLayout.totalFloats)
+            val layout = InterleavedVertexLayout.packInto(positions, normals, uvs, comps, vBuf)
+
+            val vboId = GL15.glGenBuffers()
+            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, vboId)
+            GL15.glBufferData(GL15.GL_ARRAY_BUFFER, vBuf, GL15.GL_STATIC_DRAW)
+            if (useVao) {
+                if (posLoc >= 0) {
+                    GL20.glEnableVertexAttribArray(posLoc)
+                    GL20.glVertexAttribPointer(posLoc, 3, GL11.GL_FLOAT, false, layout.strideBytes, layout.posOffsetBytes.toLong())
+                }
+                if (normLoc >= 0) {
+                    GL20.glEnableVertexAttribArray(normLoc)
+                    GL20.glVertexAttribPointer(normLoc, 3, GL11.GL_FLOAT, false, layout.strideBytes, layout.normOffsetBytes.toLong())
+                }
+                if (uvLoc >= 0 && layout.uvOffsetBytes >= 0) {
+                    GL20.glEnableVertexAttribArray(uvLoc)
+                    GL20.glVertexAttribPointer(uvLoc, 2, GL11.GL_FLOAT, false, layout.strideBytes, layout.uvOffsetBytes.toLong())
+                }
+                if (compLoc >= 0 && layout.compOffsetBytes >= 0) {
+                    GL20.glEnableVertexAttribArray(compLoc)
+                    GL20.glVertexAttribPointer(compLoc, 1, GL11.GL_FLOAT, false, layout.strideBytes, layout.compOffsetBytes.toLong())
+                }
+            }
+
+            val jbo = if (jointIndices != null && jointIndices.isNotEmpty()) {
+                val id = GL15.glGenBuffers()
+                GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, id)
+                val jb = acquireMeshVertexBuffer(jointIndices.size)
+                jb.clear()
+                for (ji in jointIndices) jb.put(ji.toFloat())
+                jb.flip()
+                GL15.glBufferData(GL15.GL_ARRAY_BUFFER, jb, GL15.GL_STATIC_DRAW)
+                id
+            } else {
+                0
+            }
+            val wbo = if (jointWeights != null && jointWeights.isNotEmpty()) {
+                val id = GL15.glGenBuffers()
+                GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, id)
+                val wb = acquireMeshVertexBuffer(jointWeights.size)
+                wb.clear()
+                wb.put(jointWeights)
+                wb.flip()
+                GL15.glBufferData(GL15.GL_ARRAY_BUFFER, wb, GL15.GL_STATIC_DRAW)
+                id
+            } else {
+                0
+            }
+
+            val ibo = GL15.glGenBuffers()
+            GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, ibo)
+            val ib = acquireMeshIndexBuffer(indices.size)
+            ib.clear()
+            ib.put(indices)
+            ib.flip()
+            GL15.glBufferData(GL15.GL_ELEMENT_ARRAY_BUFFER, ib, GL15.GL_STATIC_DRAW)
+
+            if (vao != 0) {
+                // Restore fallback core VAO BEFORE unbinding GL_ELEMENT_ARRAY_BUFFER so the per-mesh VAO keeps its IBO binding
+                // and OpenGL 3.3 Core never has VAO 0 bound.
+                GL30.glBindVertexArray(vaoId)
+                faceStateCache.onExternalVaoBind(vaoId)
+            }
+            GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, 0)
+            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0)
+            val totalFloats = layout.totalFloats +
+                (jointIndices?.size ?: 0) + (jointWeights?.size ?: 0) + indices.size
+            val gpuBytes = totalFloats.toLong() * 4L
+            return GpuMesh(
+                vao = vao,
+                vbo = vboId,
+                strideBytes = layout.strideBytes,
+                normOffsetBytes = layout.normOffsetBytes,
+                uvOffsetBytes = layout.uvOffsetBytes,
+                compOffsetBytes = layout.compOffsetBytes,
+                ibo = ibo,
+                indexCount = indices.size,
+                jbo = jbo,
+                wbo = wbo,
+                gpuBytes = gpuBytes,
+                vaoPosLoc = posLoc,
+                vaoNormLoc = normLoc,
+                vaoUvLoc = uvLoc,
+                vaoCompLoc = compLoc,
+            )
+        } finally {
+            releaseOversizedMeshStagingBuffers()
         }
-        GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, 0)
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0)
-        val totalFloats = positions.size + normals.size + uvs.size + (comps?.size ?: 0) +
-            (jointIndices?.size ?: 0) + (jointWeights?.size ?: 0) + indices.size
-        val gpuBytes = totalFloats.toLong() * 4L
-        return GpuMesh(
-            vao = vao,
-            vbo = vboId,
-            nbo = nboId,
-            uvbo = uvboId,
-            cbo = cboId,
-            ibo = ibo,
-            indexCount = indices.size,
-            jbo = jbo,
-            wbo = wbo,
-            gpuBytes = gpuBytes,
-            vaoPosLoc = posLoc,
-            vaoNormLoc = normLoc,
-            vaoUvLoc = uvLoc,
-            vaoCompLoc = compLoc,
-        )
     }
 
     private fun uploadTerrainMesh(mesh: TerrainMeshBuilder.Mesh): GpuMesh =
@@ -4811,13 +5096,21 @@ class SceneRenderer(
         )
 
     private fun deleteMesh(g: GpuMesh) {
-        if (g.vao != 0) GL30.glDeleteVertexArrays(g.vao)
-        GL15.glDeleteBuffers(g.vbo); GL15.glDeleteBuffers(g.nbo)
-        if (g.uvbo != 0) GL15.glDeleteBuffers(g.uvbo)
-        if (g.cbo != 0) GL15.glDeleteBuffers(g.cbo)
+        if (g.vao != 0) {
+            if (faceStateCache.activeVao == g.vao) unbindMeshVao()
+            GL30.glDeleteVertexArrays(g.vao)
+        }
+        GL15.glDeleteBuffers(g.vbo)
         if (g.jbo != 0) GL15.glDeleteBuffers(g.jbo)
         if (g.wbo != 0) GL15.glDeleteBuffers(g.wbo)
         GL15.glDeleteBuffers(g.ibo)
+    }
+
+    private fun unbindMeshVao() {
+        if (!useVao && vaoId == 0) return
+        if (faceStateCache.needsVaoBind(vaoId)) {
+            GL30.glBindVertexArray(vaoId)
+        }
     }
 
     private fun drawMesh(
@@ -4833,31 +5126,50 @@ class SceneRenderer(
             posLoc == g.vaoPosLoc && normLoc == g.vaoNormLoc &&
             uvLoc == g.vaoUvLoc && compLoc == g.vaoCompLoc
         ) {
-            GL30.glBindVertexArray(g.vao)
+            if (faceStateCache.needsVaoBind(g.vao)) {
+                GL30.glBindVertexArray(g.vao)
+            }
             GL11.glDrawElements(GL11.GL_TRIANGLES, g.indexCount, GL11.GL_UNSIGNED_INT, 0)
-            GL30.glBindVertexArray(vaoId)
             return
         }
-        if (vaoId != 0) GL30.glBindVertexArray(vaoId)
-        fun bind(loc: Int, vbo: Int, size: Int) {
-            if (loc < 0 || vbo == 0) return
-            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, vbo)
-            GL20.glEnableVertexAttribArray(loc)
-            GL20.glVertexAttribPointer(loc, size, GL11.GL_FLOAT, false, 0, 0)
+        unbindMeshVao()
+        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, g.vbo)
+        if (posLoc >= 0) {
+            GL20.glEnableVertexAttribArray(posLoc)
+            GL20.glVertexAttribPointer(posLoc, 3, GL11.GL_FLOAT, false, g.strideBytes, 0L)
         }
-        bind(posLoc, g.vbo, 3)
-        bind(normLoc, g.nbo, 3)
-        if (uvLoc >= 0 && g.uvbo != 0) bind(uvLoc, g.uvbo, 2)
-        if (compLoc >= 0 && g.cbo != 0) bind(compLoc, g.cbo, 1)
-        if (jointsLoc >= 0 && g.jbo != 0) bind(jointsLoc, g.jbo, 4)
-        if (weightsLoc >= 0 && g.wbo != 0) bind(weightsLoc, g.wbo, 4)
+        if (normLoc >= 0) {
+            GL20.glEnableVertexAttribArray(normLoc)
+            GL20.glVertexAttribPointer(normLoc, 3, GL11.GL_FLOAT, false, g.strideBytes, g.normOffsetBytes.toLong())
+        }
+        if (uvLoc >= 0 && g.uvOffsetBytes >= 0) {
+            GL20.glEnableVertexAttribArray(uvLoc)
+            GL20.glVertexAttribPointer(uvLoc, 2, GL11.GL_FLOAT, false, g.strideBytes, g.uvOffsetBytes.toLong())
+        }
+        if (compLoc >= 0 && g.compOffsetBytes >= 0) {
+            GL20.glEnableVertexAttribArray(compLoc)
+            GL20.glVertexAttribPointer(compLoc, 1, GL11.GL_FLOAT, false, g.strideBytes, g.compOffsetBytes.toLong())
+        }
+        if (jointsLoc >= 0 && g.jbo != 0) {
+            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, g.jbo)
+            GL20.glEnableVertexAttribArray(jointsLoc)
+            GL20.glVertexAttribPointer(jointsLoc, 4, GL11.GL_FLOAT, false, 0, 0L)
+        }
+        if (weightsLoc >= 0 && g.wbo != 0) {
+            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, g.wbo)
+            GL20.glEnableVertexAttribArray(weightsLoc)
+            GL20.glVertexAttribPointer(weightsLoc, 4, GL11.GL_FLOAT, false, 0, 0L)
+        }
         GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, g.ibo)
         GL11.glDrawElements(GL11.GL_TRIANGLES, g.indexCount, GL11.GL_UNSIGNED_INT, 0)
         GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, 0)
         GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0)
-        for (loc in intArrayOf(posLoc, normLoc, uvLoc, compLoc, jointsLoc, weightsLoc)) {
-            if (loc >= 0) GL20.glDisableVertexAttribArray(loc)
-        }
+        if (posLoc >= 0) GL20.glDisableVertexAttribArray(posLoc)
+        if (normLoc >= 0) GL20.glDisableVertexAttribArray(normLoc)
+        if (uvLoc >= 0) GL20.glDisableVertexAttribArray(uvLoc)
+        if (compLoc >= 0) GL20.glDisableVertexAttribArray(compLoc)
+        if (jointsLoc >= 0) GL20.glDisableVertexAttribArray(jointsLoc)
+        if (weightsLoc >= 0) GL20.glDisableVertexAttribArray(weightsLoc)
     }
 
     private companion object {
@@ -4883,9 +5195,12 @@ class SceneRenderer(
 
         const val TERRAIN_STRIDE = 2
         const val TERRAIN_REBUILD_MS = 500L
+        const val STATS_REFRESH_MS = 500L
         const val HeightmapSize = 256
         /** Release the reusable direct upload buffer after an upload if an oversized mip exceeds 16 MiB. */
         const val MAX_REUSABLE_UPLOAD_BUFFER_BYTES = 16 * 1024 * 1024
+        const val MAX_REUSABLE_UPLOAD_BUFFER_FLOATS = MAX_REUSABLE_UPLOAD_BUFFER_BYTES / 4
+        const val MAX_REUSABLE_UPLOAD_BUFFER_INTS = MAX_REUSABLE_UPLOAD_BUFFER_BYTES / 4
 
         val AVATAR_BODY_PARAMS = PrimParams(pathCurve = 0x10, profileCurve = 0x00)
         val AVATAR_HEAD_PARAMS = PrimParams(pathCurve = 0x30, profileCurve = 0x05)

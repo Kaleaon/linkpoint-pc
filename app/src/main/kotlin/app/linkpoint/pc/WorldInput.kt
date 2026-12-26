@@ -1649,8 +1649,10 @@ data class PcSceneA11yNode(
 /**
  * The shell's per-account controls settings file, next to the app
  * (the AccessibilityStore / Omnifilter precedent: a file next to the
- * app, NOT a registry or `%LOCALAPPDATA%` path — that path is the
- * WinUI shell's pin). The file carries the `v=1` config text under
+ * app; the WinUI 3 shell pins the executable-relative `Controls\`
+ * subdirectory beside `LinkpointWinUI.exe` per
+ * `docs/WINUI-TRANSITION-CONTRACT.md` and `PortableStoragePolicy.h`).
+ * The file carries the `v=1` config text under
  * the `# linkpoint-controls-settings v1` header; a missing or
  * unreadable file fails safe to [PcInputConfig.DEFAULT], and a bad
  * file never throws — [PcInputConfig.parse] ignores bad lines.
