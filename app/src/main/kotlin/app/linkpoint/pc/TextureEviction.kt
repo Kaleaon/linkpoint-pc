@@ -184,6 +184,13 @@ object PcRenderMemoryBudget {
     const val REFERENCE_HIGH_VRAM_BUDGET_MB: Int = 512
     const val HIGH_END_HEAP_THRESHOLD_BYTES: Long = 512L * 1024L * 1024L
 
+    /**
+     * Default prim geometry cache entry limit: exceeds
+     * [PcRenderOptimization.MAX_DRAWN_OBJECTS] (2,500) plus HUD attachments
+     * and avatar/tree marker shapes.
+     */
+    const val DEFAULT_PRIM_CACHE_CAPACITY: Int = 3072
+
     const val BYTES_PER_KIB: Long = 1024L
     const val BYTES_PER_MIB: Long = 1024L * 1024L
 
@@ -266,7 +273,7 @@ object PcRenderMemoryBudget {
     ): GeometryCacheBudget {
         val vramMb = effectiveVramBudgetMb(requestedVramMb, memoryProfile)
         val scale = vramMb.toFloat() / REFERENCE_HIGH_VRAM_BUDGET_MB.toFloat()
-        val primEntries = (PrimMeshCache.DEFAULT_CAPACITY * scale).toInt().coerceIn(512, PrimMeshCache.DEFAULT_CAPACITY * 2)
+        val primEntries = (DEFAULT_PRIM_CACHE_CAPACITY * scale).toInt().coerceIn(512, DEFAULT_PRIM_CACHE_CAPACITY * 2)
         val primBytes = (48L * BYTES_PER_MIB * scale).toLong().coerceIn(12L * BYTES_PER_MIB, 96L * BYTES_PER_MIB)
         val meshEntries = (1024 * scale).toInt().coerceIn(192, 2048)
         val meshBytes = (128L * BYTES_PER_MIB * scale).toLong().coerceIn(24L * BYTES_PER_MIB, 256L * BYTES_PER_MIB)
