@@ -248,9 +248,9 @@ object PcProtocolRegistrar {
         "hop" to "URL:Hypergrid Protocol",
     )
 
-    /** Resolves `<install-dir>\LinkpointPC.exe` from the current process or `user.dir`. */
+    /** Resolves `<install-dir>\LinkpointPC.exe` from the current process or [AppDataPaths.installDir]. */
     fun resolveExecutablePath(
-        userDir: File = File(System.getProperty("user.dir") ?: "."),
+        installDir: File = AppDataPaths.installDir(),
         processCommand: String? = runCatching { ProcessHandle.current().info().command().orElse(null) }.getOrNull(),
     ): String {
         if (!processCommand.isNullOrBlank()) {
@@ -259,7 +259,7 @@ object PcProtocolRegistrar {
                 return cmdFile.absolutePath
             }
         }
-        return File(userDir.absoluteFile, "LinkpointPC.exe").absolutePath
+        return File(installDir.absoluteFile, "LinkpointPC.exe").absolutePath
     }
 
     /** Formats the exact `shell\open\command` registry value: `"<exePath>" --slurl "%1"`. */
@@ -458,7 +458,7 @@ object PcProtocolRegistrar {
 // Authenticated single-instance loopback IPC server & client
 // ---------------------------------------------------------------------------
 
-/** Lockfile payload persisted atomically in `user.dir`. */
+/** Lockfile payload persisted atomically in [AppDataPaths.dataDir]. */
 data class PcIpcLockInfo(
     val port: Int,
     val token: String,
@@ -470,8 +470,8 @@ data class PcIpcLockInfo(
         const val LOCK_FILE_NAME = "linkpoint-pc-ipc.lock"
         const val TOKEN_HEX_LENGTH = 64 // 256-bit random token
 
-        fun defaultLockFile(userDir: File = File(System.getProperty("user.dir") ?: ".")): File =
-            File(userDir.absoluteFile, LOCK_FILE_NAME)
+        fun defaultLockFile(dataDir: File = AppDataPaths.dataDir()): File =
+            File(dataDir.absoluteFile, LOCK_FILE_NAME)
 
         fun generateToken(random: SecureRandom = SecureRandom()): String {
             val bytes = ByteArray(32)

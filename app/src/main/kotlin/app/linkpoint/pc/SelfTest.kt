@@ -26605,7 +26605,202 @@ object SelfTest {
                 } finally { tmp.deleteRecursively() }
             })
 
-        mig("all 7 appdata-migration vectors ran", migRun == 7)
+        // 8. AppDataPaths.resolveInstallDir strict priority order, app/ normalization, and withInstallDirOverride.
+        mig("AppDataPaths: resolveInstallDir enforces priority order, normalizes app/ layout, and supports withInstallDirOverride",
+            run {
+                val tmp = java.io.File.createTempFile("adm-installdir-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val overrideRoot = java.io.File(tmp, "override-root").also { it.mkdirs() }
+                    val jpkgRoot = java.io.File(tmp, "jpkg-root").also { it.mkdirs() }
+                    val procRoot = java.io.File(tmp, "proc-root").also { it.mkdirs() }
+                    val csDirectRoot = java.io.File(tmp, "cs-direct-root").also { it.mkdirs() }
+                    val csAppRoot = java.io.File(tmp, "cs-app-root").also { it.mkdirs() }
+                    val fallbackRoot = java.io.File(tmp, "fallback-root").also { it.mkdirs() }
+
+                    val fromOverride = AppDataPaths.resolveInstallDir(
+                        overrideDir = overrideRoot,
+                        jpackageAppPath = java.io.File(jpkgRoot, "LinkpointPC.exe").path,
+                        processCommand = java.io.File(procRoot, "LinkpointPC.exe").path,
+                        codeSourceLocation = java.io.File(csDirectRoot, "linkpoint-pc.jar"),
+                        userDir = fallbackRoot.path,
+                    )
+                    val fromJpkg = AppDataPaths.resolveInstallDir(
+                        overrideDir = null,
+                        jpackageAppPath = java.io.File(jpkgRoot, "LinkpointPC.exe").path,
+                        processCommand = java.io.File(procRoot, "LinkpointPC.exe").path,
+                        codeSourceLocation = java.io.File(csDirectRoot, "linkpoint-pc.jar"),
+                        userDir = fallbackRoot.path,
+                    )
+                    val fromJpkgAppSubdir = AppDataPaths.resolveInstallDir(
+                        overrideDir = null,
+                        jpackageAppPath = java.io.File(java.io.File(jpkgRoot, "app"), "LinkpointPC.exe").path,
+                        processCommand = null,
+                        codeSourceLocation = null,
+                        userDir = fallbackRoot.path,
+                    )
+                    val fromProcess = AppDataPaths.resolveInstallDir(
+                        overrideDir = null,
+                        jpackageAppPath = "   ",
+                        processCommand = java.io.File(procRoot, "LinkpointPC.exe").path,
+                        codeSourceLocation = java.io.File(csDirectRoot, "linkpoint-pc.jar"),
+                        userDir = fallbackRoot.path,
+                    )
+                    val ignoredJavaProcess = AppDataPaths.resolveInstallDir(
+                        overrideDir = null,
+                        jpackageAppPath = null,
+                        processCommand = "/usr/bin/java",
+                        codeSourceLocation = java.io.File(csDirectRoot, "linkpoint-pc.jar"),
+                        userDir = fallbackRoot.path,
+                    )
+                    val fromCodeSourceAppLayout = AppDataPaths.resolveInstallDir(
+                        overrideDir = null,
+                        jpackageAppPath = null,
+                        processCommand = "/usr/bin/javaw",
+                        codeSourceLocation = java.io.File(java.io.File(csAppRoot, "app"), "linkpoint-pc.jar"),
+                        userDir = fallbackRoot.path,
+                    )
+                    val fromFallback = AppDataPaths.resolveInstallDir(
+                        overrideDir = null,
+                        jpackageAppPath = null,
+                        processCommand = null,
+                        codeSourceLocation = null,
+                        userDir = fallbackRoot.path,
+                    )
+                    val withOverride = AppDataPaths.withInstallDirOverride(overrideRoot) {
+                        AppDataPaths.installDir()
+                    }
+                    val restoredAfterOverride = AppDataPaths.installDir() != overrideRoot
+
+                    fromOverride == overrideRoot &&
+                        fromJpkg == jpkgRoot &&
+                        fromJpkgAppSubdir == jpkgRoot &&
+                        fromProcess == procRoot &&
+                        ignoredJavaProcess == csDirectRoot &&
+                        fromCodeSourceAppLayout == csAppRoot &&
+                        fromFallback == fallbackRoot &&
+                        withOverride == overrideRoot &&
+                        restoredAfterOverride
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 9. Non-install working directory preserves portable marker detection, IPC lockfile, protocol exe fallback, and native probes.
+        mig("AppDataPaths: installDir/dataDir overrides keep portable detection, IPC lockfile, protocol registrar, and VLC/WebView2/XInput probes independent of user.dir",
+            run {
+                val tmp = java.io.File.createTempFile("adm-cwd-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val installRoot = java.io.File(tmp, "install-root").also { it.mkdirs() }
+                    val dataRoot = java.io.File(tmp, "data-root").also { it.mkdirs() }
+                    java.io.File(installRoot, "linkpoint-portable.marker").writeText("portable\n")
+
+                    AppDataPaths.withInstallDirOverride(installRoot) {
+                        val portableDetected = AppDataPaths.isPortable(
+                            env = emptyMap(),
+                            props = emptyMap(),
+                            cliPortable = false,
+                        )
+                        val exePath = PcProtocolRegistrar.resolveExecutablePath(processCommand = "/usr/bin/java")
+                        val vlcDirs = LibVlcRuntime.candidateInstallDirs()
+                        val wv2Dirs = WebView2Runtime.candidateSearchDirs()
+                        val xinputDlls = XInputGamepadPoller.candidateDllFiles(codeSourceLocation = null)
+
+                        val lockOk = AppDataPaths.withDataDirOverride(dataRoot) {
+                            PcIpcLockInfo.defaultLockFile().canonicalFile ==
+                                java.io.File(dataRoot, PcIpcLockInfo.LOCK_FILE_NAME).canonicalFile
+                        }
+
+                        portableDetected &&
+                            java.io.File(exePath).canonicalFile == java.io.File(installRoot, "LinkpointPC.exe").canonicalFile &&
+                            vlcDirs.contains(java.io.File(installRoot, "vlc")) &&
+                            vlcDirs.contains(java.io.File(installRoot, "app/vlc")) &&
+                            wv2Dirs == listOf(installRoot, java.io.File(installRoot, "app"), java.io.File(installRoot, "runtime/bin")) &&
+                            xinputDlls.any { it.canonicalFile == java.io.File(java.io.File(installRoot, "app"), XInputGamepadPoller.NATIVE_DLL_NAME).canonicalFile } &&
+                            xinputDlls.any { it.canonicalFile == java.io.File(installRoot, XInputGamepadPoller.NATIVE_DLL_NAME).canonicalFile } &&
+                            lockOk
+                    }
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 10. All six previously bypassing feature stores resolve inside AppDataPaths.dataDir() and share chat_logs.
+        mig("AppDataPaths: teleport, offline companion, and notification stores resolve inside AppDataPaths.dataDir()",
+            run {
+                val dataRoot = java.io.File.createTempFile("adm-stores-v2-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    AppDataPaths.withDataDirOverride(dataRoot) {
+                        val rootPath = dataRoot.canonicalFile.toPath()
+                        val lmStore = PcOfflineLandmarkStore()
+                        val outfitStore = PcOfflineOutfitStore()
+                        val notifStore = PcNotificationStore()
+                        val paths = listOf(
+                            TeleportHistoryStore.historyFile("agni", "Alice Resident"),
+                            TeleportFavoritesStore.favoritesFile("agni", "Alice Resident"),
+                            lmStore.fileFor("agni", "Alice Resident"),
+                            outfitStore.fileFor("agni", "Alice Resident"),
+                            notifStore.fileForAgent("agent-123"),
+                        )
+                        val allInsideDataDir = paths.all { f -> f.canonicalFile.toPath().startsWith(rootPath) }
+
+                        // Verify PcOfflineCompanionRepository reads the same chat_logs directory as PcChatLogHost.
+                        val sharedChatStore = PcChatLogStore(AppDataPaths.file("chat_logs"))
+                        sharedChatStore.append(
+                            "agni_Alice Resident",
+                            PcChatLogRecord(1000L, "local", "Local", "Alice", "Hello from AppDataPaths", false),
+                        )
+                        val repo = PcOfflineCompanionRepository()
+                        val snap = repo.loadSnapshot(PcOfflineAccountKey("agni", "Second Life", "Alice Resident"))
+                        val chatShared = snap.chatLogs.singleOrNull()?.message == "Hello from AppDataPaths"
+                        allInsideDataDir && chatShared
+                    }
+                } finally { dataRoot.deleteRecursively() }
+            })
+
+        // 11. Incremental v2 migration on an already v1-migrated profile copies teleport, offline_cache, and notifications without overwriting existing targets.
+        mig("AppDataMigration: v2 incremental pass migrates teleport, offline_cache, and notifications from v1-migrated profiles without overwriting targets",
+            run {
+                val tmp = java.io.File.createTempFile("adm-v2-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val legacy = java.io.File(tmp, "install").also { it.mkdirs() }
+                    val target = java.io.File(tmp, "appdata").also { it.mkdirs() }
+                    // Simulate a profile already migrated under v1.
+                    java.io.File(target, AppDataMigration.MIGRATION_MARKER_NAME).writeText("# linkpoint-data-migration v1\n")
+                    // Legacy v1 file that should NOT be re-copied during v2 incremental pass.
+                    java.io.File(legacy, "linkpoint-camera-presets.txt").writeText("preset=legacy\n")
+                    // Legacy v2 files and directories.
+                    val slug = languagePreferenceSlug("agni", "Alice Resident")
+                    val legacyHist = java.io.File(legacy, "teleport-history-$slug.txt").also { it.writeText("legacy-hist\n") }
+                    val legacyFav = java.io.File(legacy, "teleport-favorites-$slug.txt").also { it.writeText("legacy-fav\n") }
+                    val legacyLm = java.io.File(legacy, "offline_cache/agni_Alice/landmarks.json").also {
+                        it.parentFile?.mkdirs()
+                        it.writeText("[{\"id\":\"1\"}]\n")
+                    }
+                    val legacyNotif = java.io.File(legacy, "notifications/notifications_agent.json").also {
+                        it.parentFile?.mkdirs()
+                        it.writeText("{\"legacy\":true}\n")
+                    }
+                    // Pre-existing newer target notification file must NOT be overwritten.
+                    val existingNotif = java.io.File(target, "notifications/notifications_agent.json").also {
+                        it.parentFile?.mkdirs()
+                        it.writeText("{\"newer\":true}\n")
+                    }
+
+                    val first = AppDataMigration.migrateIfNeeded(legacy, target)
+                    val second = AppDataMigration.migrateIfNeeded(legacy, target)
+
+                    first.status == AppDataMigration.Status.MIGRATED &&
+                        first.migratedCount == 3 &&
+                        first.skippedExistingCount == 1 &&
+                        first.failedCount == 0 &&
+                        java.io.File(target, AppDataMigration.MIGRATION_V2_MARKER_NAME).isFile &&
+                        java.io.File(target, "teleport-history-$slug.txt").readText() == "legacy-hist\n" &&
+                        java.io.File(target, "teleport-favorites-$slug.txt").readText() == "legacy-fav\n" &&
+                        java.io.File(target, "offline_cache/agni_Alice/landmarks.json").readText() == "[{\"id\":\"1\"}]\n" &&
+                        existingNotif.readText() == "{\"newer\":true}\n" &&
+                        !java.io.File(target, "linkpoint-camera-presets.txt").exists() &&
+                        legacyHist.isFile && legacyFav.isFile && legacyLm.isFile && legacyNotif.isFile &&
+                        second.status == AppDataMigration.Status.ALREADY_MIGRATED
+                } finally { tmp.deleteRecursively() }
+            })
+
+        mig("all 11 appdata-migration vectors ran", migRun == 11)
     }
 
     private fun runPass2Checks() {

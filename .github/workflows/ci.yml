@@ -111,6 +111,9 @@ jobs:
       - name: Check bridge module reachability from Main.kt
         run: python3 linkpoint-pc/tools/check-module-reachability.py
 
+      - name: Check non-test Kotlin sources for direct user.dir reads
+        run: python3 linkpoint-pc/tools/check-user-dir-usage.py
+
       - name: Check WinUI policy headers are included, triaged, and gated
         shell: bash
         run: |

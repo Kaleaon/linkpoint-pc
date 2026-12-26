@@ -249,6 +249,9 @@ object WebView2Runtime {
         val message: String,
     )
 
+    internal fun candidateSearchDirs(installDir: File = AppDataPaths.installDir()): List<File> =
+        listOf(installDir, File(installDir, "app"), File(installDir, "runtime/bin"))
+
     fun probe(): ProbeResult {
         val isWindows = System.getProperty("os.name", "").lowercase(Locale.ROOT).contains("win")
         if (!isWindows) {
@@ -258,8 +261,7 @@ object WebView2Runtime {
                 message = "WebView2 Runtime is available on Windows 10/11 — use Open in Browser on this platform.",
             )
         }
-        val appDir = File(System.getProperty("user.dir", "."))
-        for (dir in listOf(appDir, File(appDir, "app"), File(appDir, "runtime/bin"))) {
+        for (dir in candidateSearchDirs()) {
             if (dir.isDirectory) {
                 runCatching { NativeLibrary.addSearchPath("WebView2Loader", dir.absolutePath) }
             }
