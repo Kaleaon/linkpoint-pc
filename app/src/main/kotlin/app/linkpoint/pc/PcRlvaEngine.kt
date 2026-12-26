@@ -150,6 +150,21 @@ class PcRlvaCameraClamp(
 }
 
 /**
+ * Immutable lock-free snapshot of per-frame RLVa render state (camera distance
+ * bounds and resolved vision-sphere parameters), published atomically via
+ * `@Volatile` whenever restrictions or [PcRlvaEngine.enabled] change.
+ */
+data class PcRlvaRenderSnapshot(
+    val minCameraDistanceMeters: Float? = null,
+    val maxCameraDistanceMeters: Float? = null,
+    val visionSphere: PcRlvaVisionSphereState = PcRlvaVisionSphereState.INACTIVE,
+) {
+    companion object {
+        val INACTIVE = PcRlvaRenderSnapshot()
+    }
+}
+
+/**
  * Read-only RLVa gate contract consumed by desktop UI panels and dialogs.
  * Narrow seam designed so `app/` can swap to `linkpoint-base` U-67 later.
  */
@@ -179,6 +194,11 @@ interface PcRlvaGateProvider {
     fun minCameraDistanceMeters(): Float?
     fun maxTouchDistanceMeters(): Float?
     fun visionSphereState(): PcRlvaVisionSphereState
+    fun renderSnapshot(): PcRlvaRenderSnapshot = PcRlvaRenderSnapshot(
+        minCameraDistanceMeters = minCameraDistanceMeters(),
+        maxCameraDistanceMeters = maxCameraDistanceMeters(),
+        visionSphere = visionSphereState(),
+    )
     fun activeRestrictions(): List<PcRlvaRestriction>
     fun activeCount(): Int
     fun auditFlags(): List<String>
@@ -227,7 +247,10 @@ class PcRlvaEngine {
         const val LURE_RESTRICTED_NOTICE = "Teleport lures are restricted by RLVa"
         const val TELEPORT_HOME_RESTRICTED_NOTICE = "Teleporting home is restricted by RLVa"
 
-        fun inactiveSphere(): PcRlvaVisionSphereState = PcRlvaVisionSphereState(active = false)
+        private val CAM_MAX_PREFIXES = listOf("camdistmax:", "camzoommax:")
+        private val CAM_MIN_PREFIXES = listOf("camdistmin:", "camzoommin:")
+
+        fun inactiveSphere(): PcRlvaVisionSphereState = PcRlvaVisionSphereState.INACTIVE
 
         fun attachmentPointForSharedAttach(replaceExisting: Boolean): Int =
             if (replaceExisting) 0 else 0x80
@@ -277,12 +300,28 @@ class PcRlvaEngine {
     }
 
     @Volatile
-    var enabled: Boolean = false
+    private var enabledState: Boolean = false
+
+    var enabled: Boolean
+        get() = enabledState
+        set(value) {
+            updateEnabled(value)
+        }
+
+    @Volatile
+    private var cachedRenderSnapshot: PcRlvaRenderSnapshot = PcRlvaRenderSnapshot.INACTIVE
 
     // TreeMap + TreeSet match std::map / std::set deterministic ordering in RlvaPolicy.h.
     private val byObject = TreeMap<String, TreeSet<String>>()
     private val objectNames = TreeMap<String, String>()
     private val sphereParams = TreeMap<String, PcRlvaVisionSphereState>()
+
+    @Synchronized
+    private fun updateEnabled(value: Boolean) {
+        if (enabledState == value) return
+        enabledState = value
+        rebuildRenderSnapshotLocked()
+    }
 
     fun isRlvaCommand(raw: String): Boolean = raw.length >= 2 && raw[0] == '@'
 
@@ -440,6 +479,7 @@ class PcRlvaEngine {
                 else -> applyRestriction(objectId, behaviour, option, param)
             }
         }
+        rebuildRenderSnapshotLocked()
         return effects
     }
 
@@ -448,6 +488,7 @@ class PcRlvaEngine {
         byObject.remove(objectId)
         objectNames.remove(objectId)
         sphereParams.remove(objectId)
+        rebuildRenderSnapshotLocked()
     }
 
     @Synchronized
@@ -455,6 +496,7 @@ class PcRlvaEngine {
         byObject.clear()
         objectNames.clear()
         sphereParams.clear()
+        rebuildRenderSnapshotLocked()
     }
 
     @Synchronized
@@ -537,11 +579,14 @@ class PcRlvaEngine {
     fun isFolderLocked(folderPath: String): Boolean =
         !canAttachSharedFolder(folderPath) || !canDetachSharedFolder(folderPath)
 
-    @Synchronized
-    fun maxCameraDistanceMeters(): Float? = cameraLimit(listOf("camdistmax:", "camzoommax:"), takeMin = true)
+    /** Lock-free read of the immutable per-frame RLVa render snapshot. */
+    fun renderSnapshot(): PcRlvaRenderSnapshot = cachedRenderSnapshot
 
-    @Synchronized
-    fun minCameraDistanceMeters(): Float? = cameraLimit(listOf("camdistmin:", "camzoommin:"), takeMin = false)
+    /** Lock-free read of the cached maximum camera distance limit. */
+    fun maxCameraDistanceMeters(): Float? = cachedRenderSnapshot.maxCameraDistanceMeters
+
+    /** Lock-free read of the cached minimum camera distance limit. */
+    fun minCameraDistanceMeters(): Float? = cachedRenderSnapshot.minCameraDistanceMeters
 
     @Synchronized
     fun maxTouchDistanceMeters(): Float? {
@@ -562,9 +607,27 @@ class PcRlvaEngine {
         return limit
     }
 
+    /** Lock-free read of the cached resolved vision-sphere state. */
+    fun visionSphereState(): PcRlvaVisionSphereState = cachedRenderSnapshot.visionSphere
+
     @Synchronized
-    fun visionSphereState(): PcRlvaVisionSphereState {
-        if (!enabled || !isRestricted("setsphere")) return inactiveSphere()
+    internal fun recomputeRenderSnapshotForTest(): PcRlvaRenderSnapshot = computeRenderSnapshotLocked()
+
+    private fun rebuildRenderSnapshotLocked() {
+        cachedRenderSnapshot = computeRenderSnapshotLocked()
+    }
+
+    private fun computeRenderSnapshotLocked(): PcRlvaRenderSnapshot {
+        if (!enabledState) return PcRlvaRenderSnapshot.INACTIVE
+        return PcRlvaRenderSnapshot(
+            minCameraDistanceMeters = cameraLimit(CAM_MIN_PREFIXES, takeMin = false),
+            maxCameraDistanceMeters = cameraLimit(CAM_MAX_PREFIXES, takeMin = true),
+            visionSphere = computeVisionSphereStateLocked(),
+        )
+    }
+
+    private fun computeVisionSphereStateLocked(): PcRlvaVisionSphereState {
+        if (!enabledState || !isRestricted("setsphere")) return inactiveSphere()
         val configs = ArrayList<PcRlvaVisionSphereState>()
         for ((objId, set) in byObject) {
             if ("setsphere" !in set) continue
@@ -1272,6 +1335,7 @@ class PcBridgeRlvaSessionAdapter(
     override fun minCameraDistanceMeters(): Float? = engine.minCameraDistanceMeters()
     override fun maxTouchDistanceMeters(): Float? = engine.maxTouchDistanceMeters()
     override fun visionSphereState(): PcRlvaVisionSphereState = engine.visionSphereState()
+    override fun renderSnapshot(): PcRlvaRenderSnapshot = engine.renderSnapshot()
     override fun activeRestrictions(): List<PcRlvaRestriction> = engine.activeRestrictions()
     override fun activeCount(): Int = engine.activeCount()
     override fun auditFlags(): List<String> = engine.auditFlags()
