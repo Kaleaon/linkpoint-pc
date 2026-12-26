@@ -16,6 +16,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -172,6 +175,14 @@ internal interface LibVlcNative : Library {
 
 /** Discovers and loads `libvlc` safely; never crashes when VLC is not installed. */
 object LibVlcRuntime {
+    internal const val MEDIA_EXECUTOR_THREAD_NAME: String = "linkpoint-libvlc"
+
+    internal val SHARED_INSTANCE_ARGS: Array<String> = arrayOf(
+        "--quiet",
+        "--network-caching=1500",
+        "--no-video-title-show",
+    )
+
     internal data class ProbeResult(
         val available: Boolean,
         val library: LibVlcNative?,
@@ -179,6 +190,69 @@ object LibVlcRuntime {
     )
 
     @Volatile private var cached: ProbeResult? = null
+    @Volatile private var mediaThread: Thread? = null
+
+    private val instanceLock = Any()
+    private var sharedInstance: Pointer? = null
+    private var sharedInstanceLibrary: LibVlcNative? = null
+    private var sharedInstanceRefCount: Int = 0
+
+    internal val mediaExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, MEDIA_EXECUTOR_THREAD_NAME).apply {
+            isDaemon = true
+            mediaThread = this
+        }
+    }
+
+    internal fun isOnMediaThread(): Boolean = Thread.currentThread() === mediaThread
+
+    internal fun submitMediaTask(task: () -> Unit): Future<*> = mediaExecutor.submit(task)
+
+    internal fun <T> callMediaTask(default: T, task: () -> T): T {
+        if (isOnMediaThread()) {
+            return runCatching(task).getOrDefault(default)
+        }
+        return try {
+            mediaExecutor.submit<T>(task).get()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            default
+        } catch (_: Throwable) {
+            default
+        }
+    }
+
+    internal fun acquireInstance(vlc: LibVlcNative? = probe().library): Pointer? {
+        val lib = vlc ?: return null
+        synchronized(instanceLock) {
+            if (sharedInstance != null && sharedInstanceLibrary === lib) {
+                sharedInstanceRefCount++
+                return sharedInstance
+            }
+            val created = runCatching {
+                lib.libvlc_new(SHARED_INSTANCE_ARGS.size, StringArray(SHARED_INSTANCE_ARGS))
+            }.getOrNull() ?: return null
+            sharedInstance = created
+            sharedInstanceLibrary = lib
+            sharedInstanceRefCount = 1
+            return created
+        }
+    }
+
+    internal fun releaseInstance(vlc: LibVlcNative? = probe().library) {
+        val lib = vlc ?: return
+        synchronized(instanceLock) {
+            val inst = sharedInstance ?: return
+            if (sharedInstanceRefCount <= 0) return
+            if (sharedInstanceLibrary !== null && sharedInstanceLibrary !== lib) return
+            sharedInstanceRefCount--
+            if (sharedInstanceRefCount == 0) {
+                sharedInstance = null
+                sharedInstanceLibrary = null
+                runCatching { lib.libvlc_release(inst) }
+            }
+        }
+    }
 
     fun candidateInstallDirs(): List<File> {
         val dirs = ArrayList<File>()
@@ -188,9 +262,9 @@ object LibVlcRuntime {
             dirs += f
             f.parentFile?.let { dirs += it }
         }
-        val appDir = File(System.getProperty("user.dir", "."))
-        dirs += File(appDir, "vlc")
-        dirs += File(appDir, "app/vlc")
+        val installDir = AppDataPaths.installDir()
+        dirs += File(installDir, "vlc")
+        dirs += File(installDir, "app/vlc")
         val isWindows = System.getProperty("os.name", "").lowercase().contains("win")
         if (isWindows) {
             val pf = System.getenv("ProgramFiles") ?: "C:\\Program Files"
@@ -249,12 +323,17 @@ interface StreamMediaBackend {
 }
 
 /** Production [StreamMediaBackend] backed by native `libvlc` via JNA. */
-class LibVlcStreamBackend(
+class LibVlcStreamBackend internal constructor(
     private val audioOnly: Boolean = true,
+    probeOverride: LibVlcRuntime.ProbeResult? = null,
 ) : StreamMediaBackend {
-    private val probe = LibVlcRuntime.probe()
+    constructor(audioOnly: Boolean = true) : this(audioOnly = audioOnly, probeOverride = null)
+
+    private val probe = probeOverride ?: LibVlcRuntime.probe()
     private val lib: LibVlcNative? = probe.library
+    // Native pointers and ref-count flag below are accessed exclusively on LibVlcRuntime.mediaExecutor.
     private var instance: Pointer? = null
+    private var acquiredInstance: Boolean = false
     private var player: Pointer? = null
     private var currentMedia: Pointer? = null
     private val released = AtomicBoolean(false)
@@ -262,16 +341,12 @@ class LibVlcStreamBackend(
     override val isAvailable: Boolean get() = lib != null && !released.get()
     override val unavailableMessage: String? get() = if (lib == null) probe.message else null
 
-    private fun ensurePlayer(): Boolean {
-        val vlc = lib ?: return false
+    private fun ensurePlayerOnExecutor(vlc: LibVlcNative): Boolean {
         if (released.get()) return false
         if (instance == null) {
-            val args = if (audioOnly) {
-                arrayOf("--no-video", "--quiet", "--network-caching=1500")
-            } else {
-                arrayOf("--quiet", "--network-caching=1500", "--no-video-title-show")
-            }
-            instance = runCatching { vlc.libvlc_new(args.size, StringArray(args)) }.getOrNull()
+            val acquired = LibVlcRuntime.acquireInstance(vlc) ?: return false
+            instance = acquired
+            acquiredInstance = true
         }
         val inst = instance ?: return false
         if (player == null) {
@@ -282,102 +357,355 @@ class LibVlcStreamBackend(
 
     override fun play(url: String, volume: Int, muted: Boolean, loop: Boolean, videoHwnd: Long): Boolean {
         val vlc = lib ?: return false
-        if (!ensurePlayer()) return false
-        val inst = instance ?: return false
-        val mp = player ?: return false
-        return runCatching {
-            currentMedia?.let { vlc.libvlc_media_release(it); currentMedia = null }
-            val media = vlc.libvlc_media_new_location(inst, url) ?: return false
-            if (loop) vlc.libvlc_media_add_option(media, ":input-repeat=65535")
-            if (audioOnly) vlc.libvlc_media_add_option(media, ":no-video")
-            vlc.libvlc_media_player_set_media(mp, media)
-            currentMedia = media
-            if (!audioOnly && videoHwnd != 0L) {
-                val isWindows = System.getProperty("os.name", "").lowercase().contains("win")
-                if (isWindows) {
-                    vlc.libvlc_media_player_set_hwnd(mp, Pointer.createConstant(videoHwnd))
-                } else {
-                    vlc.libvlc_media_player_set_xwindow(mp, videoHwnd.toInt())
+        if (released.get()) return false
+        return LibVlcRuntime.callMediaTask(default = false) {
+            if (released.get()) return@callMediaTask false
+            if (!ensurePlayerOnExecutor(vlc)) return@callMediaTask false
+            val inst = instance ?: return@callMediaTask false
+            val mp = player ?: return@callMediaTask false
+            runCatching {
+                currentMedia?.let { vlc.libvlc_media_release(it); currentMedia = null }
+                val media = vlc.libvlc_media_new_location(inst, url) ?: return@callMediaTask false
+                if (loop) vlc.libvlc_media_add_option(media, ":input-repeat=65535")
+                if (audioOnly) vlc.libvlc_media_add_option(media, ":no-video")
+                vlc.libvlc_media_player_set_media(mp, media)
+                currentMedia = media
+                if (!audioOnly && videoHwnd != 0L) {
+                    val isWindows = System.getProperty("os.name", "").lowercase().contains("win")
+                    if (isWindows) {
+                        vlc.libvlc_media_player_set_hwnd(mp, Pointer.createConstant(videoHwnd))
+                    } else {
+                        vlc.libvlc_media_player_set_xwindow(mp, videoHwnd.toInt())
+                    }
                 }
-            }
-            vlc.libvlc_audio_set_volume(mp, volume.coerceIn(0, 100))
-            vlc.libvlc_audio_set_mute(mp, if (muted) 1 else 0)
-            vlc.libvlc_media_player_play(mp) == 0
-        }.getOrDefault(false)
+                vlc.libvlc_audio_set_volume(mp, volume.coerceIn(0, 100))
+                vlc.libvlc_audio_set_mute(mp, if (muted) 1 else 0)
+                vlc.libvlc_media_player_play(mp) == 0
+            }.getOrDefault(false)
+        }
     }
 
     override fun setPaused(paused: Boolean) {
         val vlc = lib ?: return
-        val mp = player ?: return
-        runCatching { vlc.libvlc_media_player_set_pause(mp, if (paused) 1 else 0) }
+        if (released.get()) return
+        runCatching {
+            LibVlcRuntime.submitMediaTask {
+                if (released.get()) return@submitMediaTask
+                val mp = player ?: return@submitMediaTask
+                runCatching { vlc.libvlc_media_player_set_pause(mp, if (paused) 1 else 0) }
+            }
+        }
     }
 
     override fun stop() {
         val vlc = lib ?: return
-        val mp = player ?: return
-        runCatching { vlc.libvlc_media_player_stop(mp) }
+        if (released.get()) return
+        runCatching {
+            LibVlcRuntime.submitMediaTask {
+                val mp = player ?: return@submitMediaTask
+                runCatching { vlc.libvlc_media_player_stop(mp) }
+            }
+        }
     }
 
     override fun setVolume(volume: Int) {
         val vlc = lib ?: return
-        val mp = player ?: return
-        runCatching { vlc.libvlc_audio_set_volume(mp, volume.coerceIn(0, 100)) }
+        if (released.get()) return
+        val clamped = volume.coerceIn(0, 100)
+        runCatching {
+            LibVlcRuntime.submitMediaTask {
+                if (released.get()) return@submitMediaTask
+                val mp = player ?: return@submitMediaTask
+                runCatching { vlc.libvlc_audio_set_volume(mp, clamped) }
+            }
+        }
     }
 
     override fun setMuted(muted: Boolean) {
         val vlc = lib ?: return
-        val mp = player ?: return
-        runCatching { vlc.libvlc_audio_set_mute(mp, if (muted) 1 else 0) }
+        if (released.get()) return
+        runCatching {
+            LibVlcRuntime.submitMediaTask {
+                if (released.get()) return@submitMediaTask
+                val mp = player ?: return@submitMediaTask
+                runCatching { vlc.libvlc_audio_set_mute(mp, if (muted) 1 else 0) }
+            }
+        }
     }
 
     override fun seekMs(positionMs: Long) {
         val vlc = lib ?: return
-        val mp = player ?: return
-        runCatching { vlc.libvlc_media_player_set_time(mp, positionMs.coerceAtLeast(0L)) }
+        if (released.get()) return
+        val clampedMs = positionMs.coerceAtLeast(0L)
+        runCatching {
+            LibVlcRuntime.submitMediaTask {
+                if (released.get()) return@submitMediaTask
+                val mp = player ?: return@submitMediaTask
+                runCatching { vlc.libvlc_media_player_set_time(mp, clampedMs) }
+            }
+        }
     }
 
     override fun currentMeta(): StreamMeta {
         val vlc = lib ?: return StreamMeta()
-        val media = currentMedia ?: return StreamMeta()
-        fun readMeta(id: Int): String? {
-            val ptr = runCatching { vlc.libvlc_media_get_meta(media, id) }.getOrNull() ?: return null
-            return try {
-                ptr.getString(0, "UTF-8")?.trim()?.ifEmpty { null }
-            } finally {
-                runCatching { vlc.libvlc_free(ptr) }
+        if (released.get()) return StreamMeta()
+        return LibVlcRuntime.callMediaTask(default = StreamMeta()) {
+            if (released.get()) return@callMediaTask StreamMeta()
+            val media = currentMedia ?: return@callMediaTask StreamMeta()
+            fun readMeta(id: Int): String? {
+                val ptr = runCatching { vlc.libvlc_media_get_meta(media, id) }.getOrNull() ?: return null
+                return try {
+                    ptr.getString(0, "UTF-8")?.trim()?.ifEmpty { null }
+                } finally {
+                    runCatching { vlc.libvlc_free(ptr) }
+                }
             }
+            StreamMeta(
+                title = readMeta(LibVlcNative.META_TITLE),
+                artist = readMeta(LibVlcNative.META_ARTIST),
+                genre = readMeta(LibVlcNative.META_GENRE),
+                nowPlaying = readMeta(LibVlcNative.META_NOW_PLAYING),
+            )
         }
-        return StreamMeta(
-            title = readMeta(LibVlcNative.META_TITLE),
-            artist = readMeta(LibVlcNative.META_ARTIST),
-            genre = readMeta(LibVlcNative.META_GENRE),
-            nowPlaying = readMeta(LibVlcNative.META_NOW_PLAYING),
-        )
     }
 
     override fun isStreamEndedOrError(): Boolean {
         val vlc = lib ?: return false
-        val mp = player ?: return false
-        val state = runCatching { vlc.libvlc_media_player_get_state(mp) }.getOrDefault(LibVlcNative.STATE_NOTHING_SPECIAL)
-        return state == LibVlcNative.STATE_ERROR || state == LibVlcNative.STATE_ENDED
+        if (released.get()) return false
+        return LibVlcRuntime.callMediaTask(default = false) {
+            if (released.get()) return@callMediaTask false
+            val mp = player ?: return@callMediaTask false
+            val state = runCatching { vlc.libvlc_media_player_get_state(mp) }.getOrDefault(LibVlcNative.STATE_NOTHING_SPECIAL)
+            state == LibVlcNative.STATE_ERROR || state == LibVlcNative.STATE_ENDED
+        }
     }
 
     override fun release() {
         if (!released.compareAndSet(false, true)) return
         val vlc = lib ?: return
-        runCatching { player?.let { vlc.libvlc_media_player_stop(it); vlc.libvlc_media_player_release(it) } }
-        runCatching { currentMedia?.let { vlc.libvlc_media_release(it) } }
-        runCatching { instance?.let { vlc.libvlc_release(it) } }
-        player = null
-        currentMedia = null
-        instance = null
+        runCatching {
+            LibVlcRuntime.submitMediaTask {
+                val mp = player
+                player = null
+                val media = currentMedia
+                currentMedia = null
+                val hadInstance = acquiredInstance
+                acquiredInstance = false
+                instance = null
+                runCatching {
+                    if (mp != null) {
+                        vlc.libvlc_media_player_stop(mp)
+                        vlc.libvlc_media_player_release(mp)
+                    }
+                }
+                runCatching {
+                    if (media != null) {
+                        vlc.libvlc_media_release(media)
+                    }
+                }
+                if (hadInstance) {
+                    LibVlcRuntime.releaseInstance(vlc)
+                }
+            }
+        }
     }
 }
 
 /**
- * Manages the parcel's two internet audio streams using `libvlc`:
+ * Primary parcel audio [StreamMediaBackend] backed by the shared [OpenAlSoundBackend]
+ * and native streaming decoders (`stb_vorbis` push-mode + `libmpg123`).
+ *
+ * Delegates to an optional `libvlc` fallback ([fallbackBackendFactory]) ONLY when an
+ * unsupported codec or container (such as AAC or HLS) is encountered AND
+ * [fallbackAvailable] succeeds. Native OpenAL playback is stopped before starting
+ * `libvlc`, and `libvlc` is stopped before starting native OpenAL playback, so both
+ * stacks never play concurrently.
+ */
+class OpenAlStreamMediaBackend(
+    private val sinkFactory: PcmStreamSinkFactory,
+    private val streamOpener: StreamOpener = HttpStreamOpener(),
+    private val fallbackAvailable: () -> Boolean = { LibVlcRuntime.probe().available },
+    private val fallbackBackendFactory: () -> StreamMediaBackend = { LibVlcStreamBackend(audioOnly = true) },
+) : StreamMediaBackend {
+    constructor(
+        soundBackend: OpenAlSoundBackend,
+        streamOpener: StreamOpener = HttpStreamOpener(),
+        fallbackAvailable: () -> Boolean = { LibVlcRuntime.probe().available },
+        fallbackBackendFactory: () -> StreamMediaBackend = { LibVlcStreamBackend(audioOnly = true) },
+    ) : this(
+        sinkFactory = PcmStreamSinkFactory { initialGain -> soundBackend.openStream(initialGain) },
+        streamOpener = streamOpener,
+        fallbackAvailable = fallbackAvailable,
+        fallbackBackendFactory = fallbackBackendFactory,
+    )
+
+    private val released = AtomicBoolean(false)
+    private val lock = Any()
+    private var fallbackBackend: StreamMediaBackend? = null
+
+    @Volatile private var usingFallback: Boolean = false
+    @Volatile private var lastVolume: Int = 80
+    @Volatile private var lastMuted: Boolean = false
+    @Volatile private var lastLoop: Boolean = false
+    @Volatile private var lastErrorMessage: String? = null
+
+    private val nativePlayer = ParcelMusicPlayer(
+        sinkFactory = sinkFactory,
+        streamOpener = streamOpener,
+        onUnsupportedFormat = { url, reason -> delegateUnsupportedToFallback(url, reason) },
+    )
+
+    override val isAvailable: Boolean get() = !released.get()
+    override val unavailableMessage: String? get() = lastErrorMessage
+
+    /** True when the optional `libvlc` fallback is currently active (exposed for `--selftest`). */
+    val isUsingFallback: Boolean get() = usingFallback
+
+    /** Current native [ParcelMusicSnapshot] (exposed for UI and `--selftest`). */
+    val nativeSnapshot: ParcelMusicSnapshot get() = nativePlayer.currentSnapshot
+
+    override fun play(url: String, volume: Int, muted: Boolean, loop: Boolean, videoHwnd: Long): Boolean {
+        if (released.get()) return false
+        lastVolume = volume.coerceIn(0, 100)
+        lastMuted = muted
+        lastLoop = loop
+        lastErrorMessage = null
+
+        if (isFallbackOnlyUrl(url)) {
+            return startFallback(url, "Unsupported native codec/HLS URL")
+        }
+
+        // Stop any active libvlc fallback before starting native OpenAL streaming.
+        synchronized(lock) {
+            if (usingFallback) {
+                runCatching { fallbackBackend?.stop() }
+                usingFallback = false
+            }
+        }
+        val gain = if (muted) 0f else lastVolume / 100f
+        nativePlayer.setEnabled(true)
+        nativePlayer.setGain(gain)
+        nativePlayer.play(url)
+        return true
+    }
+
+    private fun delegateUnsupportedToFallback(url: String, reason: String) {
+        if (released.get()) return
+        nativePlayer.stop()
+        startFallback(url, reason)
+    }
+
+    private fun startFallback(url: String, reason: String): Boolean {
+        nativePlayer.stop()
+        if (!fallbackAvailable()) {
+            usingFallback = false
+            lastErrorMessage = "$reason — install 64-bit VLC for AAC/HLS streams."
+            return false
+        }
+        val fb = synchronized(lock) {
+            if (released.get()) return false
+            val existing = fallbackBackend ?: fallbackBackendFactory().also { fallbackBackend = it }
+            usingFallback = true
+            existing
+        }
+        if (!fb.isAvailable) {
+            usingFallback = false
+            lastErrorMessage = fb.unavailableMessage ?: "$reason — libvlc unavailable."
+            return false
+        }
+        val ok = fb.play(url, lastVolume, lastMuted, loop = lastLoop)
+        if (!ok) {
+            usingFallback = false
+            lastErrorMessage = "libvlc fallback failed to start stream."
+        }
+        return ok
+    }
+
+    override fun setPaused(paused: Boolean) {
+        if (usingFallback) {
+            fallbackBackend?.setPaused(paused)
+        } else if (paused) {
+            nativePlayer.pause()
+        } else {
+            nativePlayer.play()
+        }
+    }
+
+    override fun stop() {
+        nativePlayer.stop()
+        synchronized(lock) {
+            runCatching { fallbackBackend?.stop() }
+            usingFallback = false
+        }
+    }
+
+    override fun setVolume(volume: Int) {
+        lastVolume = volume.coerceIn(0, 100)
+        if (usingFallback) {
+            fallbackBackend?.setVolume(lastVolume)
+        } else {
+            nativePlayer.setGain(if (lastMuted) 0f else lastVolume / 100f)
+        }
+    }
+
+    override fun setMuted(muted: Boolean) {
+        lastMuted = muted
+        if (usingFallback) {
+            fallbackBackend?.setMuted(muted)
+        } else {
+            nativePlayer.setGain(if (muted) 0f else lastVolume / 100f)
+        }
+    }
+
+    override fun seekMs(positionMs: Long) {
+        if (usingFallback) fallbackBackend?.seekMs(positionMs)
+    }
+
+    override fun currentMeta(): StreamMeta {
+        if (usingFallback) {
+            return fallbackBackend?.currentMeta() ?: StreamMeta()
+        }
+        val snap = nativePlayer.currentSnapshot
+        return StreamMeta(
+            title = snap.streamTitle.ifBlank { null },
+            station = snap.stationName.ifBlank { null },
+            nowPlaying = snap.streamTitle.ifBlank { null },
+        )
+    }
+
+    override fun isStreamEndedOrError(): Boolean {
+        if (usingFallback) {
+            return fallbackBackend?.isStreamEndedOrError() == true
+        }
+        return nativePlayer.currentSnapshot.state == ParcelMusicState.ERROR || lastErrorMessage != null
+    }
+
+    override fun release() {
+        if (!released.compareAndSet(false, true)) return
+        nativePlayer.shutdown()
+        synchronized(lock) {
+            runCatching { fallbackBackend?.release() }
+            fallbackBackend = null
+            usingFallback = false
+        }
+    }
+
+    companion object {
+        internal fun isFallbackOnlyUrl(url: String): Boolean {
+            val path = url.substringBefore('?').substringBefore('#').lowercase()
+            return path.endsWith(".m3u8") ||
+                path.endsWith(".aac") ||
+                path.endsWith(".m4a") ||
+                path.endsWith(".opus")
+        }
+    }
+}
+
+/**
+ * Unified coordinator for parcel internet audio streams:
  *  - **music**: parcel `musicUrl` or resident-supplied custom radio URL (unpacks `.pls`/`.m3u`/`.xspf`,
- *    plays MP3/AAC/Ogg/Opus/HLS, extracts ICY metadata, reconnects on drop, respects stop override).
+ *    decodes MP3/Ogg natively on OpenAL Soft with optional `libvlc` fallback for AAC/HLS, extracts
+ *    ICY metadata, reconnects on drop, respects stop/pause overrides).
  *  - **media**: audio-only `ParcelMedia`, controlled by simulator `ParcelMediaCommandMessage`
  *    and resident one-click [MediaUserOverride].
  */
@@ -469,6 +797,49 @@ class PcParcelAudioPlayer(
         musicBackend.setMuted(muted)
         mediaBackend.setMuted(muted)
         _state.value = _state.value.copy(musicMuted = muted)
+    }
+
+    /**
+     * Applies 7-channel [AudioMixerState] gains and mute flags to parcel music and
+     * parcel audio media in one unified update.
+     */
+    fun applyMixerState(mixer: AudioMixerState) {
+        val masterOn = !mixer.masterMuted
+        val effectiveMusicVol = (mixer.effectiveGain(AudioChannel.MUSIC) * 100f).toInt().coerceIn(0, 100)
+        val effectiveMediaVol = (mixer.effectiveGain(AudioChannel.MEDIA) * 100f).toInt().coerceIn(0, 100)
+        musicVolume = mixer.musicVolume.coerceIn(0, 100)
+        mediaVolume = mixer.mediaVolume.coerceIn(0, 100)
+        musicMuted = mixer.isEffectivelyMuted(AudioChannel.MUSIC)
+        musicEnabled = masterOn && !mixer.musicMuted
+        mediaEnabled = masterOn && !mixer.mediaMuted
+        musicBackend.setVolume(effectiveMusicVol)
+        musicBackend.setMuted(musicMuted)
+        mediaBackend.setVolume(effectiveMediaVol)
+        mediaBackend.setMuted(mixer.isEffectivelyMuted(AudioChannel.MEDIA))
+        _state.value = _state.value.copy(
+            musicVolume = musicVolume,
+            musicMuted = musicMuted,
+        )
+        reconcile()
+    }
+
+    /** Projects current coordinator state into [ParcelMusicSnapshot] for toolbar and parcel UI. */
+    fun toMusicSnapshot(): ParcelMusicSnapshot {
+        val st = _state.value
+        val mappedState = when (st.music) {
+            StreamStatus.IDLE -> ParcelMusicState.STOPPED
+            StreamStatus.PREPARING -> ParcelMusicState.CONNECTING
+            StreamStatus.PLAYING -> ParcelMusicState.PLAYING
+            StreamStatus.PAUSED -> ParcelMusicState.PAUSED
+            StreamStatus.ERROR -> ParcelMusicState.ERROR
+        }
+        return ParcelMusicSnapshot(
+            state = mappedState,
+            url = st.activeMusicUrl.orEmpty(),
+            streamTitle = st.musicMeta.nowPlaying ?: st.musicMeta.title.orEmpty(),
+            stationName = st.musicMeta.station.orEmpty(),
+            errorMessage = if (st.music == StreamStatus.ERROR) st.musicMessage.orEmpty() else "",
+        )
     }
 
     fun setCustomMusicUrl(url: String) {
