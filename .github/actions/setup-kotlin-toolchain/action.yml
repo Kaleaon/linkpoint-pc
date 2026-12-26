@@ -98,16 +98,10 @@ runs:
           Remove-Item -Path $zip -Force -ErrorAction SilentlyContinue
         }
 
-    - name: Cache Maven dependencies (Linux/macOS)
-      if: runner.os != 'Windows'
+    - name: Cache Maven dependencies
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: linkpoint-pc/app/.deps
-        key: maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256', 'linkpoint-pc/app/build.sh') }}
-
-    - name: Cache Maven dependencies (Windows)
-      if: runner.os == 'Windows'
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-      with:
-        path: linkpoint-pc/app/.deps
-        key: maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256', 'linkpoint-pc/app/build-windows.ps1') }}
+        key: ${{ runner.os }}-maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
+        restore-keys: |
+          ${{ runner.os }}-maven-deps-

@@ -80,6 +80,10 @@ jobs:
       - name: Run WinUI C++ policy tests, manifest audit, and localization scan
         run: python3 linkpoint-pc/winui/verify_winui.py
 
+      - name: Run WinUI verifier unit tests
+        working-directory: linkpoint-pc
+        run: python3 -m unittest winui/test_verify_winui.py
+
       - name: Build and run unified native C++20 test and benchmark harness
         shell: bash
         run: |

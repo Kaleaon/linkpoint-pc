@@ -410,8 +410,9 @@ def check_manifests(root: Path) -> tuple[list[str], str]:
     sln_path = winui_dir / "LinkpointWinUI.sln"
     vcxproj_path = project_dir / "LinkpointWinUI.vcxproj"
     filters_path = project_dir / "LinkpointWinUI.vcxproj.filters"
+    nuget_props_path = winui_dir / "NuGetPackages.props"
 
-    for path in (sln_path, vcxproj_path, filters_path):
+    for path in (sln_path, vcxproj_path, filters_path, nuget_props_path):
         if not path.is_file():
             problems.append(f"manifest: missing required file {path.relative_to(root)}")
     if problems:
@@ -426,6 +427,10 @@ def check_manifests(root: Path) -> tuple[list[str], str]:
         filters_root = ET.parse(filters_path).getroot()
     except ET.ParseError as exc:
         return [f"manifest: failed to parse LinkpointWinUI.vcxproj.filters ({exc})"], ""
+    try:
+        nuget_props_root = ET.parse(nuget_props_path).getroot()
+    except ET.ParseError as exc:
+        return [f"manifest: failed to parse NuGetPackages.props ({exc})"], ""
 
     # 1. GUIDs and .sln agreement.
     proj_guids = [(elem.text or "").strip() for elem in vcxproj_root.iter() if _local_tag(elem.tag) == "ProjectGuid"]
@@ -458,6 +463,7 @@ def check_manifests(root: Path) -> tuple[list[str], str]:
     dependent_upons: list[tuple[str, str]] = []
     vcxproj_configs: set[str] = set()
     package_refs: list[str] = []
+    imports_nuget_props = False
 
     for elem in vcxproj_root.iter():
         tag = _local_tag(elem.tag)
@@ -476,13 +482,28 @@ def check_manifests(root: Path) -> tuple[list[str], str]:
             vcxproj_configs.add(inc)
         elif tag == "PackageReference" and inc is not None:
             package_refs.append(inc)
+        elif tag == "Import" and elem.attrib.get("Project") == r"..\NuGetPackages.props":
+            imports_nuget_props = True
+
+    if not imports_nuget_props:
+        problems.append(r"manifest: LinkpointWinUI.vcxproj does not import ..\NuGetPackages.props")
+
+    for elem in nuget_props_root.iter():
+        if _local_tag(elem.tag) == "PackageReference":
+            inc = elem.attrib.get("Include")
+            if inc is not None:
+                package_refs.append(inc)
 
     for inc, kinds in sorted(vcxproj_include_kinds.items()):
         if len(kinds) > 1:
             problems.append(f"manifest: {inc!r} registered under multiple item kinds in .vcxproj: {sorted(kinds)}")
 
-    if len(package_refs) != len(set(package_refs)):
-        problems.append(f"manifest: duplicate PackageReference entries in .vcxproj: {package_refs}")
+    if not package_refs:
+        problems.append("manifest: no PackageReference entries found in .vcxproj or NuGetPackages.props")
+    elif len(package_refs) != len(set(package_refs)):
+        problems.append(
+            f"manifest: duplicate PackageReference entries in .vcxproj / NuGetPackages.props: {package_refs}"
+        )
 
     # 3. Parse .vcxproj.filters items and filter definitions.
     defined_filters: dict[str, str] = {}
@@ -635,7 +656,7 @@ def check_manifests(root: Path) -> tuple[list[str], str]:
     # 11. Absence of stray CMake / props / targets / nuget manifests under winui/.
     stray_names = {"cmakelists.txt", "directory.build.props", "directory.build.targets", "nuget.config"}
     for path in winui_dir.rglob("*"):
-        if not path.is_file():
+        if not path.is_file() or path == nuget_props_path:
             continue
         lname = path.name.lower()
         if lname in stray_names or lname.endswith((".props", ".targets")):
