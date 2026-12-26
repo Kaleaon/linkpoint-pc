@@ -100,6 +100,50 @@ jobs:
           mkdir -p "${{ github.workspace }}/benchmark-reports"
           bash linkpoint-pc/app/build.sh
 
+      - name: Compile Linkpoint Diagnostics (-Xlint:all -Werror) and run --selftest
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest="linkpoint-pc/app/deps.sha256"
+          deps_dir="linkpoint-pc/app/.deps"
+          out_dir="${RUNNER_TEMP}/diagnostics-out"
+          rm -rf "$out_dir"
+          mkdir -p "$out_dir"
+
+          cp_entries=()
+          while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+            line="${raw_line%$'\r'}"
+            line="${line#"${line%%[![:space:]]*}"}"
+            case "$line" in
+              ""|\#*) continue ;;
+            esac
+            read -r expected_sha name _ <<< "$line"
+            if [[ "$name" =~ ^(lwjgl|lwjgl-opengl|lwjgl-jawt|lwjgl3-awt)-[0-9].*\.jar$ ]] && [[ "$name" != *-natives-* ]]; then
+              jar_path="${deps_dir}/${name}"
+              if [ ! -f "$jar_path" ]; then
+                echo "ERROR: expected cached diagnostics dependency missing: $jar_path" >&2
+                exit 1
+              fi
+              actual_sha="$(sha256sum "$jar_path" | awk '{print tolower($1)}')"
+              expected_sha="$(printf '%s' "$expected_sha" | tr '[:upper:]' '[:lower:]')"
+              if [ "$actual_sha" != "$expected_sha" ]; then
+                echo "ERROR: SHA-256 mismatch for $name: expected $expected_sha, got $actual_sha" >&2
+                exit 1
+              fi
+              cp_entries+=("$jar_path")
+            fi
+          done < "$manifest"
+
+          if [ "${#cp_entries[@]}" -ne 4 ]; then
+            echo "ERROR: expected 4 diagnostics LWJGL JARs from $manifest, got ${#cp_entries[@]}" >&2
+            exit 1
+          fi
+
+          diag_cp="$(IFS=:; printf '%s' "${cp_entries[*]}")"
+          javac -Xlint:all -Werror -cp "$diag_cp" -d "$out_dir" \
+            linkpoint-pc/diagnostics/src/main/java/app/linkpoint/diag/LinkpointDiagnostics.java
+          java -cp "${out_dir}:${diag_cp}" app.linkpoint.diag.LinkpointDiagnostics --selftest
+
       - name: Check the generated .resw catalogue against the core inventory
         run: python3 linkpoint-pc/winui/generate_resw.py --check-only --base-seed linkpoint-base
 
