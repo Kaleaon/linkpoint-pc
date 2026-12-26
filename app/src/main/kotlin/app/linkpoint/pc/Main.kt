@@ -58,6 +58,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Dimension
@@ -74,6 +76,7 @@ import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.*
 import javax.swing.text.SimpleAttributeSet
 import javax.swing.text.StyleConstants
@@ -442,8 +445,50 @@ private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
  * public web images) only.
  */
 private lateinit var cacheManager: PcAssetCacheManager
+private lateinit var backgroundCacheEngine: PcBackgroundAssetCacheEngine
 private val http: Http = PcBoundedHttp()
 internal lateinit var publicCachingHttp: Http
+
+internal const val BACKGROUND_CACHE_SHUTDOWN_FLUSH_TIMEOUT_MS: Long = 5_000L
+
+/**
+ * Flush queued background cache writes with a bounded timeout before stopping
+ * [engine], so JVM shutdown drains pending writes without hanging process exit
+ * even if the underlying IO dispatcher is stalled.
+ */
+internal fun shutdownBackgroundCacheEngine(
+    engine: PcBackgroundAssetCacheEngine,
+    flushTimeoutMs: Long = BACKGROUND_CACHE_SHUTDOWN_FLUSH_TIMEOUT_MS,
+) {
+    val timeoutMs = flushTimeoutMs.coerceAtLeast(0L)
+    val done = java.util.concurrent.CountDownLatch(1)
+    val flushThread = Thread(
+        {
+            try {
+                runCatching {
+                    runBlocking {
+                        withTimeoutOrNull(timeoutMs) {
+                            engine.flushPendingWrites()
+                        }
+                    }
+                }
+            } finally {
+                done.countDown()
+            }
+        },
+        "linkpoint-cache-shutdown-flush",
+    ).apply { isDaemon = true }
+    try {
+        flushThread.start()
+        runCatching {
+            if (!done.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                flushThread.interrupt()
+            }
+        }
+    } finally {
+        runCatching { engine.stop() }
+    }
+}
 
 /**
  * Install a voice media engine on the core's voice controller, the
@@ -555,6 +600,19 @@ internal fun runAppCdsWarmup(): Int {
     runCatching { javax.swing.UIManager.getLookAndFeelDefaults() }
     return 0
 }
+
+/**
+ * Pure guard for automatic first-run HKCU protocol registration on Windows.
+ * Portable launches skip auto-registration so they never leave stale absolute
+ * executable paths in the host registry; explicit opt-in via CLI or Settings
+ * remains available.
+ */
+internal fun shouldAutoRegisterProtocolsOnFirstRun(
+    isWindows: Boolean = JnaWindowsRegistryBackend.isWindows,
+    isPortable: Boolean = AppDataPaths.isPortable(),
+    protocolAutoRegisterDone: Boolean,
+): Boolean = isWindows && !isPortable && !protocolAutoRegisterDone
+
 fun main(args: Array<String>) {
     val launchArgs = parseLaunchArgs(args)
     if (launchArgs.selftest) {
@@ -566,18 +624,37 @@ fun main(args: Array<String>) {
     if ("--appcds-warmup" in args) {
         kotlin.system.exitProcess(runAppCdsWarmup())
     }
-    // User-state root & one-time legacy migration: resolve %LOCALAPPDATA%\Linkpoint
-    // (or portable override) and copy any pre-existing install-root state before
-    // AppLog, BugReports, or AppConfig open any files. Non-throwing by design.
+    // User-state root & one-time migration: default to app-relative <installDir>/data/
+    // (or explicit override / --os-profile / read-only fallback) and consolidate any
+    // flat install-root or prior OS-global PR-#60 state before AppLog, BugReports, or
+    // AppConfig open any files. Non-throwing by design.
     AppDataPaths.configure(args)
-    val migrationResult = AppDataMigration.migrateIfNeeded()
+    val storageResolution = AppDataPaths.activeResolution()
+    val osProfileForReverseImport = if (storageResolution.mode == AppDataPaths.StorageMode.APP_RELATIVE) {
+        AppDataPaths.resolveOsProfileDir()
+    } else {
+        null
+    }
+    val migrationResult = AppDataMigration.migrateIfNeeded(
+        legacyDir = AppDataPaths.installDir(),
+        targetDir = storageResolution.dataDir,
+        osProfileDir = osProfileForReverseImport,
+    )
     // Crash evidence first (M5.1): an uncaught-exception handler plus a
     // plain log file in the data folder, so a failure after the login
     // window closes is written down instead of vanishing with javaw.
     AppLog.install()
+    when (storageResolution.mode) {
+        AppDataPaths.StorageMode.OS_PROFILE_OPT_IN ->
+            AppLog.info("storage: using OS profile directory (explicit opt-in)")
+        AppDataPaths.StorageMode.OS_PROFILE_FALLBACK_READ_ONLY ->
+            AppLog.info("storage: install directory is not writable; falling back to OS profile directory")
+        else -> Unit
+    }
     if (migrationResult.migratedCount > 0 || migrationResult.failedCount > 0) {
         AppLog.info(
             "data migration: status=${migrationResult.status}, " +
+                "source=${migrationResult.sourceKind}, " +
                 "migrated=${migrationResult.migratedCount}, " +
                 "skipped=${migrationResult.skippedExistingCount}, " +
                 "failed=${migrationResult.failedCount}",
@@ -638,11 +715,13 @@ fun main(args: Array<String>) {
     runCatching {
         PcUpdateAttempts.stamp(AppDataPaths.installDir(), startupConfig)
     }
-    // First-run per-user HKCU protocol registration (Windows only): claim
-    // unclaimed secondlife://, sl://, and hop:// handlers without admin
-    // rights, never overwriting another viewer's existing registration.
+    // First-run per-user HKCU protocol registration (non-portable Windows only):
+    // claim unclaimed secondlife://, sl://, and hop:// handlers without admin
+    // rights, never overwriting another viewer's existing registration. Portable
+    // launches skip auto-registration and leave protocolAutoRegisterDone unchanged
+    // so a later non-portable install can still register unclaimed schemes.
     // Dispatched off the main thread so LoginWindow opens immediately.
-    if (JnaWindowsRegistryBackend.isWindows && !startupConfig.protocolAutoRegisterDone) {
+    if (shouldAutoRegisterProtocolsOnFirstRun(protocolAutoRegisterDone = startupConfig.protocolAutoRegisterDone)) {
         appScope.launch(Dispatchers.IO) {
             val regResult = runCatching { PcProtocolRegistrar.registerUnclaimed() }.getOrNull()
             if (regResult != null) AppLog.info("protocol: first-run — ${regResult.message}")
@@ -659,9 +738,24 @@ fun main(args: Array<String>) {
     // media playback, and bug reports never write to Cache/downloads/.
     cacheManager = PcAssetCacheManager.fromConfig(startupConfig, deferInitialScan = true)
     publicCachingHttp = PcCachingHttp(http, cacheManager.downloads)
+    backgroundCacheEngine = PcBackgroundAssetCacheEngine(
+        cacheManager = cacheManager,
+        scope = appScope,
+    )
+    backgroundCacheEngine.start()
+    runCatching {
+        Runtime.getRuntime().addShutdownHook(
+            Thread(
+                { shutdownBackgroundCacheEngine(backgroundCacheEngine) },
+                "linkpoint-cache-shutdown",
+            ),
+        )
+    }
     appScope.launch(Dispatchers.IO) {
-        runCatching { cacheManager.completeInitialScan() }
-            .onFailure { AppLog.error("cache startup index failed", it) }
+        runCatching {
+            cacheManager.completeInitialScan()
+            backgroundCacheEngine.runMaintenanceNow(forceSweep = false)
+        }.onFailure { AppLog.error("cache startup index failed", it) }
     }
     AppLog.info(startupLogLine())
     // Start the single-instance loopback IPC listener on 127.0.0.1 if no
@@ -732,6 +826,7 @@ class LoginWindow(
     private val preselectProfile: PcLoginProfile? = null,
     private val autoLogin: Boolean = false,
     private val credentialStore: PcCredentialStore = PcCredentialStore.shared,
+    existingUpdateController: PcUpdateController? = null,
 ) {
     private var config = AppConfig.load().also { cfg ->
         val pref = LanguagePreferenceStore.loadPreference(cfg.gridKey, cfg.username)
@@ -739,10 +834,11 @@ class LoginWindow(
     }
     // Self-update (mirror cycle 76, C4): one controller per login
     // window; the session window shares this instance (passed at
-    // construction). Persists through the config lambdas — the
-    // throttle + skip-tag live in AppConfig, so a re-login inside
-    // six hours does not re-check.
-    private val updateController = PcUpdateController(
+    // construction) and passes it back on logout so a staged update
+    // survives logout without re-downloading. Persists through the
+    // config lambdas — the throttle + skip-tag live in AppConfig, so a
+    // re-login inside six hours does not re-check.
+    private val updateController = existingUpdateController ?: PcUpdateController(
         { config },
         { updated -> config = updated; updated.save() },
     )
@@ -1068,6 +1164,22 @@ class LoginWindow(
         val utilityMenu = JPopupMenu()
         val updateMenuItem = JMenuItem(PcStrings.desktop("Check for Updates"))
         updateMenuItem.addActionListener { updateController.checkManual(frame) }
+        val loginUpdateStatusLabel = JLabel(" ")
+        val loginUpdateCancelButton = JButton(PcStrings.desktop("Cancel"))
+        val loginUpdateInstallButton = JButton(PcStrings.desktop("Install update"))
+        val loginUpdateDismissButton = JButton(PcStrings.desktop("Dismiss"))
+        loginUpdateCancelButton.addActionListener { updateController.cancelDownload() }
+        loginUpdateInstallButton.addActionListener { updateController.applyNow(frame) }
+        loginUpdateDismissButton.addActionListener { updateController.dismiss() }
+        loginUpdateStatusLabel.addMouseListener(object : java.awt.event.MouseAdapter() {
+            override fun mouseClicked(e: java.awt.event.MouseEvent) {
+                when (updateController.state) {
+                    is PcUpdateState.Failed -> updateController.retry(frame)
+                    is PcUpdateState.ReadyToInstall -> updateController.promptReadyToInstall(frame)
+                    else -> Unit
+                }
+            }
+        })
         val appearanceMenuItem = JMenuItem(PcTheme.headerText("Appearance"))
         appearanceMenuItem.addActionListener {
             showAppearanceDialog(frame, config) { updated ->
@@ -1138,6 +1250,26 @@ class LoginWindow(
         )
         statusLabel.minimumSize = Dimension(0, statusLabel.preferredSize.height)
         south.add(statusLabel, BorderLayout.NORTH)
+        val loginUpdateBar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0))
+        loginUpdateBar.isOpaque = false
+        loginUpdateBar.add(loginUpdateStatusLabel)
+        loginUpdateBar.add(loginUpdateCancelButton)
+        loginUpdateBar.add(loginUpdateInstallButton)
+        loginUpdateBar.add(loginUpdateDismissButton)
+        south.add(loginUpdateBar, BorderLayout.CENTER)
+        val syncLoginUpdateUi: (PcUpdateState) -> Unit = { state ->
+            loginUpdateStatusLabel.text = pcUpdateStatusText(state)
+            loginUpdateStatusLabel.isVisible = state !is PcUpdateState.Idle
+            loginUpdateCancelButton.isVisible = state is PcUpdateState.Downloading
+            loginUpdateInstallButton.isVisible = state is PcUpdateState.ReadyToInstall
+            loginUpdateDismissButton.isVisible = state is PcUpdateState.ReadyToInstall
+            loginUpdateBar.isVisible = state !is PcUpdateState.Idle
+            updateMenuItem.isEnabled = !updateController.busy()
+            south.revalidate()
+            south.repaint()
+        }
+        syncLoginUpdateUi(updateController.state)
+        updateController.statusListener = syncLoginUpdateUi
         val loginActionRow = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0))
         loginActionRow.isOpaque = false
         loginActionRow.add(offlineHubButton)
@@ -1333,6 +1465,7 @@ class LoginWindow(
         frame.addWindowListener(object : java.awt.event.WindowAdapter() {
             override fun windowClosing(e: java.awt.event.WindowEvent) {
                 passwordField.text = ""
+                updateController.applyDeferredOnExit()
             }
             override fun windowClosed(e: java.awt.event.WindowEvent) {
                 passwordField.text = ""
@@ -2135,17 +2268,7 @@ class SessionWindow(
     private var sharedMediaEnabled = true
     @Volatile private var extraObjectMediaCaps: Map<String, String> = emptyMap()
     private val webViewStorage = PcGridWebViewStorageManager(initialGridKey = gridKey)
-    private val parcelAudioPlayer: PcParcelAudioPlayer by lazy {
-        val cfg = AppConfig.load()
-        PcParcelAudioPlayer(
-            scope = sessionScope,
-            initialCustomUrl = cfg.customMusicUrl,
-            initialMusicEnabled = cfg.parcelMusicEnabled,
-            initialMusicVolume = cfg.parcelMusicVolume,
-            initialMediaEnabled = cfg.parcelMediaEnabled,
-            initialMediaVolume = cfg.parcelMediaVolume,
-        )
-    }
+    private var parcelAudioPlayer: PcParcelAudioPlayer? = null
     private var parcelPanelRef: PcParcelPanel? = null
     private var objectsPanelRef: PcObjectsPanel? = null
     private val mediaPlayback = MediaPlaybackSession(
@@ -2173,8 +2296,13 @@ class SessionWindow(
     private val checkUpdatesButton = JButton(PcStrings.desktop("Check for Updates"))
     // Self-update (mirror cycle 76, C4 — spec §5.4): the inline status
     // line beside the Check for Updates button, mirroring the trunk's
-    // UpdateSettingsRow placement by the version line.
+    // UpdateSettingsRow placement by the version line, plus inline
+    // cancel / install / install-on-exit actions for non-blocking staging.
     private val updateStatusLabel = PcAccessibleControls.accessibleStatusLabel(" ")
+    private val updateCancelButton = JButton(PcStrings.desktop("Cancel"))
+    private val updateInstallButton = JButton(PcStrings.desktop("Restart now"))
+    private val updateDeferButton = JButton(PcStrings.desktop("Install on exit"))
+    private val shutdownStarted = AtomicBoolean(false)
     // Bug reporting (mirror cycle 64): the MANUAL "Send bug report
     // now" button in the header action row — the bridge has no
     // Help/About menu, so this is its home. Prompts for an optional
@@ -2475,6 +2603,36 @@ class SessionWindow(
     // Inventory tab: folder tree + item list over session.inventory.
     private var inventoryPanel: InventoryPanel? = null
 
+    // Shared object selection model & creation suite (Wave 1 & Wave 2).
+    private val objectSelectionModel = PcObjectSelectionModel()
+    private var buildStudioPanel: BuildStudioPanel? = null
+    private var scriptEditorWindow: ScriptEditorWindow? = null
+
+    private fun openScriptEditorTab(
+        title: String,
+        itemId: app.linkpoint.base.Uuid,
+        objectId: app.linkpoint.base.Uuid? = null,
+        assetId: app.linkpoint.base.Uuid? = null,
+    ) {
+        val editor = scriptEditorWindow ?: ScriptEditorWindow(session, appScope) { msg ->
+            statusLabel.text = msg
+        }.also { scriptEditorWindow = it }
+        editor.openScript(title = title, itemId = itemId, objectId = objectId, assetId = assetId)
+    }
+
+    private fun openObjectBuyDialog(localId: Long, fullId: app.linkpoint.base.Uuid?) {
+        val initialProps = fullId?.let { session.propertiesStore[it] }
+        ObjectBuyDialog(
+            owner = frame,
+            session = session,
+            scope = appScope,
+            localId = localId,
+            objectId = fullId,
+            initialProps = initialProps,
+            onStatus = { msg -> statusLabel.text = msg },
+        ).isVisible = true
+    }
+
     // Search / Profile / Area search tabs (U-25 / U-26 / U-51 shell wiring).
     private var searchPanel: SearchPanel? = null
     private var profilePanel: ProfilePanel? = null
@@ -2534,13 +2692,12 @@ class SessionWindow(
     private val rlvaOpenDialogButton = JButton(PcStrings.desktop("Open RLVa Status & Emergency Controls"))
     private val rlvaStatusLabel = JLabel(PcStrings.desktop("RLVa is OFF."))
 
-    // Sound (Milestone 4 Phase A): OpenAL Soft backend + pure-JVM parcel music & 7-channel audio mixer.
+    // Sound (Milestone 4 Phase A): unified OpenAL Soft backend + parcel audio coordinator & 7-channel mixer.
     private var soundScene: SoundScene? = null
     private var soundBackend: OpenAlSoundBackend? = null
     private var soundPreviewController: PcSoundPreviewController? = null
     private var outfitsPanelComp: PcOutfitsPanel? = null
     private var shareSessionAdapter: PcShareSession? = null
-    private var parcelMusicPlayer: ParcelMusicPlayer? = null
     private var parcelPanelComp: PcParcelAdminPanel? = null
     @Volatile private var audioMixerState: AudioMixerState = AudioMixerState()
     private var audioMixerPopover: AudioMixerPopover? = null
@@ -3779,7 +3936,7 @@ class SessionWindow(
         val localSoundPreview = PcSoundPreviewController(
             scope = appScope,
             fetcher = sharedSoundFetcher,
-            outputDevice = { AppConfig.load().outputDevice.takeIf { it.isNotBlank() } },
+            backendProvider = { soundBackend },
         )
         soundPreviewController = localSoundPreview
         val outfitsReconciler = PcAttachmentStateReconciler()
@@ -3793,6 +3950,14 @@ class SessionWindow(
         val inventory = InventoryPanel(
             session = session,
             http = http,
+            onEditScript = { item ->
+                openScriptEditorTab(
+                    title = item.name,
+                    itemId = item.id,
+                    objectId = null,
+                    assetId = item.assetId,
+                )
+            },
             sessionId = Uuid.parse(loginResult.sessionId),
             seedCapability = loginResult.seedCapability,
             soundPreviewController = localSoundPreview,
@@ -4093,7 +4258,12 @@ class SessionWindow(
         // exists yet — and live-commits every control change (no Apply
         // button). The WinUI 3 shell half is a follow-up spec note only
         // (winui/mirror60-windows-followup.md).
-        val materialEditor = MaterialEditorPanel(session, appScope) { msg -> statusLabel.text = msg }
+        val materialEditor = MaterialEditorPanel(
+            session = session,
+            scope = appScope,
+            selectionModel = objectSelectionModel,
+            onStatus = { msg -> statusLabel.text = msg },
+        )
 
         // ---- Asset Upload tab (mirror cycle 121, asset-upload workflow) ----
         // Live NewFileAgentInventory capability adapter over the desktop http
@@ -4155,8 +4325,10 @@ class SessionWindow(
         )
         layoutCombo.selectedIndex = PcLayoutPacks.ALL.indexOfFirst { it.key == appearanceAccount.layoutKey }.coerceAtLeast(0)
         var headerPackCombo: JComboBox<String>? = null
+        var suppressAppearanceComboSync = false
         val packSubtitleLabel = JLabel(PcLayoutPacks.byKey(appearanceAccount.layoutKey).subtitle)
         fun applyAppearanceFromUi() {
+            if (suppressAppearanceComboSync) return
             val pal = PcPalettes.ALL.getOrNull(paletteCombo.selectedIndex) ?: PcPalettes.ALL.first()
             val lay = PcLayoutPacks.ALL.getOrNull(layoutCombo.selectedIndex) ?: PcLayoutPacks.DEFAULT
             val updatedConfig = AppConfig.load().copy(paletteKey = pal.key, layoutKey = lay.key)
@@ -5018,6 +5190,160 @@ class SessionWindow(
             addNote("Registers secondlife://, sl://, and hop:// under your Windows user account (HKCU\\Software\\Classes) with no administrator rights required. Clicking a browser link forwards it to this window; in-session teleports always ask for confirmation first.")
         }
 
+        // ---- Advanced and Cache: Backup, Restore & Reset (Android parity) ----
+        fun reloadPreferencesAfterBackup(updated: AppConfig, affected: Set<PcSettingsCategory>) {
+            val applyOnEdt = {
+                // Appearance & UI
+                if (PcSettingsCategory.APPEARANCE_UI in affected) {
+                    val pal = PcPalettes.byKey(updated.paletteKey)
+                    val lay = PcLayoutPacks.byKey(updated.layoutKey)
+                    suppressAppearanceComboSync = true
+                    try {
+                        val pIdx = PcPalettes.ALL.indexOfFirst { it.key == pal.key }.coerceAtLeast(0)
+                        val lIdx = PcLayoutPacks.ALL.indexOfFirst { it.key == lay.key }.coerceAtLeast(0)
+                        if (paletteCombo.selectedIndex != pIdx) paletteCombo.selectedIndex = pIdx
+                        if (layoutCombo.selectedIndex != lIdx) layoutCombo.selectedIndex = lIdx
+                    } finally {
+                        suppressAppearanceComboSync = false
+                    }
+                    packSubtitleLabel.text = lay.subtitle
+                    dockedLayoutBox.isSelected = updated.dockedLayoutEnabled
+                    confirmSessionExitBox.isSelected = updated.confirmSessionExit
+                    dockedWindow?.let { d ->
+                        if (lay.key != d.state.packKey) {
+                            dockedLayoutSaver?.flush()
+                            d.switchPack(lay.key, pal.key)
+                        }
+                        d.setCrtEffectsEnabled(updated.crtEffectsEnabled)
+                    }
+                    PcTheme.apply(pal.key, lay.key, updated.activeCustomTheme())
+                    PcTheme.applyTo(frame)
+                }
+
+                // Graphics & Phototools
+                if (PcSettingsCategory.GRAPHICS_PHOTOTOOLS in affected) {
+                    syncGraphicsSectionFromConfig(updated)
+                    disableCameraConstraintsBox.isSelected = updated.disableCameraConstraints
+                    adaptiveQualityBox.isSelected = updated.adaptiveQualityEnabled
+                    lodFactorSlider.value = (updated.renderVolumeLodFactor * 100).toInt().coerceIn(1, 400)
+                    lodFactorValueLabel.text = LodUi.formatLodFactor(updated.renderVolumeLodFactor)
+                    drawDistanceSlider.value = updated.drawDistance.coerceIn(16, 512)
+                    drawDistanceValueLabel.text = "${updated.drawDistance} m"
+                    showLodDebugBox.isSelected = updated.showLodDebug
+                    showRenderStatsBox.isSelected = updated.showRenderStats
+                    for ((i, entry) in SHADOW_DETAIL_LEVELS.withIndex()) {
+                        if (i < shadowDetailButtons.size) {
+                            shadowDetailButtons[i].isSelected = updated.shadowDetail == entry.first
+                        }
+                    }
+                    glowOnBox.isSelected = updated.glowOn
+                    showHudBox.isSelected = updated.showHudAttachments
+                    animeshLeftClickBox.isSelected = updated.animeshAllowLeftClick
+                    animeshOffsetSpinner.value = updated.animeshMaxLegalOffset.toDouble()
+                    animeshSizeSpinner.value = updated.animeshMaxLegalSize.toDouble()
+                    animeshDebugBox.isSelected = updated.animeshDebug
+                    view3d?.applyLodSettings(updated.toLodSettings())
+                    view3d?.applyShadowDetail(updated.shadowDetail)
+                    view3d?.applyGlowOn(updated.glowOn)
+                    view3d?.applyRenderSettings(updated.toRenderSettings())
+                    view3d?.applyShowHudAttachments(updated.showHudAttachments)
+                    view3d?.applyRenderStatsOverlay(updated.showRenderStats, updated.showRenderStats)
+                    session.setAnimeshSettings(updated.toAnimeshSettings())
+                }
+
+                // Controls & Audio
+                if (PcSettingsCategory.CONTROLS_AUDIO in affected) {
+                    applyAudioMixerState(updated.toAudioMixerState(), commitPersist = false)
+                    mediaAutoPlayBox.isSelected = updated.mediaAutoPlayEnable
+                    mediaTentativeBox.isSelected = updated.mediaTentativeAutoPlay
+                    parcelMusicEnabledBox.isSelected = updated.parcelMusicEnabled
+                    parcelMediaEnabledBox.isSelected = updated.parcelMediaEnabled
+                    sharedMediaEnabledBox.isSelected = updated.sharedMediaEnabled
+                    disableCameraConstraintsBox.isSelected = updated.disableCameraConstraints
+                    view3d?.applyDisableCameraConstraints(updated.disableCameraConstraints)
+                    val style = updated.toMovementControlStyle()
+                    val jMode = updated.toJoystickHorizontalMode()
+                    movementStyleBox.selectedIndex = if (style == PcMovementControlStyle.JOYSTICK) 1 else 0
+                    joystickModeBox.selectedIndex = if (jMode == PcJoystickHorizontalMode.STRAFE) 1 else 0
+                    joystickModeBox.isEnabled = movementStyleBox.selectedIndex == 1
+                    view3d?.applyMovementSettings(style, jMode)
+                    val gp = updated.toGameControlSettings()
+                    gamepadEnableBox.isSelected = gp.enabled
+                    gamepadSensitivitySlider.value = (gp.sensitivity * 10).toInt().coerceIn(5, 20)
+                    gamepadDeadZoneSlider.value = gp.deadZones.firstOrNull() ?: 2048
+                    gamepadInvertLeftYBox.isSelected = gp.invertMask and (1 shl 1) != 0
+                    gamepadInvertRightYBox.isSelected = gp.invertMask and (1 shl 3) != 0
+                    gamepadModeBox.selectedIndex = when (gp.mode) {
+                        app.linkpoint.core.input.GameControlMode.MOUSELOOK -> 1
+                        app.linkpoint.core.input.GameControlMode.FLYCAM -> 2
+                        app.linkpoint.core.input.GameControlMode.CURSOR -> 3
+                        else -> 0
+                    }
+                    gamepadSendBox.isSelected = gp.sendToServer
+                    gamepadRumbleTeleportBox.isSelected = gp.rumbleTeleport
+                    gamepadRumbleImBox.isSelected = gp.rumbleIm
+                    gamepadRumbleCollisionBox.isSelected = gp.rumbleCollision
+                    gameControlBridge?.applySettings(gp)
+                    gameControlBridge?.mappingConfig = updated.toGamepadMappingConfig()
+                    val cmdText = CmdLineStore.readText(gridKey, updated.username)
+                    if (cmdText != null) session.loadCmdLineSettings(cmdText)
+                    cmdLineBox.isSelected = CmdLineStore.loadSettings(gridKey, updated.username).enabled
+                }
+
+                // Social & AO
+                if (PcSettingsCategory.SOCIAL_AO in affected) {
+                    alertPrefs = PcAlertPrefs.fromConfig(updated)
+                    alertImBox.isSelected = updated.alertImEnabled
+                    alertGroupBox.isSelected = updated.alertGroupEnabled
+                    alertOfferBox.isSelected = updated.alertOfferEnabled
+                    alertFriendOnlineBox.isSelected = updated.alertFriendOnlineEnabled
+                    alertToastsBox.isSelected = updated.alertToastsEnabled
+                    alertSoundsBox.isSelected = updated.alertSoundsEnabled
+                    alertTaskbarFlashBox.isSelected = updated.alertTaskbarFlashEnabled
+                    val omniText = OmnifilterStore.readText(gridKey, updated.username)
+                    if (omniText != null) session.loadOmnifilterSettings(omniText)
+                    omnifilterBox.isSelected = OmnifilterStore.loadSettings(gridKey, updated.username).enabled
+                    AssetBlacklistStore.loadInto(session, gridKey, updated.username)
+                }
+
+                // Advanced & Storage
+                if (PcSettingsCategory.ADVANCED_STORAGE in affected) {
+                    val reloadedMacros = MacroStore.loadSettings()
+                    macroLslBox.isSelected = reloadedMacros.acceptLslCommands
+                    macroPrefixField.text = reloadedMacros.commandPrefix
+                    macroLslPrefixField.text = reloadedMacros.lslCommandPrefix
+                    macroScriptNameField.text = reloadedMacros.automationScriptName
+                    macroMaxStepsSpinner.value = reloadedMacros.maxStepsPerRun
+                    textModeBox.isSelected = updated.textMode
+                    noAssetFetchBox.isSelected = TextModeStore.loadSettings().noAssetFetch
+                    bugReportsBox.isSelected = updated.bugReportsOn
+                    bugReportEndpointField.text = updated.bugReportEndpoint
+                }
+            }
+            if (SwingUtilities.isEventDispatchThread()) {
+                applyOnEdt()
+            } else {
+                SwingUtilities.invokeLater(applyOnEdt)
+            }
+        }
+        val settingsBackupService = PcSettingsBackupService(
+            onReloadLiveState = { updated, affected -> reloadPreferencesAfterBackup(updated, affected) },
+        )
+        val settingsBackupPanel = PcSettingsBackupPanel(
+            service = settingsBackupService,
+            parentComponentProvider = { frame },
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+        preferenceSections += buildPreferenceSection(
+            id = "settings_backup_restore_reset",
+            category = PcPreferenceCategory.ADVANCED_CACHE,
+            title = PcStrings.desktop("Backup, Restore & Reset"),
+            keywords = PcSettingsBackupPanel.SECTION_KEYWORDS,
+        ) {
+            addNote(PcStrings.desktop("Export preferences to JSON, migrate settings between Linkpoint Android and Linkpoint PC, or reset selected categories with one-click Undo."))
+            addRow(settingsBackupPanel)
+        }
+
         val settingsTab = PcPreferencesPanel(preferenceSections)
 
         // ---- Automation Hub tab: Quick Routines, Automation Rules & /lua console ---
@@ -5111,7 +5437,21 @@ class SessionWindow(
         // note and the rest of the session window still opens, instead of
         // the failure escaping show() and taking the whole login with it.
         val panel3d = guarded("3D view") {
-            View3DPanel(session, http, appScope, mediaPlayback = mediaPlayback)
+            View3DPanel(
+                session = session,
+                http = http,
+                scope = appScope,
+                mediaPlayback = mediaPlayback,
+                selectionModel = objectSelectionModel,
+                onEditObject = { localId ->
+                    objectSelectionModel.selectSingle(localId)
+                    buildStudioPanel?.selectTab(BuildStudioTab.OBJECT)
+                    selectSessionPanel("objects")
+                },
+                onBuyObject = { localId, fullId ->
+                    openObjectBuyDialog(localId, fullId)
+                },
+            )
         }
         if (panel3d != null) {
             val panel3dConfig = AppConfig.load()
@@ -5341,7 +5681,7 @@ class SessionWindow(
         cameraPanelRef = cameraPanel
         view3d?.onCameraModeChanged = { cameraPanel.refreshCameraMode() }
 
-        // ---- Sound (M4 Phase A) + 7-channel audio mixer + parcel music player --------
+        // ---- Sound (M4 Phase A) + 7-channel audio mixer + unified OpenAL parcel audio ----
         val prefs = AppConfig.load()
         audioMixerState = prefs.toAudioMixerState()
         val soundFetcher = sharedSoundFetcher
@@ -5353,25 +5693,30 @@ class SessionWindow(
                     SoundCategory.SOUNDS -> audioMixerState.categoryRelativeGain(AudioChannel.SOUNDS)
                     SoundCategory.AMBIENT -> audioMixerState.categoryRelativeGain(AudioChannel.AMBIENT)
                     SoundCategory.UI -> audioMixerState.effectiveGain(AudioChannel.UI)
+                    SoundCategory.PREVIEW -> audioMixerState.effectiveGain(AudioChannel.MASTER)
                 }
             },
         )
         val scene = SoundScene(backend, soundFetcher)
         backend.onFinished = { ch -> scene.onChannelFinished(ch) }
-        val musicPlayer = ParcelMusicPlayer(
-            outputDevice = { AppConfig.load().outputDevice.takeIf { it.isNotBlank() } },
+        val parcelAudio = PcParcelAudioPlayer(
+            scope = sessionScope,
+            musicBackend = OpenAlStreamMediaBackend(backend),
+            mediaBackend = OpenAlStreamMediaBackend(backend),
+            initialCustomUrl = prefs.customMusicUrl,
+            initialMusicEnabled = prefs.parcelMusicEnabled,
+            initialMusicVolume = prefs.parcelMusicVolume,
+            initialMediaEnabled = prefs.parcelMediaEnabled,
+            initialMediaVolume = prefs.parcelMediaVolume,
         )
-        musicPlayer.onStateChanged = { snap ->
-            SwingUtilities.invokeLater { updateMusicUi(snap) }
-        }
         soundBackend = backend
         soundScene = scene
-        parcelMusicPlayer = musicPlayer
+        parcelAudioPlayer = parcelAudio
         audioMixerPopover = AudioMixerPopover(audioMixerState) { next, commitPersist ->
             applyAudioMixerState(next, commitPersist)
         }
         applyAudioMixerState(audioMixerState, commitPersist = false)
-        updateMusicUi(musicPlayer.currentSnapshot)
+        updateMusicUi(parcelAudio.toMusicSnapshot())
 
         // ---- Voice tab (M4 Phase B, engine wired in M5, deferred in M5.1) ---------------
         // The panel is built WITHOUT an engine. The engine — the app's half
@@ -5392,7 +5737,6 @@ class SessionWindow(
             AppConfig.load().copy(inputDevice = input ?: "", outputDevice = output ?: "").save()
             soundBackend?.setOutputDevice(output?.takeIf { it.isNotBlank() })
             voiceEngine?.applyDeviceChoices()
-            parcelMusicPlayer?.onOutputDeviceChanged()
         }
         voicePanel = voice
 
@@ -5465,28 +5809,37 @@ class SessionWindow(
             section.refreshFromConfig()
             host.add(rows, java.awt.BorderLayout.CENTER)
         }
-        val objectsPanel = PcObjectsPanel(
-            objectsProvider = { session.scene.snapshot() },
-            tracker = mediaTracker,
-            onOpenSharedMedia = { fullId, face -> openSharedMediaSheet(fullId, face) },
-        ).also { objectsPanelRef = it }
+        val objectsPanel = BuildStudioPanel(
+            session = session,
+            scope = appScope,
+            selectionModel = objectSelectionModel,
+            onStatus = { msg -> statusLabel.text = msg },
+            onOpenMaterialEditor = { selectSessionPanel("materials") },
+            onOpenScriptEditor = { title, itemId, objectId, assetId ->
+                openScriptEditorTab(title, itemId, objectId, assetId)
+            },
+            onBuyObject = { localId, fullId ->
+                openObjectBuyDialog(localId, fullId)
+            },
+        ).also { buildStudioPanel = it }
         val liveAudioPanel = PcParcelPanel(
             parcelProvider = { session.parcel.value },
             regionProvider = { session.region.value?.name ?: "" },
-            musicSnapshotProvider = { parcelMusicPlayer?.currentSnapshot ?: ParcelMusicSnapshot() },
-            onPlayMusic = { url ->
+            musicSnapshotProvider = { parcelAudioPlayer?.toMusicSnapshot() ?: ParcelMusicSnapshot() },
+            onPlayMusic = { _ ->
                 if (audioMixerState.musicMuted) {
                     applyAudioMixerState(audioMixerState.withMuted(AudioChannel.MUSIC, false), commitPersist = true)
                 }
-                parcelMusicPlayer?.play(url)
+                parcelAudioPlayer?.playMusic()
             },
-            onStopMusic = { parcelMusicPlayer?.stop() },
+            onStopMusic = { parcelAudioPlayer?.stopMusic() },
             onStatus = { msg -> statusLabel.text = msg },
             audioPlayer = parcelAudioPlayer,
             onCustomUrlSaved = { url ->
                 AppConfig.load().copy(customMusicUrl = url).save()
             },
             onVolumeChanged = { vol ->
+                applyAudioMixerState(audioMixerState.withVolume(AudioChannel.MUSIC, vol), commitPersist = true)
                 AppConfig.load().copy(parcelMusicVolume = vol, parcelMediaVolume = vol).save()
             },
         ).also { parcelPanelRef = it }
@@ -5496,14 +5849,14 @@ class SessionWindow(
             experienceStore = experienceStore,
             onStatus = { msg -> statusLabel.text = msg },
             gateway = worldAdminGateway,
-            musicSnapshotProvider = { parcelMusicPlayer?.currentSnapshot ?: ParcelMusicSnapshot() },
-            onPlayMusic = { url ->
+            musicSnapshotProvider = { parcelAudioPlayer?.toMusicSnapshot() ?: ParcelMusicSnapshot() },
+            onPlayMusic = { _ ->
                 if (audioMixerState.musicMuted) {
                     applyAudioMixerState(audioMixerState.withMuted(AudioChannel.MUSIC, false), commitPersist = true)
                 }
-                parcelMusicPlayer?.play(url)
+                parcelAudioPlayer?.playMusic()
             },
-            onStopMusic = { parcelMusicPlayer?.stop() },
+            onStopMusic = { parcelAudioPlayer?.stopMusic() },
             liveAudioComponent = liveAudioPanel,
         )
         parcelPanelComp = parcelPanel
@@ -5897,20 +6250,55 @@ class SessionWindow(
         sessionMenuBar = menuBarHost
         frame.jMenuBar = menuBarHost.menuBar
         PcSessionShortcuts.install(frame.rootPane, shellActions)
-        // Self-update (mirror cycle 76, C4 — spec §5.4): keep the status
-        // label, polite live region, retry button, and More hub's Viewer & System section synced.
+        // Self-update (mirror cycle 76, C4 — spec §5.4): wire the
+        // inline status line, polite live region, focusable Retry update
+        // button on failure, inline cancel / ready actions, and More
+        // hub's Viewer & System section to the controller. Clicking the
+        // status label retries on failure or opens the ready-to-install
+        // prompt when an update is staged.
         val updateStatusLiveRegion = PcLiveRegion(updateStatusLabel)
-        updateStatusLabel.text = pcUpdateStatusText(updateController.state)
-        updateStatusLabel.toolTipText = PcStrings.desktop("Update status")
-        updateController.statusListener = { state ->
+        updateStatusLabel.toolTipText = PcStrings.desktop("Update status — click to retry on failure or apply when ready")
+        updateStatusLabel.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(e: MouseEvent) {
+                when (updateController.state) {
+                    is PcUpdateState.Failed -> updateController.retry(frame)
+                    is PcUpdateState.ReadyToInstall -> updateController.promptReadyToInstall(frame)
+                    else -> Unit
+                }
+            }
+        })
+        updateCancelButton.addActionListener { updateController.cancelDownload() }
+        updateInstallButton.addActionListener { updateController.applyNow(frame) }
+        updateDeferButton.addActionListener { updateController.deferInstallOnExit() }
+        val southUpdateBar = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0))
+        southUpdateBar.add(updateStatusLabel)
+        southUpdateBar.add(retryUpdateButton)
+        southUpdateBar.add(updateCancelButton)
+        southUpdateBar.add(updateInstallButton)
+        southUpdateBar.add(updateDeferButton)
+        val syncUpdateUi: (PcUpdateState, Boolean) -> Unit = { state, announce ->
             val statusText = pcUpdateStatusText(state)
             updateStatusLabel.text = statusText
             moreHubPanel?.setUpdateStatusText(statusText)
             val failed = state is PcUpdateState.Failed
             retryUpdateButton.isVisible = failed
             retryUpdateButton.isEnabled = failed
-            if (statusText.isNotBlank()) {
+            updateCancelButton.isVisible = state is PcUpdateState.Downloading
+            updateInstallButton.isVisible = state is PcUpdateState.ReadyToInstall
+            updateDeferButton.isVisible = state is PcUpdateState.ReadyToInstall && !state.installOnExit
+            checkUpdatesButton.isEnabled = !updateController.busy()
+            if (announce && statusText.isNotBlank()) {
                 updateStatusLiveRegion.announce(statusText, assertive = false)
+            }
+            southUpdateBar.revalidate()
+            southUpdateBar.repaint()
+        }
+        syncUpdateUi(updateController.state, false)
+        updateController.statusListener = { state -> syncUpdateUi(state, true) }
+        updateController.registerSessionShutdownHook { timeoutMs, onComplete ->
+            shutdownSessionGracefully(logoutTimeoutMs = timeoutMs) {
+                frame.dispose()
+                onComplete()
             }
         }
         val soundStrip = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
@@ -5944,6 +6332,10 @@ class SessionWindow(
         frame.addWindowListener(object : java.awt.event.WindowAdapter() {
             override fun windowClosing(e: java.awt.event.WindowEvent) {
                 requestCloseWindow()
+            }
+
+            override fun windowClosed(e: java.awt.event.WindowEvent) {
+                updateController.clearSessionShutdownHook()
             }
         })
         frame.addWindowFocusListener(object : java.awt.event.WindowAdapter() {
@@ -5982,9 +6374,6 @@ class SessionWindow(
         }
         val southBar = JPanel(BorderLayout())
         southBar.add(statusLabel, BorderLayout.CENTER)
-        val southUpdateBar = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0))
-        southUpdateBar.add(updateStatusLabel)
-        southUpdateBar.add(retryUpdateButton)
         southBar.add(southUpdateBar, BorderLayout.EAST)
         frame.add(southBar, BorderLayout.SOUTH)
         applyTextScaleToChatPanes()
@@ -6759,25 +7148,18 @@ class SessionWindow(
         }
         musicToggleButton.addActionListener {
             if (syncingAudioControls) return@addActionListener
-            val snap = parcelMusicPlayer?.currentSnapshot ?: ParcelMusicSnapshot()
-            val active = snap.state == ParcelMusicState.PLAYING ||
-                snap.state == ParcelMusicState.CONNECTING ||
-                snap.state == ParcelMusicState.BUFFERING ||
-                snap.state == ParcelMusicState.RECONNECTING
+            val player = parcelAudioPlayer
+            val snap = player?.toMusicSnapshot() ?: ParcelMusicSnapshot()
+            val active = snap.state.isActive
             if (!active) {
                 if (audioMixerState.musicMuted) {
                     applyAudioMixerState(audioMixerState.withMuted(AudioChannel.MUSIC, false), commitPersist = true)
                 }
-                val url = session.parcel.value?.musicUrl?.trim().orEmpty()
-                if (url.isNotEmpty()) {
-                    parcelMusicPlayer?.play(url)
-                } else {
-                    parcelMusicPlayer?.play()
-                }
+                player?.playMusic()
             } else {
-                parcelMusicPlayer?.pause()
+                player?.pauseMusic()
             }
-            updateMusicUi(parcelMusicPlayer?.currentSnapshot ?: ParcelMusicSnapshot())
+            updateMusicUi(player?.toMusicSnapshot() ?: ParcelMusicSnapshot())
         }
         mediaToggleButton.addActionListener {
             if (syncingAudioControls) return@addActionListener
@@ -6967,21 +7349,26 @@ class SessionWindow(
             }
             if (!confirmed) return
         }
-        connectionBanner.applyState(connectionRecovery.onLoggingOut())
-        teardownSession { kotlin.system.exitProcess(0) }
+        shutdownSessionGracefully {
+            frame.dispose()
+            updateController.applyDeferredOnExit()
+            AppConfig.flush()
+            kotlin.system.exitProcess(0)
+        }
     }
 
     /**
-     * Shared session teardown called by both [logoutToLogin] and
-     * [requestCloseWindow]. Saves durable chat history archives before host
-     * teardown and `session.logout()`, cancels [sessionScope] (leaving
-     * process-global [appScope] active), closes background host executors,
-     * detaches the update status listener, disposes detached IM frames, and
-     * launches `session.logout()` and `AppConfig.flush()` on [appScope]
-     * before invoking [onLoggedOut] on the EDT.
+     * Shared session teardown called by [shutdownSessionGracefully].
+     * Saves durable chat history archives before host teardown and
+     * `session.logout()`, cancels [sessionScope] (leaving process-global
+     * [appScope] active), closes background host executors, detaches the
+     * update shutdown hook and status listener, and disposes detached IM
+     * frames.
      */
-    private fun teardownSession(onLoggedOut: () -> Unit) {
+    private fun teardownSession() {
         PcActiveSlurlRouter.detachSession(this)
+        updateController.clearSessionShutdownHook()
+        updateController.statusListener = null
         disconnectDialogGate.markUserInitiatedLogout()
         minimapTimer?.stop()
         gameControlBridge?.stop()
@@ -7024,11 +7411,11 @@ class SessionWindow(
         recordingConsentSession.clear()
         // U-54: the history archives save BEFORE logout and BEFORE host
         // teardown — the store is cleared by teardown, and the archives
-        // are the durable half. Synchronous: the window-close path exits
-        // the process after logout returns, so a collector save could
-        // race it. A dropped connection (no logout) loses the in-memory
-        // rows — the archive is a cache, the service re-serves them on
-        // the next pass.
+        // are the durable half. Synchronous: the window-close and update-
+        // restart paths exit the process after logout returns, so a
+        // collector save could race it. A dropped connection (no logout)
+        // loses the in-memory rows — the archive is a cache, the service
+        // re-serves them on the next pass.
         runCatching {
             val account = AppConfig.load()
             ChatHistoryArchiveStore.saveAll(session, loginResult.fullName, account.gridKey, account.username)
@@ -7048,7 +7435,6 @@ class SessionWindow(
         sessionScope.cancel()
         runCatching { pcChatLogHost?.close() }
         runCatching { pcPresenceHost?.close() }
-        updateController.statusListener = null
         val disposeDetached = {
             // Defensive copy because each frame's windowClosed listener mutates tornOffFrames.
             val detachedFrames = tornOffFrames.values.toList()
@@ -7063,10 +7449,37 @@ class SessionWindow(
         } else {
             SwingUtilities.invokeLater(disposeDetached)
         }
-        appScope.launch {
-            runCatching { session.logout() }
-            AppConfig.flush()
-            SwingUtilities.invokeLater { onLoggedOut() }
+    }
+
+    /**
+     * Shared graceful session teardown used by window closing, logout to
+     * login, and immediate update restart. Runs [teardownSession] on the
+     * EDT and awaits [ViewerSession.logout] with a bounded timeout before
+     * invoking [onComplete] on the EDT.
+     */
+    private fun shutdownSessionGracefully(
+        logoutTimeoutMs: Long = UPDATE_LOGOUT_TIMEOUT_MS,
+        onComplete: () -> Unit,
+    ) {
+        if (!shutdownStarted.compareAndSet(false, true)) return
+        val runTeardown = {
+            connectionBanner.applyState(connectionRecovery.onLoggingOut())
+            logoutButton.isEnabled = false
+            applySessionControlsEnabled(false)
+            statusLabel.text = PcStrings.desktop("Logging out…")
+            teardownSession()
+            appScope.launch {
+                withTimeoutOrNull(logoutTimeoutMs) {
+                    runCatching { session.logout() }
+                }
+                AppConfig.flush()
+                SwingUtilities.invokeLater { onComplete() }
+            }
+        }
+        if (SwingUtilities.isEventDispatchThread()) {
+            runTeardown()
+        } else {
+            SwingUtilities.invokeLater { runTeardown() }
         }
     }
 
@@ -7083,13 +7496,13 @@ class SessionWindow(
             }
             if (!confirmed) return
         }
-        connectionBanner.applyState(connectionRecovery.onLoggingOut())
-        logoutButton.isEnabled = false
-        applySessionControlsEnabled(false)
-        statusLabel.text = "Logging out…"
-        teardownSession {
+        shutdownSessionGracefully {
             frame.dispose()
-            LoginWindow(preselectProfile = preselect, autoLogin = autoLogin).show()
+            LoginWindow(
+                preselectProfile = preselect,
+                autoLogin = autoLogin,
+                existingUpdateController = updateController,
+            ).show()
         }
     }
 
@@ -7111,11 +7524,13 @@ class SessionWindow(
         val masterOn = !clamped.masterMuted
         soundScene?.masterVolume = masterGain
         soundScene?.enabled = masterOn
-        if (!masterOn) soundScene?.stopAll()
+        if (!masterOn) {
+            soundScene?.stopAll()
+            soundPreviewController?.stop()
+        }
         soundBackend?.refreshCategoryGains()
 
-        parcelMusicPlayer?.setGain(clamped.effectiveGain(AudioChannel.MUSIC))
-        parcelMusicPlayer?.setEnabled(masterOn && !clamped.musicMuted)
+        parcelAudioPlayer?.applyMixerState(clamped)
 
         voiceEngine?.setPlayoutVolume(
             clamped.effectiveGain(AudioChannel.VOICE),
@@ -7137,10 +7552,7 @@ class SessionWindow(
     }
 
     private fun updateMusicUi(snap: ParcelMusicSnapshot) {
-        val active = snap.state == ParcelMusicState.PLAYING ||
-            snap.state == ParcelMusicState.CONNECTING ||
-            snap.state == ParcelMusicState.BUFFERING ||
-            snap.state == ParcelMusicState.RECONNECTING
+        val active = snap.state.isActive
         val hasUrl = snap.url.isNotBlank() || StreamUrlValidator.isValid(session.parcel.value?.musicUrl)
         syncingAudioControls = true
         try {
@@ -7190,9 +7602,8 @@ class SessionWindow(
     }
 
     private fun stopAudio() {
-        runCatching { parcelMusicPlayer?.shutdown() }
         voicePanel?.stop()
-        runCatching { parcelAudioPlayer.release() }
+        runCatching { parcelAudioPlayer?.release() }
         outfitsPanelComp?.stop()
         runCatching { soundPreviewController?.stop() }
         runCatching { soundScene?.stopAll() }
@@ -7209,7 +7620,7 @@ class SessionWindow(
         mediaTentativeAutoPlay = sessionConfig.mediaTentativeAutoPlay
         sharedMediaEnabled = sessionConfig.sharedMediaEnabled
         webViewStorage.onGridSwitched(gridKey)
-        parcelAudioPlayer.updatePreferences(
+        parcelAudioPlayer?.updatePreferences(
             musicOn = sessionConfig.parcelMusicEnabled,
             musicVol = sessionConfig.parcelMusicVolume,
             mediaOn = sessionConfig.parcelMediaEnabled,
@@ -7322,33 +7733,46 @@ class SessionWindow(
                     // presence reply history + resets the status to
                     // ONLINE (same session-local rule as the chat log).
                     if (state == ConnectionState.DISCONNECTED) pcPresenceHost?.onDisconnected()
-                    if (state == ConnectionState.DISCONNECTED) parcelMusicPlayer?.stop()
                     if (disconnectDialogGate.onConnectionState(state)) {
                         showDisconnectDialog("Connection to the region was lost.")
                     }
                 }
             }
         }
-        // Parcel audio & live ObjectMedia (MOAP) collectors.
+        // Single unified parcel audio coordinator collector (session.state, parcel, parcelMedia, mediaPlayback).
         sessionScope.launch {
+            val audio = parcelAudioPlayer ?: return@launch
             fun syncParcelAudio() {
                 val connected = session.state.value == app.linkpoint.core.model.ConnectionState.CONNECTED
                 val parcel = session.parcel.value
                 val pm = session.parcelMedia.value
                 val pb = session.mediaPlayback.value
-                parcelAudioPlayer.updateFromSession(
+                audio.updateFromSession(
                     isConnected = connected,
                     musicUrl = parcel?.musicUrl,
                     media = pm,
                     simState = pb.state,
                     simLoop = pb.loop,
                 )
-                SwingUtilities.invokeLater { parcelPanelRef?.refresh() }
+                SwingUtilities.invokeLater {
+                    parcelPanelRef?.refresh()
+                    parcelPanelComp?.refresh()
+                    updateMusicUi(audio.toMusicSnapshot())
+                }
             }
+            launch { session.state.collect { syncParcelAudio() } }
             launch { session.parcel.collect { syncParcelAudio() } }
             launch { session.parcelMedia.collect { syncParcelAudio() } }
             launch { session.mediaPlayback.collect { syncParcelAudio() } }
-            launch { parcelAudioPlayer.state.collect { SwingUtilities.invokeLater { parcelPanelRef?.refresh() } } }
+            launch {
+                audio.state.collect {
+                    SwingUtilities.invokeLater {
+                        parcelPanelRef?.refresh()
+                        parcelPanelComp?.refresh()
+                        updateMusicUi(audio.toMusicSnapshot())
+                    }
+                }
+            }
         }
         sessionScope.launch {
             val inFlight = java.util.Collections.synchronizedSet(HashSet<Uuid>())
@@ -7419,13 +7843,8 @@ class SessionWindow(
             teleportNav?.onCoreTeleportSession(tpState)
         } }
         sessionScope.launch {
-            session.parcel.collect { parcel ->
-                parcelMusicPlayer?.onParcelChanged(parcel?.musicUrl)
+            session.parcel.collect {
                 publishAutomationSnapshot()
-                SwingUtilities.invokeLater {
-                    parcelPanelComp?.refresh()
-                    updateMusicUi(parcelMusicPlayer?.currentSnapshot ?: ParcelMusicSnapshot())
-                }
             }
         }
         sessionScope.launch { session.capabilities.collect { SwingUtilities.invokeLater { assetUploadPanel?.refreshSessionState() } } }
@@ -9291,7 +9710,7 @@ class SessionWindow(
         mediaAutoPlayEnable = saved.mediaAutoPlayEnable
         mediaTentativeAutoPlay = saved.mediaTentativeAutoPlay
         sharedMediaEnabled = saved.sharedMediaEnabled
-        parcelAudioPlayer.updatePreferences(
+        parcelAudioPlayer?.updatePreferences(
             musicOn = saved.parcelMusicEnabled,
             musicVol = saved.parcelMusicVolume,
             mediaOn = saved.parcelMediaEnabled,
