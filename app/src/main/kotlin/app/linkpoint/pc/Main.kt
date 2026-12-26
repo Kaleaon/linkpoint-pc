@@ -42,6 +42,7 @@ import app.linkpoint.pc.layout.LpLayoutModel
 import app.linkpoint.pc.layout.LpPanelCategory
 import app.linkpoint.pc.layout.LpViewport
 import app.linkpoint.pc.layout.swing.PcCategorizedTabs
+import app.linkpoint.pc.layout.swing.PcCommandPaletteCommand
 import app.linkpoint.pc.layout.swing.PcCommandPaletteDialog
 import app.linkpoint.pc.layout.swing.PcDockedLayoutSaver
 import app.linkpoint.pc.layout.swing.PcDockedSessionWindow
@@ -2506,6 +2507,8 @@ class SessionWindow(
     private var poserPanel: PoserPanel? = null
     private var bodyShapePanel: PcBodyShapePanel? = null
     private var animationExplorerPanel: PcAnimationExplorerPanel? = null
+    private var avatarHealthCoordinator: PcAvatarHealthCoordinator? = null
+    private var avatarHealthPanel: PcAvatarHealthPanel? = null
     private var gesturesPanel: PcGesturesPanel? = null
     private var cameraPanelRef: CameraPanel? = null
     private var photoToolsPanel: PhotoToolsPanel? = null
@@ -3996,6 +3999,20 @@ class SessionWindow(
             session,
         ) { msg -> statusLabel.text = msg }
         animationExplorerPanel = animationExplorer
+        val healthCoord = PcAvatarHealthCoordinator(
+            gateway = SessionAvatarHealthGateway(session = session, scope = sessionScope),
+        )
+        avatarHealthCoordinator = healthCoord
+        val avatarHealth = PcAvatarHealthPanel(
+            coordinator = healthCoord,
+            onOpenAnimationExplorer = { selectSessionPanel("animation_explorer") },
+            onOpenExperiences = {
+                selectSessionPanel("parcel")
+                parcelPanelComp?.selectExperiencesTab()
+            },
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+        avatarHealthPanel = avatarHealth
         val gestures = PcGesturesPanel(
             session, appScope, gridKey, poserAccount.username,
         ) { msg -> statusLabel.text = msg }
@@ -5135,6 +5152,7 @@ class SessionWindow(
                 }
             }
             panel3d.onSnapshotClick = { openSnapshotFloater() }
+            panel3d.onAvatarHealthClick = { selectSessionPanel("avatar_health") }
             panel3d.onToggleRenderStats = { toggleRenderStatsFromUi() }
             panel3d.applyRenderStatsOverlay(panel3dConfig.showRenderStats, perfMonitor = false)
             panel3d.hoverHeightMetersProvider = { pcQuickPrefsPanel?.currentHoverHeightMeters() ?: 0f }
@@ -5361,6 +5379,8 @@ class SessionWindow(
                 inventory.findOriginalAndNavigate(linkItem)
             },
             onStatus = { msg -> statusLabel.text = msg },
+            selfComplexitySummaryProvider = { healthCoord.snapshot().complexityBadgeText() },
+            onOpenAvatarHealth = { selectSessionPanel("avatar_health") },
         )
         outfitsPanelComp = outfitsPanel
         val offlineGridPanel = PcOfflineCompanionHubPanel(
@@ -5527,6 +5547,7 @@ class SessionWindow(
                 // crashing the docked window build.
                 "quick_prefs" to quickPrefsFallback,
                 "body_shape" to { bodyShape },
+                "avatar_health" to { avatarHealth },
                 "animation_explorer" to { animationExplorer },
                 "gestures" to { gestures },
                 "poser" to { poser },
@@ -5608,6 +5629,7 @@ class SessionWindow(
                 "transactions" to transactionsTab,
                 "inventory" to inventoryGated,
                 "outfits" to outfitsPanel,
+                "avatar_health" to avatarHealth,
                 "body_shape" to bodyShape,
                 "animation_explorer" to animationExplorer,
                 "gestures" to gestures,
@@ -5731,6 +5753,21 @@ class SessionWindow(
             onSelectLayoutPack = { packKey ->
                 val idx = PcLayoutPacks.ALL.indexOfFirst { it.key == packKey }
                 if (idx >= 0) layoutCombo.selectedIndex = idx
+            },
+            onOpenAvatarHealth = { selectSessionPanel("avatar_health") },
+            onStopAndRevokePermissions = {
+                avatarHealthPanel?.triggerStopAndRevoke()
+                    ?: run {
+                        val res = avatarHealthCoordinator?.stopAndRevokePermissions()
+                        if (res != null) statusLabel.text = res.formattedMessage()
+                    }
+            },
+            onFullAvatarReset = {
+                avatarHealthPanel?.triggerFullAvatarReset()
+                    ?: sessionScope.launch(Dispatchers.Default) {
+                        val res = avatarHealthCoordinator?.fullAvatarReset()
+                        if (res != null) SwingUtilities.invokeLater { statusLabel.text = res.formattedMessage() }
+                    }
             },
         )
         val menuBarHost = PcSessionMenuBar(
@@ -6738,9 +6775,90 @@ class SessionWindow(
     }
 
     private fun openCommandPalette(extendedMode: Boolean) {
-        PcCommandPaletteDialog(frame, extendedMode) { entry ->
-            selectSessionPanel(entry.id)
-        }.isVisible = true
+        val recoveryCommands = listOf(
+            PcCommandPaletteCommand(
+                id = "avatar_health.full_reset",
+                title = PcStrings.desktop("Avatar Health: Full Avatar Reset"),
+                categoryLabel = PcStrings.desktop("Avatar Recovery"),
+                keywords = "reset undeform rebake stuck avatar",
+            ),
+            PcCommandPaletteCommand(
+                id = "avatar_health.stop_revoke",
+                title = PcStrings.desktop("Avatar Health: Stop & Revoke Permissions"),
+                categoryLabel = PcStrings.desktop("Avatar Recovery"),
+                keywords = "stop animations revoke permissions release controls",
+            ),
+            PcCommandPaletteCommand(
+                id = "avatar_health.stop_animations",
+                title = PcStrings.desktop("Avatar Health: Stop Animations"),
+                categoryLabel = PcStrings.desktop("Avatar Recovery"),
+                keywords = "stop animations stuck",
+            ),
+            PcCommandPaletteCommand(
+                id = "avatar_health.release_controls",
+                title = PcStrings.desktop("Avatar Health: Release Controls"),
+                categoryLabel = PcStrings.desktop("Avatar Recovery"),
+                keywords = "release controls hijacked script",
+            ),
+            PcCommandPaletteCommand(
+                id = "avatar_health.reset_skeleton",
+                title = PcStrings.desktop("Avatar Health: Reset Skeleton & Undeform"),
+                categoryLabel = PcStrings.desktop("Avatar Recovery"),
+                keywords = "undeform skeleton pose reset",
+            ),
+            PcCommandPaletteCommand(
+                id = "avatar_health.refresh_attachments",
+                title = PcStrings.desktop("Avatar Health: Refresh Attachments"),
+                categoryLabel = PcStrings.desktop("Avatar Recovery"),
+                keywords = "attachments refresh worn complexity",
+            ),
+            PcCommandPaletteCommand(
+                id = "avatar_health.force_rebake",
+                title = PcStrings.desktop("Avatar Health: Force Appearance Rebake"),
+                categoryLabel = PcStrings.desktop("Avatar Recovery"),
+                keywords = "rebake bom appearance textures",
+            ),
+        )
+        PcCommandPaletteDialog(
+            owner = frame,
+            extendedMode = extendedMode,
+            commands = recoveryCommands,
+            onCommand = { cmd -> executeAvatarHealthCommand(cmd.id) },
+            onSelect = { entry -> selectSessionPanel(entry.id) },
+        ).isVisible = true
+    }
+
+    private fun executeAvatarHealthCommand(commandId: String) {
+        val coord = avatarHealthCoordinator ?: return
+        when (commandId) {
+            "avatar_health.full_reset" -> avatarHealthPanel?.triggerFullAvatarReset()
+            "avatar_health.stop_revoke" -> avatarHealthPanel?.triggerStopAndRevoke()
+            "avatar_health.stop_animations" -> {
+                statusLabel.text = coord.stopAnimations().formattedMessage()
+                avatarHealthPanel?.refresh()
+            }
+            "avatar_health.release_controls" -> {
+                statusLabel.text = coord.releaseControls().formattedMessage()
+                avatarHealthPanel?.refresh()
+            }
+            "avatar_health.reset_skeleton" -> {
+                statusLabel.text = coord.resetSkeletonAndUndeform().formattedMessage()
+                avatarHealthPanel?.refresh()
+            }
+            "avatar_health.refresh_attachments" -> {
+                sessionScope.launch(Dispatchers.Default) {
+                    val res = coord.refreshAttachments()
+                    SwingUtilities.invokeLater {
+                        statusLabel.text = res.formattedMessage()
+                        avatarHealthPanel?.refresh()
+                    }
+                }
+            }
+            "avatar_health.force_rebake" -> {
+                statusLabel.text = coord.forceAppearanceRebake().formattedMessage()
+                avatarHealthPanel?.refresh()
+            }
+        }
     }
 
     private fun requestCloseWindow() {
@@ -6783,6 +6901,7 @@ class SessionWindow(
         areaSearchPanel?.stop()
         teleportPanel?.stop()
         worldMapPanel?.stop()
+        avatarHealthPanel?.stop()
         notificationCenterPanel?.stop()
         notificationCenter.expireAndClearOnLogout()
         chatAnnouncer.stop()

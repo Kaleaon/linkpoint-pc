@@ -768,7 +768,7 @@ class PcDockedSessionWindow(
         "notices", "teleport", "objects", "parcel", "outfits",
         "cache", "diagnostics", "offline_grid", "grid_console",
         "asset_upload", "chat_logs", "ao_client", "quick_prefs", "snapshot",
-        "body_shape", "animation_explorer", "gestures",
+        "body_shape", "animation_explorer", "gestures", "avatar_health",
     )
 
     /** Build the PANELS popup menu for the current state and viewer mode.

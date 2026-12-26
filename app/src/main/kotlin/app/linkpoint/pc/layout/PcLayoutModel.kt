@@ -276,6 +276,7 @@ object LpLayoutModel {
         extraDef("body_shape", "BODY SHAPE STUDIO"),
         extraDef("animation_explorer", "ANIMATION EXPLORER"),
         extraDef("gestures", "GESTURES"),
+        extraDef("avatar_health", "AVATAR HEALTH"),
     )
 
     /** Catalog-only bridge extras not in REGISTRY. Since chat_logs, ao_client,
@@ -318,6 +319,7 @@ object LpLayoutModel {
         // Avatar
         LpPanelCatalogEntry("inventory", "Inventory", LpPanelCategory.AVATAR),
         LpPanelCatalogEntry("outfits", "Outfits", LpPanelCategory.AVATAR),
+        LpPanelCatalogEntry("avatar_health", "Avatar Health", LpPanelCategory.AVATAR),
         LpPanelCatalogEntry("body_shape", "Body Shape Studio", LpPanelCategory.AVATAR),
         LpPanelCatalogEntry("animation_explorer", "Animation Explorer", LpPanelCategory.AVATAR),
         LpPanelCatalogEntry("gestures", "Gestures", LpPanelCategory.AVATAR),

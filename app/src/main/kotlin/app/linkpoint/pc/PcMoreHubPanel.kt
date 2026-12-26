@@ -70,6 +70,7 @@ object PcMoreHubRouting {
         "animation_override", "ao_client" -> "Animation Override"
         "body_shape" -> "Body Shape Studio"
         "animation_explorer" -> "Animation Explorer"
+        "avatar_health" -> "Avatar Health"
         "gestures" -> "Gestures"
         "quick_prefs" -> "Quick-Prefs"
         "poser" -> "Poser"

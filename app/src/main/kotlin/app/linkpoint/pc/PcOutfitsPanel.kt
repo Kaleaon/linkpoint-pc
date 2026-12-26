@@ -66,11 +66,20 @@ class PcOutfitsPanel(
     private val viewportSnapshotProvider: () -> BufferedImage? = { null },
     private val onFindOriginal: (InventoryItem) -> Unit = {},
     private val onStatus: (String) -> Unit = {},
+    private val selfComplexitySummaryProvider: () -> String? = { null },
+    private val onOpenAvatarHealth: () -> Unit = {},
 ) : JPanel(BorderLayout()) {
 
     private val panelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val tabs = JTabbedPane()
     private val statusLabel = PcAccessibleControls.accessibleStatusLabel("Outfits ready.")
+    val selfComplexityBadgeLabel = JLabel(PcStrings.desktop("Self Complexity: ARC 0"))
+    val avatarHealthShortcutButton = PcAccessibleControls.accessibleActionButton(
+        text = PcStrings.desktop("Avatar Health…"),
+        accessibleDescription = PcStrings.desktop("Open Avatar Health panel to inspect attachment complexity and recover avatar"),
+    ) {
+        onOpenAvatarHealth()
+    }
 
     // ---- Tab 1: Outfits & Lookbook ----
     private var pinnedIds: Set<Uuid> = PcPinnedOutfitsStore.load()
@@ -149,13 +158,33 @@ class PcOutfitsPanel(
             lastTabIndex = nextIdx
         }
 
+        val healthShortcutBar = JPanel(BorderLayout(8, 2)).apply {
+            border = BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(0, 0, 1, 0, Color.GRAY),
+                BorderFactory.createEmptyBorder(4, 8, 4, 8),
+            )
+            add(selfComplexityBadgeLabel, BorderLayout.CENTER)
+            add(avatarHealthShortcutButton, BorderLayout.EAST)
+        }
+        add(healthShortcutBar, BorderLayout.NORTH)
         add(tabs, BorderLayout.CENTER)
         add(statusLabel, BorderLayout.SOUTH)
         refreshAll()
     }
 
+    /** Update the compact self-complexity badge in the Outfits header strip. */
+    fun refreshSelfComplexitySummary() {
+        val summary = selfComplexitySummaryProvider()
+        selfComplexityBadgeLabel.text = if (!summary.isNullOrBlank()) {
+            PcStrings.desktopFmt("Self Complexity: {0}", summary)
+        } else {
+            PcStrings.desktop("Self Complexity: unavailable")
+        }
+    }
+
     /** Public refresh hook called when inventory/wearables update or panel opens. */
     fun refreshAll() {
+        refreshSelfComplexitySummary()
         refreshLookbook()
         appearanceState.syncFromSession(
             weights = appearanceSession.visualParamWeights,
