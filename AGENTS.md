@@ -1,6 +1,6 @@
 # Local Verification Guide (`AGENTS.md`)
 
-This guide documents the local pre-commit hooks, multi-language lint checks, fast verification scripts, full bridge build/selftest commands, and Windows WinUI 3 shell verification steps so contributors and coding agents can achieve full parity with `.github/workflows/lint.yml`, `.github/workflows/ci.yml`, and `.github/workflows/winui-ci.yml` before pushing.
+This guide documents the local pre-commit hooks, multi-language lint checks, fast verification scripts, full bridge build/selftest commands, Linkpoint Diagnostics checks, and Windows WinUI 3 shell verification steps so contributors and coding agents can achieve full parity with `.github/workflows/lint.yml`, `.github/workflows/ci.yml`, `.github/workflows/build-diagnostics.yml`, and `.github/workflows/winui-ci.yml` before pushing.
 
 ---
 
@@ -222,4 +222,43 @@ Test-Path "winui\LinkpointWinUI\obj\x64\Release\PolicyHeaderCheck.obj"
 foreach ($f in @("LinkpointWinUI.exe", "LinkpointWinUI.pri", "Microsoft.UI.Xaml.dll")) {
   Test-Path (Join-Path "winui\LinkpointWinUI\bin\x64\Release" $f)
 }
+```
+
+---
+
+## 7. Linkpoint Diagnostics Verification (`.github/workflows/ci.yml` & `.github/workflows/build-diagnostics.yml`)
+
+The Linux `build-and-selftest` job in `.github/workflows/ci.yml` (and the manual Windows installer workflow in `.github/workflows/build-diagnostics.yml`) resolves the pinned LWJGL JARs dynamically from `app/deps.sha256`, verifies their SHA-256 checksums, compiles `diagnostics/src/main/java/app/linkpoint/diag/LinkpointDiagnostics.java` with `javac -Xlint:all -Werror`, and executes `--selftest` headlessly.
+
+Run the exact same check locally from the repository root (reuses `app/.deps` populated by `app/build.sh`, downloading and verifying any missing LWJGL JARs from Maven Central):
+
+```bash
+set -euo pipefail
+mkdir -p app/.deps /tmp/diagnostics-out
+cp_entries=()
+while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+  line="${raw_line%$'\r'}"
+  line="${line#"${line%%[![:space:]]*}"}"
+  case "$line" in ""|\#*) continue ;; esac
+  read -r expected_sha name maven_path <<< "$line"
+  if [[ "$name" =~ ^(lwjgl|lwjgl-opengl|lwjgl-jawt|lwjgl3-awt)-[0-9].*\.jar$ ]] && [[ "$name" != *-natives-* ]]; then
+    jar_path="app/.deps/${name}"
+    if [ ! -f "$jar_path" ]; then
+      curl -fsSL -o "$jar_path" "https://repo1.maven.org/maven2/${maven_path}"
+    fi
+    actual_sha="$(sha256sum "$jar_path" | awk '{print tolower($1)}')"
+    expected_sha="$(printf '%s' "$expected_sha" | tr '[:upper:]' '[:lower:]')"
+    if [ "$actual_sha" != "$expected_sha" ]; then
+      rm -f "$jar_path"
+      echo "ERROR: SHA-256 mismatch for $name" >&2
+      exit 1
+    fi
+    cp_entries+=("$jar_path")
+  fi
+done < app/deps.sha256
+[ "${#cp_entries[@]}" -eq 4 ]
+diag_cp="$(IFS=:; printf '%s' "${cp_entries[*]}")"
+javac -Xlint:all -Werror -cp "$diag_cp" -d /tmp/diagnostics-out \
+  diagnostics/src/main/java/app/linkpoint/diag/LinkpointDiagnostics.java
+java -cp "/tmp/diagnostics-out:${diag_cp}" app.linkpoint.diag.LinkpointDiagnostics --selftest
 ```
