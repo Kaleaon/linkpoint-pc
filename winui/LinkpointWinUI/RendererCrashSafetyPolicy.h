@@ -60,10 +60,10 @@ inline int reclaimUnused(std::vector<T>& retired,
                 it = retired.erase(it);
                 ++reclaimed;
             } else {
-                ++it;  // refused: keep retired, retry next pass
+                ++it; // refused: keep retired, retry next pass
             }
         } else {
-            ++it;  // still bound to a live renderable: keep retired
+            ++it; // still bound to a live renderable: keep retired
         }
     }
     return reclaimed;
@@ -153,7 +153,9 @@ inline bool cameraInsideAlphaShouldHide(const std::vector<std::string>& shaderPa
 // Per-object transition (Android hiddenByCameraInsideAlpha flag):
 // hide removes the entity from its scene, restore re-adds it; no
 // scene churn while the state is unchanged.
-enum class AlphaVisibilityAction { None, Hide, Restore };
+enum class AlphaVisibilityAction { None,
+                                   Hide,
+                                   Restore };
 
 inline AlphaVisibilityAction alphaVisibilityTransition(bool currentlyHidden, bool shouldHide) {
     if (shouldHide == currentlyHidden) return AlphaVisibilityAction::None;
@@ -216,7 +218,7 @@ class BreadcrumbRing {
         const std::string message = sanitizedMessage.substr(0, kBreadcrumbMessageMaxChars);
         if (!ring_.empty() && ring_.back().category == category &&
             ring_.back().message == message) {
-            return false;  // consecutive duplicate: suppressed
+            return false; // consecutive duplicate: suppressed
         }
         if (ring_.size() >= kMaxBreadcrumbs) ring_.pop_front();
         ring_.push_back({timestampMs, category, message});
@@ -259,7 +261,10 @@ inline int rendererCrashSafetySelfTest() {
     auto check = [&failures](bool ok) { if (!ok) ++failures; };
 
     // #71 refused destroy: kept retired, tracking intact, retry wins.
-    struct Fake { std::string name; std::uint64_t handle; };
+    struct Fake {
+        std::string name;
+        std::uint64_t handle;
+    };
     {
         std::vector<Fake> retired{{"prim_lit#in-use", 0xABCD0001ULL},
                                   {"prim_lit#free", 0xABCD0002ULL}};
@@ -292,8 +297,7 @@ inline int rendererCrashSafetySelfTest() {
         check(retired.size() == 1 && retired[0].name == "bound");
         check(removed.size() == 1 && removed[0] == "stale");
         std::vector<Fake> none;
-        check(reclaimUnused<Fake>(none, {}, [](const Fake& f) { return f.handle; },
-                                  [](const Fake&) {}, [](const Fake&) { return true; }) == 0);
+        check(reclaimUnused<Fake>(none, {}, [](const Fake& f) { return f.handle; }, [](const Fake&) {}, [](const Fake&) { return true; }) == 0);
     }
     // Destroy attempt: zero handle skips native; refusal caught, logged once.
     {
@@ -342,8 +346,8 @@ inline int rendererCrashSafetySelfTest() {
         check(effectiveVramBudgetMb(256, 1024 * mb) == 256);
         check(effectiveVramBudgetMb(64, 128 * mb) == 64);
         check(effectiveVramBudgetMb(4096, 8192 * mb) == 1024);
-        check(effectiveVramBudgetMb(16, 8192 * mb) == 64);    // floor clamp
-        check(effectiveVramBudgetMb(1024, 100 * mb) == 64);   // cap floored at 64
+        check(effectiveVramBudgetMb(16, 8192 * mb) == 64);  // floor clamp
+        check(effectiveVramBudgetMb(1024, 100 * mb) == 64); // cap floored at 64
         auto caps = poolCapsForBudgetMb(102);
         check(caps.texturePoolBytes == 51 * mb);
         check(caps.geometryPoolBytes == 34 * mb);
@@ -359,9 +363,9 @@ inline int rendererCrashSafetySelfTest() {
     {
         BreadcrumbRing ring;
         check(ring.record("region", "Entered region A", 1));
-        check(!ring.record("region", "Entered region A", 2));   // consecutive dup
-        check(ring.record("session", "Entered region A", 3));   // other category
-        check(ring.record("region", "Entered region A", 4));    // no longer consecutive
+        check(!ring.record("region", "Entered region A", 2)); // consecutive dup
+        check(ring.record("session", "Entered region A", 3)); // other category
+        check(ring.record("region", "Entered region A", 4));  // no longer consecutive
         check(ring.entries().size() == 3);
         check(ring.record("x", std::string(300, 'y'), 5));
         check(ring.entries().back().message.size() == 240);
@@ -373,7 +377,7 @@ inline int rendererCrashSafetySelfTest() {
 
         RegionBreadcrumbGate gate;
         check(gate.onRegion(1, std::string("A")) == std::optional<std::string>("A"));
-        check(!gate.onRegion(1, std::string("A")).has_value());  // position sync
+        check(!gate.onRegion(1, std::string("A")).has_value()); // position sync
         check(gate.onRegion(2, std::string("A")) == std::optional<std::string>("A"));
         check(!gate.onRegion(3, std::string("  ")).has_value());
         check(!gate.onRegion(3, std::string("  ")).has_value());
@@ -384,4 +388,4 @@ inline int rendererCrashSafetySelfTest() {
     return failures;
 }
 
-}  // namespace linkpoint::renderer_crash_safety
+} // namespace linkpoint::renderer_crash_safety

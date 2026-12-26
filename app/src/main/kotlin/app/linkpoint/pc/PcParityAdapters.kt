@@ -519,7 +519,7 @@ class PcInventoryActionsSessionAdapter(
         }
         return try {
             val sep = if (cap.contains('?')) '&' else '?'
-            val url = "${cap}${sep}notecard_id=${assetId}"
+            val url = "${cap}${sep}notecard_id=$assetId"
             val resp = client.get(url, emptyMap(), 30_000)
             if (!resp.ok) {
                 return Result.failure(IllegalStateException("Could not fetch notecard (HTTP ${resp.status})."))

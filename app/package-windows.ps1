@@ -7,15 +7,27 @@
 #
 #   dist/LinkpointPC/            jpackage app-image (LinkpointPC.exe,
 #                                app/, runtime/)
+#   dist/linkpoint-pc-portable-<version>.zip
+#                                primary first-install portable archive:
+#                                app-image contents + LinkpointPC.bat +
+#                                README.txt + portable.txt at the root
+#                                so all state stays inside the extracted
+#                                folder.
 #   dist/linkpoint-pc-app-<version>.zip
-#                                the app-image contents at the zip root
-#                                + LinkpointPC.bat + README.txt — the
-#                                exact layout the in-app updater already
-#                                knows how to install over an old copy.
+#                                allowlisted in-app updater archive:
+#                                app-image contents + LinkpointPC.bat +
+#                                README.txt (no portable.txt) so older
+#                                clients pass runtime payload checks and
+#                                keep their current data directory.
 #
 # The exe pins -Duser.dir to the install root (the app-image's parent
 # of app/), so linkpoint-pc.properties / linkpoint-pc.log / the updater
 # keep living exactly where the .bat layout put them.
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute(
+    'PSAvoidUsingPlainTextForPassword',
+    '',
+    Justification = 'Signing certificate password is supplied via CI secret env var and passed to signtool.exe /p.'
+)]
 param(
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^\d+\.\d+\.\d+$')]
@@ -25,7 +37,6 @@ param(
     [string]$TimestampUrl = $(if ($env:WINDOWS_SIGN_TIMESTAMP_URL) { $env:WINDOWS_SIGN_TIMESTAMP_URL } else { "http://timestamp.digicert.com" }),
     [switch]$RequireSigning,
     [switch]$AllowUntrustedRoot,
-    [switch]$SkipInstaller,
     [string]$BudgetsPath = "",
     [string]$SizeReportOut = ""
 )
@@ -46,27 +57,37 @@ function Find-SignTool {
 }
 
 function Invoke-AuthenticodeSign {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute(
+        'PSAvoidUsingPlainTextForPassword',
+        '',
+        Justification = 'Signing certificate password is supplied via CI secret env var and passed to signtool.exe /p.'
+    )]
     param(
-        [Parameter(Mandatory = $true)][string]$FilePath
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string]$CertPfxPath,
+        [string]$CertPassword,
+        [string]$TimestampServerUrl,
+        [bool]$MustSign = $false,
+        [bool]$AllowUntrusted = $false
     )
-    if (-not $SignCertPfxPath) {
-        if ($RequireSigning) {
+    if (-not $CertPfxPath) {
+        if ($MustSign) {
             throw "Authenticode signing is required (-RequireSigning) but no SignCertPfxPath was provided"
         }
         Write-Host "SKIP signing $FilePath (no certificate configured)"
         return
     }
-    if (-not (Test-Path $SignCertPfxPath)) {
-        throw "Signing certificate file not found: $SignCertPfxPath"
+    if (-not (Test-Path $CertPfxPath)) {
+        throw "Signing certificate file not found: $CertPfxPath"
     }
     $signtool = Find-SignTool
-    $signArgs = @("sign", "/fd", "SHA256", "/td", "SHA256", "/tr", $TimestampUrl, "/f", $SignCertPfxPath)
-    if ($SignCertPassword) {
-        $signArgs += @("/p", $SignCertPassword)
+    $signArgs = @("sign", "/fd", "SHA256", "/td", "SHA256", "/tr", $TimestampServerUrl, "/f", $CertPfxPath)
+    if ($CertPassword) {
+        $signArgs += @("/p", $CertPassword)
     }
     $signArgs += $FilePath
 
-    Write-Host "Signing $FilePath with timestamp server $TimestampUrl ..."
+    Write-Host "Signing $FilePath with timestamp server $TimestampServerUrl ..."
     & $signtool @signArgs
     if ($LASTEXITCODE -ne 0) {
         throw "signtool.exe failed ($LASTEXITCODE) while signing $FilePath"
@@ -80,13 +101,21 @@ function Invoke-AuthenticodeSign {
         throw "Authenticode verification failed for ${FilePath}: missing TimeStamperCertificate"
     }
     if ($sig.Status -ne "Valid") {
-        if ($AllowUntrustedRoot -and $sig.Status -eq "UnknownError") {
+        if ($AllowUntrusted -and $sig.Status -eq "UnknownError") {
             Write-Warning "Signed $FilePath with untrusted root allowed (-AllowUntrustedRoot): $($sig.StatusMessage)"
         } else {
             throw "Authenticode signature for $FilePath is not Valid (Status=$($sig.Status): $($sig.StatusMessage))"
         }
     }
     Write-Host "SIGNED OK: $FilePath (Subject=$($sig.SignerCertificate.Subject), Timestamp=$($sig.TimeStamperCertificate.Subject))"
+}
+
+$SignParams = @{
+    CertPfxPath        = $SignCertPfxPath
+    CertPassword       = $SignCertPassword
+    TimestampServerUrl = $TimestampUrl
+    MustSign           = $RequireSigning.IsPresent
+    AllowUntrusted     = $AllowUntrustedRoot.IsPresent
 }
 
 $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -100,10 +129,12 @@ $CdsWorkDir = Join-Path $DistDir "appcds-work"
 if (Test-Path $DistDir) { Remove-Item -Recurse -Force $DistDir }
 New-Item -ItemType Directory -Force $InputDir, $CdsWorkDir | Out-Null
 
-# jpackage input: the app jar, native XInput DLL, and every dependency jar, flat.
-Copy-Item (Join-Path $AppDir "build\linkpoint-pc.jar") $InputDir
+# jpackage input: the app jar, every dependency jar, and the native XInput bridge DLL, flat.
 $xinputDll = Join-Path $AppDir "build\linkpoint-xinput.dll"
-if (-not (Test-Path $xinputDll)) { throw "Native XInput DLL not found: $xinputDll (run app/build-windows.ps1 first)" }
+if (-not (Test-Path $xinputDll)) {
+    throw "Native XInput bridge DLL not found: $xinputDll (run app/build-windows.ps1 first)"
+}
+Copy-Item (Join-Path $AppDir "build\linkpoint-pc.jar") $InputDir
 Copy-Item $xinputDll $InputDir
 Get-ChildItem (Join-Path $AppDir ".deps\*.jar") | Copy-Item -Destination $InputDir
 
@@ -163,7 +194,7 @@ foreach ($requiredMod in @("java.desktop", "jdk.crypto.ec", "java.xml", "java.ne
     --main-jar linkpoint-pc.jar `
     --main-class app.linkpoint.pc.MainKt `
     --java-options "-Duser.dir=`$APPDIR\.." `
-    --java-options "-Djava.library.path=`$APPDIR" `
+    --java-options "-Djava.library.path=`$APPDIR;`$APPDIR\.." `
     --java-options "-Xshare:auto" `
     --java-options "-XX:SharedArchiveFile=`$APPDIR\linkpoint-pc.jsa" `
     --vendor "Linkpoint" `
@@ -171,6 +202,8 @@ foreach ($requiredMod in @("java.desktop", "jdk.crypto.ec", "java.xml", "java.ne
 if ($LASTEXITCODE -ne 0) { throw "jpackage failed ($LASTEXITCODE)" }
 $appExe = Join-Path $ImageDir "LinkpointPC.exe"
 if (-not (Test-Path $appExe)) { throw "LinkpointPC.exe was not produced" }
+$packagedXinputDll = Join-Path $ImageDir "app\linkpoint-xinput.dll"
+if (-not (Test-Path $packagedXinputDll)) { throw "Packaged app\linkpoint-xinput.dll was not produced" }
 
 # Generate a deterministic, install-path-portable static AppCDS archive
 # (app\linkpoint-pc.jsa) using the packaged trimmed runtime so cold launches
@@ -187,9 +220,9 @@ Write-Host "Generating deterministic AppCDS archive ($cdsArchivePath)..."
 Push-Location $CdsWorkDir
 try {
     & $packagedJava `
-        -Xshare:off `
+        "-Xshare:off" `
         "-XX:DumpLoadedClassList=$rawClassList" `
-        -Djava.awt.headless=true `
+        "-Djava.awt.headless=true" `
         -cp $cdsClasspath `
         app.linkpoint.pc.MainKt --appcds-warmup
     if ($LASTEXITCODE -ne 0) {
@@ -213,7 +246,7 @@ if (-not $portableClasses -or $portableClasses.Count -eq 0) {
 [System.IO.File]::WriteAllLines($filteredClassList, [string[]]$portableClasses, [System.Text.Encoding]::ASCII)
 
 & $packagedJava `
-    -Xshare:dump `
+    "-Xshare:dump" `
     "-XX:SharedClassListFile=$filteredClassList" `
     "-XX:SharedArchiveFile=$cdsArchivePath"
 if ($LASTEXITCODE -ne 0) {
@@ -222,15 +255,16 @@ if ($LASTEXITCODE -ne 0) {
 if (-not (Test-Path $cdsArchivePath) -or (Get-Item $cdsArchivePath).Length -le 0) {
     throw "AppCDS archive was not created or is empty: $cdsArchivePath"
 }
-& $packagedJava -Xshare:on "-XX:SharedArchiveFile=$cdsArchivePath" -version
+& $packagedJava "-Xshare:on" "-XX:SharedArchiveFile=$cdsArchivePath" -version
 if ($LASTEXITCODE -ne 0) {
     throw "AppCDS archive verification failed ($LASTEXITCODE)"
 }
 Write-Host "AppCDS archive ready: $cdsArchivePath ($([math]::Round((Get-Item $cdsArchivePath).Length / 1MB, 2)) MB, $($portableClasses.Count) classes)"
 
-# Sign LinkpointPC.exe before packaging the zip and per-user installer so
-# both distribution channels carry the signed application binary.
-Invoke-AuthenticodeSign -FilePath $appExe
+# Sign LinkpointPC.exe and linkpoint-xinput.dll before packaging the portable
+# and updater zips so both distribution archives carry signed binaries.
+Invoke-AuthenticodeSign -FilePath $appExe @SignParams
+Invoke-AuthenticodeSign -FilePath $packagedXinputDll @SignParams
 
 # Fallback launcher: prefer the exe; the old jre path stays for
 # installs that predate the exe layout. Includes a pre-launch recovery
@@ -272,7 +306,7 @@ exit /b 1
 :launch
 if exist "LinkpointPC.exe" (start "" "LinkpointPC.exe" %* & exit /b 0)
 if exist "jre\bin\javaw.exe" (
-  start "" "jre\bin\javaw.exe" -Djava.library.path=app -cp "app\linkpoint-pc.jar;app\lib\*" app.linkpoint.pc.MainKt %*
+  start "" "jre\bin\javaw.exe" "-Djava.library.path=app;." -cp "app\linkpoint-pc.jar;app\lib\*" app.linkpoint.pc.MainKt %*
   exit /b 0
 )
 echo LinkpointPC.exe not found next to this file.
@@ -281,83 +315,95 @@ pause
 Set-Content -Path (Join-Path $ImageDir "LinkpointPC.bat") -Value $bat -Encoding Ascii
 Copy-Item (Join-Path $AppDir "README.md") (Join-Path $ImageDir "README.txt")
 
-# First-install path (O6 P1, pass 2): a jpackage installer .exe
-# alongside the app-image. --app-image reuses the already-signed
-# LinkpointPC.exe above, --win-per-user-install installs under
-# %LOCALAPPDATA% without elevation, and a fixed --win-upgrade-uuid
-# ensures Windows Installer upgrades the prior per-user installation in
-# place across releases while user state stays safe in
-# %LOCALAPPDATA%\Linkpoint. The zip remains the updater + manual-install
-# artifact; the installer is for first installs only. Soft-fail by
-# design: if the installer step ever breaks on a future JDK, the release
-# still ships the zip.
-if ($SkipInstaller) {
-    Write-Host "SKIP per-user installer (-SkipInstaller)"
-} else {
-    $WinUpgradeUuid = "8e4c9f72-6a1d-4b5e-9c3a-7f2e1d0b8a45"
-    & jpackage `
-        --type exe `
-        --name LinkpointPC `
-        --dest $DistDir `
-        --app-image $ImageDir `
-        --vendor "Linkpoint" `
-        --description "Linkpoint Viewer for Windows" `
-        --app-version $Version `
-        --win-per-user-install `
-        --win-upgrade-uuid $WinUpgradeUuid `
-        --win-shortcut
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning "jpackage installer step failed ($LASTEXITCODE) - shipping the zip only"
-    } else {
-        $installer = Get-ChildItem $DistDir -Filter "LinkpointPC-*.exe" | Select-Object -First 1
-        if ($installer) {
-            Invoke-AuthenticodeSign -FilePath $installer.FullName
-            Write-Host "INSTALLER=$($installer.FullName)"
-        }
-    }
-}
-
+# Build the allowlisted updater zip first (without portable.txt) so older
+# clients pass runtime payload checks and preserve their current data directory.
 $zip = Join-Path $DistDir "linkpoint-pc-app-$Version.zip"
 Compress-Archive -Path (Join-Path $ImageDir "*") -DestinationPath $zip -CompressionLevel Optimal
 
-# Audit the real release zip against the shipped-binary allowlist so no
-# user-state store, log file, or updater artifact can ever ship in a release.
+# Build the primary first-install portable zip by cloning the updater zip and
+# inserting a root portable.txt marker so extracted copies keep all settings,
+# caches, and logs inside the extracted directory.
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$allowedRootFiles = @("linkpointpc.exe", "linkpointpc.bat", "readme.txt")
-$allowedRootDirs = @("app", "runtime")
-$violations = New-Object System.Collections.Generic.List[string]
-$archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+$portableZip = Join-Path $DistDir "linkpoint-pc-portable-$Version.zip"
+Copy-Item -Path $zip -Destination $portableZip -Force
+$portableArchive = [System.IO.Compression.ZipFile]::Open($portableZip, [System.IO.Compression.ZipArchiveMode]::Update)
 try {
-    if ($archive.Entries.Count -eq 0) {
-        $violations.Add("<empty-zip>")
-    }
-    foreach ($entry in $archive.Entries) {
-        $norm = $entry.FullName -replace '\\', '/'
-        while ($norm.StartsWith("/")) { $norm = $norm.Substring(1) }
-        while ($norm.StartsWith("./")) { $norm = $norm.Substring(2) }
-        $isDir = $norm.EndsWith("/")
-        $segments = @($norm.Split('/') | Where-Object { $_ -ne "" })
-        $ok = $false
-        if ($segments.Count -gt 0 -and -not ($segments -contains "." -or $segments -contains "..")) {
-            $root = $segments[0].ToLowerInvariant()
-            if ($segments.Count -eq 1) {
-                $ok = if ($isDir) { $allowedRootDirs -contains $root } else { $allowedRootFiles -contains $root }
-            } else {
-                $ok = $allowedRootDirs -contains $root
-            }
-        }
-        if (-not $ok) {
-            $violations.Add($entry.FullName)
-        }
+    $markerEntry = $portableArchive.CreateEntry("portable.txt", [System.IO.Compression.CompressionLevel]::Optimal)
+    $writer = New-Object System.IO.StreamWriter($markerEntry.Open(), [System.Text.Encoding]::ASCII)
+    try {
+        $writer.WriteLine("# Portable mode marker for Linkpoint PC.")
+        $writer.WriteLine("# Keeping this file next to LinkpointPC.exe stores all settings, caches, and logs in this folder.")
+    } finally {
+        $writer.Dispose()
     }
 } finally {
-    $archive.Dispose()
-}
-if ($violations.Count -gt 0) {
-    throw "Release zip payload audit failed ($($violations.Count) disallowed entries): $($violations -join ', ')"
+    $portableArchive.Dispose()
 }
 
+# Audit both release zips against their allowlists so no user-state store,
+# log file, or updater artifact can ever ship in a release.
+function Test-ReleaseZipPayload {
+    param(
+        [Parameter(Mandatory = $true)][string]$ZipPath,
+        [switch]$Portable
+    )
+    $allowedRootFiles = if ($Portable) {
+        @("linkpointpc.exe", "linkpointpc.bat", "readme.txt", "portable.txt")
+    } else {
+        @("linkpointpc.exe", "linkpointpc.bat", "readme.txt")
+    }
+    $allowedRootDirs = @("app", "runtime")
+    $violations = New-Object System.Collections.Generic.List[string]
+    $hasPortableMarker = $false
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        if ($archive.Entries.Count -eq 0) {
+            $violations.Add("<empty-zip>")
+        }
+        foreach ($entry in $archive.Entries) {
+            $norm = $entry.FullName -replace '\\', '/'
+            while ($norm.StartsWith("/")) { $norm = $norm.Substring(1) }
+            while ($norm.StartsWith("./")) { $norm = $norm.Substring(2) }
+            $isDir = $norm.EndsWith("/")
+            $segments = @($norm.Split('/') | Where-Object { $_ -ne "" })
+            $ok = $false
+            if ($segments.Count -gt 0 -and -not ($segments -contains "." -or $segments -contains "..")) {
+                $root = $segments[0].ToLowerInvariant()
+                if ($segments.Count -eq 1) {
+                    if ($isDir) {
+                        $ok = $allowedRootDirs -contains $root
+                    } else {
+                        $ok = $allowedRootFiles -contains $root
+                        if ($root -eq "portable.txt") {
+                            $hasPortableMarker = $true
+                        }
+                    }
+                } else {
+                    $ok = $allowedRootDirs -contains $root
+                }
+            }
+            if (-not $ok) {
+                $violations.Add($entry.FullName)
+            }
+        }
+    } finally {
+        $archive.Dispose()
+    }
+    if ($Portable -and -not $hasPortableMarker) {
+        $violations.Add("<missing-portable-marker: portable.txt>")
+    }
+    if ($violations.Count -gt 0) {
+        $kind = if ($Portable) { "Portable zip" } else { "Release zip" }
+        throw "$kind payload audit failed for $ZipPath ($($violations.Count) disallowed or missing entries): $($violations -join ', ')"
+    }
+}
+
+Test-ReleaseZipPayload -ZipPath $zip
+Test-ReleaseZipPayload -ZipPath $portableZip -Portable
+
 $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+$portableSha = (Get-FileHash $portableZip -Algorithm SHA256).Hash.ToLowerInvariant()
 
 # Measure JAR, jpackage app-image, and release zip sizes and enforce the
 # versioned package_sizes_mb budgets before publication.
@@ -420,13 +466,12 @@ if ($sizeViolations.Count -gt 0) {
 
 $checksumLines = New-Object System.Collections.Generic.List[string]
 $checksumLines.Add("$sha  $(Split-Path -Leaf $zip)")
-$installers = @(Get-ChildItem $DistDir -Filter "LinkpointPC-*.exe" -ErrorAction SilentlyContinue | Sort-Object Name)
-foreach ($exe in $installers) {
-    $exeSha = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-    $checksumLines.Add("$exeSha  $($exe.Name)")
-}
+$checksumLines.Add("$portableSha  $(Split-Path -Leaf $portableZip)")
 $checksumsPath = Join-Path $DistDir "SHA256SUMS.txt"
 Set-Content -Path $checksumsPath -Value $checksumLines -Encoding Ascii
+
+Write-Host "PORTABLE_ZIP=$portableZip"
+Write-Host "PORTABLE_SHA256=$portableSha"
 Write-Host "ZIP=$zip"
 Write-Host "SHA256=$sha"
 Write-Host "SHA256SUMS=$checksumsPath"

@@ -193,18 +193,18 @@ inline std::string vertexFragmentHelperViolation(
 // (exact list from the Android test; "active" is why
 // weather_precip uses dropActive).
 inline std::vector<const char*> glslEsReservedKeywords() {
-    return {"active",   "input",    "output",  "filter",
-            "common",   "partition", "resource", "superp",
-            "sample",   "subroutine", "patch",  "fixed",
-            "half",     "sizeof",   "cast",    "namespace",
-            "using",    "asm",      "class",   "union",
-            "enum",     "typedef",  "template", "this",
-            "packed",   "inline",   "noinline", "public",
-            "static",   "extern",   "external", "interface",
-            "long",     "short",    "double",  "unsigned",
-            "goto",     "volatile", "hvec2",   "hvec3",
-            "hvec4",    "dvec2",    "dvec3",   "dvec4",
-            "fvec2",    "fvec3",    "fvec4"};
+    return {"active", "input", "output", "filter",
+            "common", "partition", "resource", "superp",
+            "sample", "subroutine", "patch", "fixed",
+            "half", "sizeof", "cast", "namespace",
+            "using", "asm", "class", "union",
+            "enum", "typedef", "template", "this",
+            "packed", "inline", "noinline", "public",
+            "static", "extern", "external", "interface",
+            "long", "short", "double", "unsigned",
+            "goto", "volatile", "hvec2", "hvec3",
+            "hvec4", "dvec2", "dvec3", "dvec4",
+            "fvec2", "fvec3", "fvec4"};
 }
 inline std::string reservedKeywordViolation(const std::string& code) {
     return firstWordMatch(code, glslEsReservedKeywords());
@@ -230,7 +230,8 @@ inline bool weatherPrecipPinsHold(const WeatherPrecipPins& p) {
 }
 
 // ---- Pending real-socket vectors (never run here) -------------
-enum class VectorStatus { PinnedPure, PendingOpenSimOnly };
+enum class VectorStatus { PinnedPure,
+                          PendingOpenSimOnly };
 struct PendingVector {
     const char* sourceFile;
     const char* assertion;
@@ -290,7 +291,7 @@ inline SelfTestResult runTestVectorsEPolicySelfTest() {
         {kWearableShape, shapeTarget},
         {kWearableSkin, skinTarget},
         {kWearableUndershirt, undershirtTarget}};
-    check(worn.size() == 3);  // AgentWearablesUpdate populated
+    check(worn.size() == 3); // AgentWearablesUpdate populated
     const std::set<int> mandatory{kWearableShape, kWearableSkin};
     OutfitPlan plan = planWearOutfitReplace(
         worn, mandatory, {oldHudTarget},
@@ -309,7 +310,7 @@ inline SelfTestResult runTestVectorsEPolicySelfTest() {
     std::map<int, std::string> afterTakeOff = plan.wearingByCode;
     check(!planTakeOffWearable(afterTakeOff, kWearableShape,
                                mandatory));
-    check(afterTakeOff == expectedWearing);  // bodypart blocked
+    check(afterTakeOff == expectedWearing); // bodypart blocked
     check(planTakeOffWearable(afterTakeOff, kWearableTattoo,
                               mandatory));
     check(afterTakeOff.size() == 2 &&
@@ -344,7 +345,7 @@ inline SelfTestResult runTestVectorsEPolicySelfTest() {
     check(normal.z > normal.x && normal.x > 0.0f);
     const std::optional<std::vector<rig::Mat4>> alt =
         rig::altInverseBindMatrix({std::nullopt}, 1);
-    check(!alt.has_value());  // 3-element entry dropped, skin kept
+    check(!alt.has_value()); // 3-element entry dropped, skin kept
     check(near(rig::decodeU16Position(0, -1.0f, 1.0f), -1.0f, 1e-6f));
     check(near(rig::decodeU16Position(65535, -1.0f, 1.0f), 1.0f,
                1e-6f));
@@ -357,8 +358,8 @@ inline SelfTestResult runTestVectorsEPolicySelfTest() {
     rig::HudFace goodFace;
     goodFace.faceIndex = 0;
     goodFace.positions = {-0.5f, -0.5f, -0.5f, -0.5f, 0.5f, -0.5f,
-                          -0.5f, 0.5f,  0.5f,  -0.5f, -0.5f, -0.5f,
-                          -0.5f, 0.5f,  0.5f,  -0.5f, -0.5f, 0.5f};
+                          -0.5f, 0.5f, 0.5f, -0.5f, -0.5f, -0.5f,
+                          -0.5f, 0.5f, 0.5f, -0.5f, -0.5f, 0.5f};
     goodFace.uvs = {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f,
                     0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f};
     goodFace.indices = {0, 1, 2, 3, 4, 5};
@@ -369,7 +370,7 @@ inline SelfTestResult runTestVectorsEPolicySelfTest() {
     rig::HudFace corruptFace;
     corruptFace.faceIndex = 0;
     corruptFace.positions = {-0.5f, -0.5f, -0.5f, -0.5f, 0.5f,
-                             -0.5f, -0.5f, 0.5f,  0.5f};
+                             -0.5f, -0.5f, 0.5f, 0.5f};
     corruptFace.uvs = {0.0f, 0.0f};
     corruptFace.indices = {0, 99, 2, 0, 1, 2};
     validPrim.faces = {corruptFace};
@@ -394,9 +395,9 @@ inline SelfTestResult runTestVectorsEPolicySelfTest() {
                              0.0f, 0.0f, 0.0f);
     check(near(hatHalf.x, 0.2f, 1e-6f));
     check(45.0f < hatPos.x - hatHalf.x && 50.0f == hatPos.y &&
-          27.5f == hatPos.z);  // ray +x from (45,50,27.5) hits
+          27.5f == hatPos.z); // ray +x from (45,50,27.5) hits
     const std::int64_t avatarId = 100;
-    check(avatarId != 101);  // ignore=null picks, ignore=100 skips
+    check(avatarId != 101); // ignore=null picks, ignore=100 skips
     // Rigged shirt (102, chest, scale 0.01): rigged envelope and
     // posed quad pick regardless of small prim scale.
     check(rig::pickerIsRigged(false, true, true));
@@ -715,4 +716,4 @@ inline SelfTestResult runTestVectorsEPolicySelfTest() {
     return r;
 }
 
-}  // namespace linkpoint::test_vectors_e
+} // namespace linkpoint::test_vectors_e

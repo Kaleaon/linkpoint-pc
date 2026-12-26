@@ -129,6 +129,46 @@ class EvaluateBenchmarksTest(unittest.TestCase):
             self.assertAlmostEqual(data["metrics"]["app_jar_mb"], 1.0, places=2)
             self.assertIn("app_jar_mb", summary_out.read_text(encoding="utf-8"))
 
+    def test_jvm_bridge_metrics_pass(self) -> None:
+        reports = [
+            {
+                "schema_version": 1,
+                "suite": "jvm_bridge",
+                "metrics": {
+                    "jvm_startup_ms": 620.0,
+                    "peak_heap_mb": 96.0,
+                    "mat4_multiply_inverse_ms": 1.2,
+                    "llsd_binary_encode_ms": 2.5,
+                    "xml_escape_ms": 1.8,
+                    "world_picker_500_ms": 4.5,
+                    "app_config_cached_load_ms": 8.0,
+                },
+            }
+        ]
+        rows, failures = eval_mod.evaluate_reports(self.budgets, reports)
+        self.assertEqual(failures, [])
+        self.assertEqual(len(rows), 7)
+        metrics = {row["metric"]: row["status"] for row in rows}
+        self.assertEqual(metrics["world_picker_500_ms"], "PASS")
+        self.assertEqual(metrics["app_config_cached_load_ms"], "PASS")
+
+    def test_jvm_bridge_regression_fails(self) -> None:
+        reports = [
+            {
+                "schema_version": 1,
+                "suite": "jvm_bridge",
+                "metrics": {
+                    "world_picker_500_ms": 250.0,
+                    "app_config_cached_load_ms": 500.0,
+                },
+            }
+        ]
+        rows, failures = eval_mod.evaluate_reports(self.budgets, reports)
+        self.assertEqual(len(failures), 2)
+        self.assertIn("world_picker_500_ms", failures[0])
+        self.assertIn("app_config_cached_load_ms", failures[1])
+        self.assertTrue(all(row["status"] == "FAIL" for row in rows))
+
 
 if __name__ == "__main__":
     unittest.main()
