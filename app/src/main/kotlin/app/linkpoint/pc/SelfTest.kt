@@ -16348,20 +16348,59 @@ object SelfTest {
             })
 
         // ---- Recorder seam (spec §10) ----
-        check("u66 director: ffmpeg resolution — a configured file that exists resolves; a missing one does not (never executed)",
+        check("u66 director: ffmpeg resolution — resolves absolute/relative configured paths and app-local tools/ without scanning PATH or creating folders (never executed)",
             run {
                 val dir = File(System.getProperty("java.io.tmpdir"), "director-selftest-ffmpeg-${System.nanoTime()}")
                 dir.mkdirs()
                 try {
-                    val fake = File(dir, ffmpegBinaryName())
-                    fake.writeText("not a real ffmpeg")
-                    resolveFfmpeg(fake.path) == fake && resolveFfmpeg(File(dir, "nope").path) == null
+                    val toolsDir = File(dir, "tools")
+                    // Missing tools/ must return null and must not create tools/ on disk.
+                    val missingDefault = resolveFfmpeg(null, dir) == null &&
+                        resolveFfmpeg("   ", dir) == null &&
+                        !toolsDir.exists()
+
+                    // Explicit absolute and relative configured paths resolve when they point to a file,
+                    // and return null for missing files or directories.
+                    val customDir = File(dir, "custom")
+                    customDir.mkdirs()
+                    val customFfmpeg = File(customDir, ffmpegBinaryName())
+                    customFfmpeg.writeText("not a real ffmpeg")
+                    val absOk = resolveFfmpeg(customFfmpeg.path, dir) == customFfmpeg
+                    val relOk = resolveFfmpeg("custom/${ffmpegBinaryName()}", dir) == customFfmpeg
+                    val missingConfigured = resolveFfmpeg(File(dir, "nope").path, dir) == null &&
+                        resolveFfmpeg("custom/nope", dir) == null
+                    val dirRejected = resolveFfmpeg(customDir.path, dir) == null &&
+                        resolveFfmpeg("custom", dir) == null
+
+                    // App-local tools/<ffmpeg> is discovered when configuredPath is null or blank,
+                    // while an explicit missing configuredPath still returns null.
+                    toolsDir.mkdirs()
+                    val localFfmpeg = File(toolsDir, ffmpegBinaryName())
+                    localFfmpeg.writeText("not a real ffmpeg")
+                    val toolsNullOk = resolveFfmpeg(null, dir) == localFfmpeg
+                    val toolsBlankOk = resolveFfmpeg("  ", dir) == localFfmpeg
+                    val explicitMissingNoFallback = resolveFfmpeg("custom/nope", dir) == null
+
+                    missingDefault && absOk && relOk && missingConfigured && dirRejected &&
+                        toolsNullOk && toolsBlankOk && explicitMissingNoFallback
                 } finally {
                     dir.deleteRecursively()
                 }
             })
-        check("u66 director: the record destination is the proposed <Videos>/Linkpoint Viewer (O-U66-1, not decided)",
-            directorRecordDestination().path.endsWith("Linkpoint Viewer"))
+        check("u66 director: the record destination is app-local <dir>/recordings and lookup does not create the folder",
+            run {
+                val dir = File(System.getProperty("java.io.tmpdir"), "director-selftest-rec-${System.nanoTime()}")
+                dir.mkdirs()
+                try {
+                    val dest = directorRecordDestination(dir)
+                    val defaultDest = directorRecordDestination()
+                    dest == File(dir, "recordings") &&
+                        !dest.exists() &&
+                        defaultDest == File(AtomicFiles.appDir(), "recordings")
+                } finally {
+                    dir.deleteRecursively()
+                }
+            })
     }
 
     /**
