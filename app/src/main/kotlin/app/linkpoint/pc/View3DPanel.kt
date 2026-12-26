@@ -706,6 +706,9 @@ class View3DPanel(
      * 3D view then draws every face diffuse-only, exactly as before.
      */
     mediaPlayback: MediaPlaybackSession? = null,
+    private val selectionModel: PcObjectSelectionModel? = null,
+    var onEditObject: ((Long) -> Unit)? = null,
+    var onBuyObject: ((Long, Uuid?) -> Unit)? = null,
 ) : JPanel(BorderLayout()) {
 
     private val textureFetcher = TextureFetcher(http, scope, { session.capabilities.value["GetTexture"] })
@@ -2112,6 +2115,69 @@ class View3DPanel(
                 onStatusMessage?.invoke("Focused camera on $objName.")
             }
         })
+        menu.addSeparator()
+        menu.add(JMenuItem(PcStrings.desktop("Edit")).apply {
+            addActionListener {
+                selectionModel?.selectSingle(hit.localId)
+                onEditObject?.invoke(hit.localId)
+                onStatusMessage?.invoke("Editing $objName (#${hit.localId}).")
+            }
+        })
+        menu.add(JMenuItem(PcStrings.desktop("Buy…")).apply {
+            addActionListener {
+                selectionModel?.selectSingle(hit.localId)
+                onBuyObject?.invoke(hit.localId, hit.fullId)
+            }
+        })
+        menu.add(JMenuItem(PcStrings.desktop("Duplicate")).apply {
+            addActionListener {
+                val ids = selectionModel?.selectedLocalIds?.takeIf { it.isNotEmpty() } ?: listOf(hit.localId)
+                scope.launch {
+                    val ok = runCatching { ids.forEach { session.duplicateObject(it) } }.isSuccess
+                    onStatusMessage?.invoke(
+                        if (ok) "Duplicated ${ids.size} object(s)." else "Duplicate failed — check parcel permissions.",
+                    )
+                }
+            }
+        })
+        menu.add(JMenuItem(PcStrings.desktop("Link")).apply {
+            isEnabled = (selectionModel?.selectedLocalIds?.size ?: 0) >= 2
+            addActionListener {
+                val ids = selectionModel?.selectedLocalIds.orEmpty()
+                if (ids.size >= 2) {
+                    scope.launch {
+                        val ok = runCatching { session.linkObjects(ids) }.isSuccess
+                        onStatusMessage?.invoke(
+                            if (ok) "Linked ${ids.size} objects." else "Link failed.",
+                        )
+                    }
+                }
+            }
+        })
+        menu.add(JMenuItem(PcStrings.desktop("Delink")).apply {
+            addActionListener {
+                val ids = selectionModel?.selectedLocalIds?.takeIf { it.isNotEmpty() } ?: listOf(hit.localId)
+                scope.launch {
+                    val ok = runCatching { session.delinkObjects(ids) }.isSuccess
+                    onStatusMessage?.invoke(
+                        if (ok) "Delinked ${ids.size} object(s)." else "Delink failed.",
+                    )
+                }
+            }
+        })
+        menu.add(JMenuItem(PcStrings.desktop("Delete")).apply {
+            addActionListener {
+                val ids = selectionModel?.selectedLocalIds?.takeIf { it.isNotEmpty() } ?: listOf(hit.localId)
+                scope.launch {
+                    var count = 0
+                    for (id in ids) {
+                        if (runCatching { session.deleteObject(id) }.getOrDefault(false)) count++
+                    }
+                    selectionModel?.clear()
+                    onStatusMessage?.invoke("Deleted $count object(s).")
+                }
+            }
+        })
         val hitFullId = hit.fullId
         if (hitFullId != null && hasSharedMedia?.invoke(hitFullId) == true) {
             menu.addSeparator()
@@ -2122,6 +2188,64 @@ class View3DPanel(
             })
         }
         menu.show(canvas, x, y)
+    }
+
+    /** Handle an inventory item dragged onto the 3D viewport and rez it at the picked 3D coordinate. */
+    private fun handleInventoryDrop(payload: PcViewportRezDragPayload, dropX: Int, dropY: Int): Boolean {
+        if (!payload.isRezzableInWorld) {
+            onStatusMessage?.invoke("Cannot rez '${payload.name}' — only objects and meshes can be dragged into the scene.")
+            return false
+        }
+        val item = session.inventory.value.items.values
+            .asSequence()
+            .flatten()
+            .firstOrNull { it.id == payload.itemId }
+            ?: app.linkpoint.core.model.InventoryItem(
+                id = payload.itemId,
+                parentId = payload.parentId,
+                name = payload.name,
+                assetId = payload.assetId ?: Uuid.ZERO,
+                assetType = payload.assetType,
+                invType = payload.invType,
+                description = "",
+            )
+        val w = canvas.width
+        val h = canvas.height
+        val fallbackPos = if (w > 0 && h > 0) {
+            val ray = PcWorldPicker.screenPointToRay(
+                dropX.toFloat(),
+                dropY.toFloat(),
+                w,
+                h,
+                camera.viewMatrix(),
+                renderer.currentProjectionMatrix(w, h),
+            )
+            ray?.let {
+                Vec3(
+                    (it.origin.x + it.direction.x * 3.5f).coerceIn(1f, 255f),
+                    (it.origin.y + it.direction.y * 3.5f).coerceIn(1f, 255f),
+                    (it.origin.z + it.direction.z * 3.5f).coerceIn(0.5f, 4095f),
+                )
+            }
+        } else {
+            null
+        }
+        val launchRez: (Vec3?) -> Unit = { rezPos ->
+            scope.launch {
+                val ok = runCatching { session.rezInventoryItem(item, rezPos) }.isSuccess
+                onStatusMessage?.invoke(
+                    if (ok) "Rezzed '${item.name}' in world." else "Could not rez '${item.name}' — check parcel permissions.",
+                )
+            }
+        }
+        if (w > 0 && h > 0) {
+            pickAtCanvasPointAsync(dropX.toFloat(), dropY.toFloat()) { hit ->
+                launchRez(hit?.hitPoint ?: fallbackPos)
+            }
+        } else {
+            launchRez(fallbackPos)
+        }
+        return true
     }
 
     /** One HUD-scale tap (mirror cycle 347, W7): ±[PcHudControls.HUD_SCALE_STEP], clamped [0.4, 1.9]. */
@@ -2413,21 +2537,46 @@ class View3DPanel(
             }
 
             override fun mouseReleased(e: MouseEvent) {
-                pointerRouter.release()
+                val prevOwner = pointerRouter.release()
                 lastX = e.x; lastY = e.y
-                if (pointerRouter.lastReleaseWasRightTap) {
-                    val clickX = e.x
-                    val clickY = e.y
+                val clickX = e.x
+                val clickY = e.y
+                val shiftDown = e.isShiftDown
+                val wasLeftMediaTap = leftPressWasWorld && e.button == MouseEvent.BUTTON1 &&
+                    abs(clickX - leftPressX) <= 6 && abs(clickY - leftPressY) <= 6
+                if (pointerRouter.lastReleaseWasTap && prevOwner == PcPointerOwner.WORLD_DRAG) {
+                    leftPressWasWorld = false
+                    pickAtCanvasPointAsync(clickX.toFloat(), clickY.toFloat()) { hit ->
+                        if (hit != null) {
+                            if (shiftDown) {
+                                selectionModel?.toggleSelect(hit.localId)
+                            } else {
+                                selectionModel?.selectSingle(hit.localId)
+                            }
+                            scope.launch { runCatching { session.inspectObject(hit.localId) } }
+                            val objName = hit.fullId?.let { session.propertiesStore[it]?.name }?.takeIf { it.isNotBlank() }
+                                ?: "Object #${hit.localId}"
+                            onStatusMessage?.invoke("Selected $objName (#${hit.localId}).")
+                            val fullId = hit.fullId
+                            if (wasLeftMediaTap && fullId != null && hasSharedMedia?.invoke(fullId) == true) {
+                                onOpenSharedMedia?.invoke(fullId, 0)
+                            }
+                        } else if (!shiftDown) {
+                            selectionModel?.clear()
+                        }
+                    }
+                } else if (pointerRouter.lastReleaseWasRightTap) {
                     pickAtCanvasPointAsync(clickX.toFloat(), clickY.toFloat()) { hit ->
                         if (hit != null && canvas.isShowing) {
+                            if (selectionModel != null && hit.localId !in selectionModel.selectedLocalIds) {
+                                selectionModel.selectSingle(hit.localId)
+                            }
                             showWorldObjectContextMenu(hit, clickX, clickY)
                         }
                     }
-                } else if (leftPressWasWorld && e.button == MouseEvent.BUTTON1 &&
-                    abs(e.x - leftPressX) <= 6 && abs(e.y - leftPressY) <= 6
-                ) {
+                } else if (wasLeftMediaTap) {
                     leftPressWasWorld = false
-                    pickAtCanvasPointAsync(e.x.toFloat(), e.y.toFloat()) { hit ->
+                    pickAtCanvasPointAsync(clickX.toFloat(), clickY.toFloat()) { hit ->
                         val fullId = hit?.fullId
                         if (fullId != null && hasSharedMedia?.invoke(fullId) == true) {
                             onOpenSharedMedia?.invoke(fullId, 0)
@@ -2437,6 +2586,36 @@ class View3DPanel(
                 leftPressWasWorld = false
             }
         })
+        transferHandler = PcViewportDropRezHandler(::handleInventoryDrop)
+        java.awt.dnd.DropTarget(
+            canvas,
+            java.awt.dnd.DnDConstants.ACTION_COPY,
+            object : java.awt.dnd.DropTargetAdapter() {
+                override fun drop(dtde: java.awt.dnd.DropTargetDropEvent) {
+                    val t = dtde.transferable
+                    val supported = t.isDataFlavorSupported(PcViewportRezDragPayload.FLAVOR) ||
+                        t.isDataFlavorSupported(java.awt.datatransfer.DataFlavor.stringFlavor)
+                    if (!supported) {
+                        dtde.rejectDrop()
+                        return
+                    }
+                    dtde.acceptDrop(java.awt.dnd.DnDConstants.ACTION_COPY)
+                    val payload = runCatching {
+                        when {
+                            t.isDataFlavorSupported(PcViewportRezDragPayload.FLAVOR) ->
+                                t.getTransferData(PcViewportRezDragPayload.FLAVOR) as? PcViewportRezDragPayload
+                            else ->
+                                (t.getTransferData(java.awt.datatransfer.DataFlavor.stringFlavor) as? String)
+                                    ?.let(PcViewportRezDragPayload::decode)
+                        }
+                    }.getOrNull()
+                    val pt = dtde.location
+                    val ok = payload != null && handleInventoryDrop(payload, pt.x, pt.y)
+                    dtde.dropComplete(ok)
+                }
+            },
+            true,
+        )
         canvas.addMouseMotionListener(object : MouseAdapter() {
             override fun mouseDragged(e: MouseEvent) {
                 val delta = pointerRouter.dragDelta(e.x, e.y)
