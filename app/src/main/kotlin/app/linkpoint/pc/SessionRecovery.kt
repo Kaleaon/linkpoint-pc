@@ -271,19 +271,6 @@ fun plainConnectionError(error: Throwable?): String {
     }
 }
 
-/** Convert a raw teleport exception into plain, user-facing copy. */
-fun plainTeleportError(error: Throwable?): String {
-    val msg = sanitizeUserMessage(error?.message)
-    val typeName = error?.javaClass?.simpleName.orEmpty()
-    return when {
-        msg.contains("not connected", ignoreCase = true) -> "Not connected to the region."
-        typeName.contains("Timeout", ignoreCase = true) || msg.contains("timed out", ignoreCase = true) ->
-            "Teleport timed out while contacting the destination region."
-        msg.isNotBlank() -> msg
-        else -> "Teleport could not be completed. Please try again."
-    }
-}
-
 /** Convert a raw 3D/OpenGL exception into plain, user-facing copy. */
 fun plainRenderError(error: Throwable?): String {
     val msg = sanitizeUserMessage(error?.message)
