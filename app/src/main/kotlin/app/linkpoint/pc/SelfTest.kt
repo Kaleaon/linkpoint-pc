@@ -30213,6 +30213,106 @@ object SelfTest {
                     manyHit != null && manyHit.localId == 1057L && manyHit.distance >= 0f && manyHit.distance <= 1f,
                     "hit=$manyHit",
                 )
+
+                // Spatial-grid parity with linear brute-force picking across dense,
+                // thin-prim, oversized-megaprim, and draw-distance edge cases.
+                val edgeCandidates = ArrayList<PcPickCandidate>(many.size + 4).apply {
+                    addAll(many)
+                    // Thin prim (thinner than 2 * MIN_HALF_EXTENT_M) placed right at the camera target on centerRay.
+                    add(
+                        PcPickCandidate(
+                            localId = 2001L,
+                            fullId = null,
+                            center = Vec3(128f, 128f, 25f),
+                            rotation = app.linkpoint.core.scene.Quat.IDENTITY,
+                            scale = Vec3(0.005f, 0.002f, 0.005f),
+                        ),
+                    )
+                    // Oversized megaprim far behind the scene (tests oversized bucket).
+                    add(
+                        PcPickCandidate(
+                            localId = 2002L,
+                            fullId = null,
+                            center = Vec3(128f, 260f, 25f),
+                            rotation = app.linkpoint.core.scene.Quat.IDENTITY,
+                            scale = Vec3(120f, 120f, 120f),
+                        ),
+                    )
+                }
+                val grid = PcWorldPicker.buildSpatialGrid(edgeCandidates)
+                val gridHitFull = PcWorldPicker.pickNearest(centerRay, grid, 192f)
+                val linearHitFull = PcWorldPicker.pickNearest(centerRay, edgeCandidates, 192f)
+                val gridHitShort = PcWorldPicker.pickNearest(centerRay, grid, 4f)
+                val linearHitShort = PcWorldPicker.pickNearest(centerRay, edgeCandidates, 4f)
+                val thinOnly = listOf(edgeCandidates[many.size])
+                val thinGrid = PcWorldPicker.buildSpatialGrid(thinOnly)
+                val thinGridHit = PcWorldPicker.pickNearest(centerRay, thinGrid, 192f)
+                val thinLinearHit = PcWorldPicker.pickNearest(centerRay, thinOnly, 192f)
+                val missRay = PcWorldPicker.screenPointToRay(5f, 5f, 1280, 720, view, proj)
+                val gridMiss = missRay?.let { PcWorldPicker.pickNearest(it, grid, 192f) }
+                val linearMiss = missRay?.let { PcWorldPicker.pickNearest(it, edgeCandidates, 192f) }
+                val offRay = PcWorldPicker.screenPointToRay(760f, 360f, 1280, 720, view, proj)
+                val offGridHit = offRay?.let { PcWorldPicker.pickNearest(it, grid, 192f) }
+                val offLinearHit = offRay?.let { PcWorldPicker.pickNearest(it, edgeCandidates, 192f) }
+                val megaOnly = listOf(edgeCandidates[many.size + 1])
+                val megaGrid = PcWorldPicker.buildSpatialGrid(megaOnly)
+                val megaGridHit = PcWorldPicker.pickNearest(centerRay, megaGrid, 220f)
+                val megaLinearHit = PcWorldPicker.pickNearest(centerRay, megaOnly, 220f)
+                check(
+                    "cpu-picker: spatial grid matches linear brute-force on dense, thin-prim, oversized, and draw-distance edge cases",
+                    grid.cellCount > 0 &&
+                        grid.oversizedCount == 1 &&
+                        gridHitFull?.localId == linearHitFull?.localId &&
+                        gridHitShort?.localId == linearHitShort?.localId &&
+                        thinGridHit != null && thinGridHit.localId == 2001L &&
+                        thinGridHit.localId == thinLinearHit?.localId &&
+                        gridMiss?.localId == linearMiss?.localId &&
+                        offGridHit?.localId == offLinearHit?.localId &&
+                        megaGrid.oversizedCount == 1 &&
+                        megaGridHit != null && megaGridHit.localId == megaLinearHit?.localId,
+                    "gridFull=$gridHitFull linearFull=$linearHitFull thin=$thinGridHit mega=$megaGridHit",
+                )
+
+                // Off-EDT PcAsyncPickCoordinator: monotonic sequence discards stale rapid clicks
+                // and viewport close/cancelPending suppresses in-flight delivery.
+                val queuedTasks = ArrayList<Runnable>()
+                val edtQueue = ArrayList<Runnable>()
+                val deliveredIds = ArrayList<Long?>()
+                val coord = PcAsyncPickCoordinator(
+                    executor = java.util.concurrent.Executor { r -> queuedTasks.add(r) },
+                    deliverOnEdt = { r -> edtQueue.add(r) },
+                )
+                val hitA = PcPickHit(1L, null, 5f, Vec3(1f, 2f, 3f), Vec3(1f, 2f, 3f))
+                val hitB = PcPickHit(2L, null, 6f, Vec3(4f, 5f, 6f), Vec3(4f, 5f, 6f))
+                val hitC = PcPickHit(3L, null, 7f, Vec3(7f, 8f, 9f), Vec3(7f, 8f, 9f))
+                val seq1 = coord.submit({ hitA }, { deliveredIds.add(it?.localId) })
+                val seq2 = coord.submit({ hitB }, { deliveredIds.add(it?.localId) })
+                val seq3 = coord.submit({ hitC }, { deliveredIds.add(it?.localId) })
+                for (t in queuedTasks) t.run()
+                for (r in edtQueue) r.run()
+                val rapidOk = seq1 < seq2 && seq2 < seq3 && deliveredIds == listOf(3L)
+
+                queuedTasks.clear()
+                edtQueue.clear()
+                deliveredIds.clear()
+                coord.submit({ hitA }, { deliveredIds.add(it?.localId) })
+                coord.cancelPending()
+                for (t in queuedTasks) t.run()
+                for (r in edtQueue) r.run()
+                val cancelOk = deliveredIds.isEmpty()
+
+                queuedTasks.clear()
+                edtQueue.clear()
+                coord.submit({ hitB }, { deliveredIds.add(it?.localId) })
+                for (t in queuedTasks) t.run()
+                coord.close()
+                for (r in edtQueue) r.run()
+                val closeOk = deliveredIds.isEmpty()
+                check(
+                    "cpu-picker: PcAsyncPickCoordinator delivers only latest rapid click and drops cancelled/closed picks",
+                    rapidOk && cancelOk && closeOk,
+                    "rapidOk=$rapidOk cancelOk=$cancelOk closeOk=$closeOk delivered=$deliveredIds",
+                )
             }
         }
     }
@@ -31362,6 +31462,98 @@ object SelfTest {
                 nearF(PcRlvaEngine.inactiveSphere().computeOverlayAlpha(3.0f), 0.0f) &&
                 sphereWidget.isVisible && !sphereWidget.contains(400, 300) &&
                 nearF(sphereWidget.currentOverlayGeometry(800f, 600f).radiusPx, 600f))
+
+        // Cached lock-free PcRlvaRenderSnapshot parity across every mutation type.
+        val snapEng = PcRlvaEngine()
+        fun snapshotMatchesRecomputed(): Boolean {
+            val cached = snapEng.renderSnapshot()
+            val recomputed = snapEng.recomputeRenderSnapshotForTest()
+            return cached == recomputed &&
+                snapEng.minCameraDistanceMeters() == recomputed.minCameraDistanceMeters &&
+                snapEng.maxCameraDistanceMeters() == recomputed.maxCameraDistanceMeters &&
+                snapEng.visionSphereState() == recomputed.visionSphere
+        }
+        var snapAllMatch = snapshotMatchesRecomputed()
+        snapEng.enabled = true
+        snapAllMatch = snapAllMatch && snapshotMatchesRecomputed()
+        snapEng.processCommand("o1", "Collar", "@camdistmin:1.5=n,camzoommin:2.5=n,camdistmax:10=n,camzoommax:6=n")
+        snapAllMatch = snapAllMatch && snapshotMatchesRecomputed() &&
+            nearF(snapEng.minCameraDistanceMeters() ?: -1f, 2.5f) &&
+            nearF(snapEng.maxCameraDistanceMeters() ?: -1f, 6.0f)
+        snapEng.processCommand("o1", "Collar", "@setsphere:1/5=n,setsphere_valuemin:0.2=force,setsphere_tint:0.1/0.2/0.3=force")
+        snapAllMatch = snapAllMatch && snapshotMatchesRecomputed() && snapEng.visionSphereState().active
+        snapEng.processCommand("o2", "Blindfold", "@setsphere:0.5/3=n,setsphere_valuemax:0.9=force,camdistmax:4=n")
+        snapAllMatch = snapAllMatch && snapshotMatchesRecomputed() &&
+            nearF(snapEng.maxCameraDistanceMeters() ?: -1f, 4.0f) &&
+            nearF(snapEng.visionSphereState().distMaxMeters, 3.0f)
+        snapEng.enabled = false
+        snapAllMatch = snapAllMatch && snapshotMatchesRecomputed() &&
+            snapEng.minCameraDistanceMeters() == null &&
+            snapEng.maxCameraDistanceMeters() == null &&
+            !snapEng.visionSphereState().active
+        snapEng.enabled = true
+        snapAllMatch = snapAllMatch && snapshotMatchesRecomputed() &&
+            nearF(snapEng.maxCameraDistanceMeters() ?: -1f, 4.0f) &&
+            snapEng.visionSphereState().active
+        snapEng.releaseObject("o2")
+        snapAllMatch = snapAllMatch && snapshotMatchesRecomputed() &&
+            nearF(snapEng.maxCameraDistanceMeters() ?: -1f, 6.0f) &&
+            nearF(snapEng.visionSphereState().distMaxMeters, 5.0f)
+        snapEng.clearAll()
+        snapAllMatch = snapAllMatch && snapshotMatchesRecomputed() &&
+            snapEng.minCameraDistanceMeters() == null &&
+            snapEng.maxCameraDistanceMeters() == null &&
+            !snapEng.visionSphereState().active
+        check("rlva-cache: PcRlvaEngine lock-free renderSnapshot matches recomputed state across all mutations", snapAllMatch)
+
+        // Dirty-checked PcRlvaOverlayDispatchGate and PcRlvaVisionSphereOverlay repaint suppression at 60 FPS.
+        var overlayRepaintCalls = 0
+        val countingOverlay = object : PcRlvaVisionSphereOverlay() {
+            override fun repaint(tm: Long, x: Int, y: Int, width: Int, height: Int) {
+                overlayRepaintCalls++
+                super.repaint(tm, x, y, width, height)
+            }
+        }.apply {
+            setBounds(0, 0, 800, 600)
+        }
+        val dispatchGate = PcRlvaOverlayDispatchGate()
+        var edtDispatches = 0
+        // Simulate 60 idle frames with active vision sphere at stationary camera distance.
+        for (frame in 0 until 60) {
+            if (dispatchGate.shouldDispatch(sp1, 5.0f, countingOverlay.isVisible)) {
+                edtDispatches++
+                countingOverlay.updateState(sp1, 5.0f)
+            }
+        }
+        val dispatchesAfterIdle = edtDispatches
+        val repaintsAfterIdle = overlayRepaintCalls
+        // Direct repeated updateState calls with identical state + sub-cm jitter must not repaint.
+        for (frame in 0 until 60) {
+            countingOverlay.updateState(sp1, 5.002f)
+        }
+        val repaintsAfterJitter = overlayRepaintCalls
+        // Camera zoom change must immediately dispatch and repaint.
+        val zoomDispatched = dispatchGate.shouldDispatch(sp1, 3.5f, countingOverlay.isVisible)
+        if (zoomDispatched) {
+            edtDispatches++
+            countingOverlay.updateState(sp1, 3.5f)
+        }
+        val repaintsAfterZoom = overlayRepaintCalls
+        // Viewport resize updates overlay geometry immediately while remaining non-hit-test.
+        countingOverlay.setBounds(0, 0, 1280, 720)
+        val resizedRadius = countingOverlay.currentOverlayGeometry().radiusPx
+        check(
+            "rlva-overlay: 60 FPS idle frames skip redundant invokeLater dispatches and repaints while zoom/resize update immediately",
+            dispatchesAfterIdle == 1 &&
+                repaintsAfterIdle > 0 &&
+                repaintsAfterJitter == repaintsAfterIdle &&
+                zoomDispatched &&
+                repaintsAfterZoom > repaintsAfterIdle &&
+                nearF(resizedRadius, 960f) &&
+                !countingOverlay.contains(640, 360),
+            "dispatchesAfterIdle=$dispatchesAfterIdle repaintsAfterIdle=$repaintsAfterIdle " +
+                "repaintsAfterJitter=$repaintsAfterJitter repaintsAfterZoom=$repaintsAfterZoom resizedRadius=$resizedRadius",
+        )
 
         // #RLV tree, worn masks, findfolder, collectSharedFolderItems.
         val rlvInv = PcRlvaInventory(

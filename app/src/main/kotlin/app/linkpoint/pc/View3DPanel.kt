@@ -34,6 +34,9 @@ import java.awt.event.MouseEvent
 import java.awt.event.MouseWheelEvent
 import java.nio.ByteBuffer
 import java.util.UUID
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.swing.BorderFactory
@@ -374,6 +377,121 @@ internal fun computeFramePaceSleepMs(
  */
 internal fun shouldFreeGlSurface(surfaceCreated: Boolean, displayable: Boolean): Boolean =
     surfaceCreated && displayable
+
+/**
+ * Off-EDT world picking coordinator with monotonic request sequence IDs.
+ *
+ * Each submitted pick increments [latestSeq]; older in-flight picks are skipped
+ * before execution (if still queued) and discarded before EDT delivery so rapid
+ * consecutive clicks or viewport teardown never apply stale pick results.
+ */
+internal class PcAsyncPickCoordinator(
+    private val executor: Executor = defaultExecutor(),
+    private val ownsExecutor: Boolean = false,
+    private val deliverOnEdt: (Runnable) -> Unit = { SwingUtilities.invokeLater(it) },
+) {
+    private val latestSeq = AtomicLong(0L)
+    private val closed = AtomicBoolean(false)
+
+    val currentSequence: Long get() = latestSeq.get()
+
+    fun submit(
+        pickTask: () -> PcPickHit?,
+        onResult: (PcPickHit?) -> Unit,
+    ): Long {
+        val seq = latestSeq.incrementAndGet()
+        if (closed.get()) return seq
+        runCatching {
+            executor.execute {
+                if (closed.get() || latestSeq.get() != seq) return@execute
+                val hit = runCatching { pickTask() }.getOrNull()
+                if (closed.get() || latestSeq.get() != seq) return@execute
+                deliverOnEdt(
+                    Runnable {
+                        if (!closed.get() && latestSeq.get() == seq) {
+                            onResult(hit)
+                        }
+                    },
+                )
+            }
+        }
+        return seq
+    }
+
+    /** Invalidate all currently in-flight pick requests without shutting down the worker. */
+    fun cancelPending(): Long = latestSeq.incrementAndGet()
+
+    /** Permanently close this coordinator, discarding in-flight picks and shutting down any owned executor. */
+    fun close() {
+        closed.set(true)
+        latestSeq.incrementAndGet()
+        if (ownsExecutor) {
+            (executor as? ExecutorService)?.shutdownNow()
+        }
+    }
+
+    companion object {
+        fun createOwned(): PcAsyncPickCoordinator = PcAsyncPickCoordinator(
+            executor = defaultExecutor(),
+            ownsExecutor = true,
+        )
+
+        private fun defaultExecutor(): ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "linkpoint-3d-picker").apply { isDaemon = true }
+        }
+    }
+}
+
+/**
+ * Lock-free dirty-checking gate for RLVa vision-sphere overlay updates posted
+ * from the 60 FPS render loop to the Swing EDT.
+ */
+internal class PcRlvaOverlayDispatchGate {
+    @Volatile
+    private var lastState: PcRlvaVisionSphereState? = null
+
+    @Volatile
+    private var lastQuantizedDistanceCm: Int = Int.MIN_VALUE
+
+    @Volatile
+    private var lastVisible: Boolean = false
+
+    fun shouldDispatch(
+        state: PcRlvaVisionSphereState,
+        cameraDistanceMeters: Float,
+        currentlyVisible: Boolean,
+    ): Boolean {
+        val targetVisible = state.active
+        val quantizedDist = if (targetVisible) quantizeRlvaCameraDistanceCm(cameraDistanceMeters) else 0
+        val prev = lastState
+        if (prev == null) {
+            lastState = state
+            lastQuantizedDistanceCm = quantizedDist
+            lastVisible = targetVisible
+            return targetVisible || currentlyVisible
+        }
+        if (!targetVisible && !currentlyVisible && !prev.active && !lastVisible) {
+            return false
+        }
+        if (state == prev &&
+            quantizedDist == lastQuantizedDistanceCm &&
+            currentlyVisible == targetVisible &&
+            lastVisible == targetVisible
+        ) {
+            return false
+        }
+        lastState = state
+        lastQuantizedDistanceCm = quantizedDist
+        lastVisible = targetVisible
+        return true
+    }
+
+    fun reset() {
+        lastState = null
+        lastQuantizedDistanceCm = Int.MIN_VALUE
+        lastVisible = false
+    }
+}
 
 /**
  * Bounded tracking and visible-fetch gating for predictive texture preloading.
@@ -761,18 +879,23 @@ class View3DPanel(
 
     /** Strictly non-hit-test radial vision-sphere overlay rendered under toolbar/HUD controls. */
     val visionSphereOverlay = PcRlvaVisionSphereOverlay()
+    private val rlvaOverlayDispatchGate = PcRlvaOverlayDispatchGate()
+    private val pickCoordinator = PcAsyncPickCoordinator.createOwned()
 
     /** Sync RLVa camera distance bounds and vision-sphere overlay state immediately. */
     fun syncRlvaState() {
         val gates = rlvaGates
+        val snapshot = gates?.renderSnapshot() ?: PcRlvaRenderSnapshot.INACTIVE
         camera.applyDistanceLimits(
-            minMeters = gates?.minCameraDistanceMeters(),
-            maxMeters = gates?.maxCameraDistanceMeters(),
+            minMeters = snapshot.minCameraDistanceMeters,
+            maxMeters = snapshot.maxCameraDistanceMeters,
         )
-        val sphere = gates?.visionSphereState() ?: PcRlvaEngine.inactiveSphere()
+        val sphere = snapshot.visionSphere
         val dist = camera.distance
-        SwingUtilities.invokeLater {
-            visionSphereOverlay.updateState(sphere, dist)
+        if (rlvaOverlayDispatchGate.shouldDispatch(sphere, dist, visionSphereOverlay.isVisible)) {
+            SwingUtilities.invokeLater {
+                visionSphereOverlay.updateState(sphere, dist)
+            }
         }
     }
 
@@ -1870,9 +1993,10 @@ class View3DPanel(
                 val w = canvas.width
                 val h = canvas.height
                 if (w > 0 && h > 0) {
-                    val hit = pickAtCanvasPoint(w * 0.5f, h * 0.5f)
-                    if (hit != null) {
-                        tryTouchWorldObject(hit, "object ${hit.localId}")
+                    pickAtCanvasPointAsync(w * 0.5f, h * 0.5f) { hit ->
+                        if (hit != null) {
+                            tryTouchWorldObject(hit, "object ${hit.localId}")
+                        }
                     }
                 }
             }
@@ -1885,23 +2009,34 @@ class View3DPanel(
         }
     }
 
-    private fun pickAtCanvasPoint(x: Float, y: Float): PcPickHit? {
+    private fun pickAtCanvasPointAsync(x: Float, y: Float, onResult: (PcPickHit?) -> Unit) {
         val w = canvas.width
         val h = canvas.height
-        if (w <= 0 || h <= 0) return null
+        if (w <= 0 || h <= 0) {
+            pickCoordinator.cancelPending()
+            return
+        }
         val view = camera.viewMatrix()
         val proj = renderer.currentProjectionMatrix(w, h)
-        return PcWorldPicker.pickFromScene(
-            session = session,
-            screenX = x,
-            screenY = y,
-            viewportWidth = w,
-            viewportHeight = h,
-            view = view,
-            projection = proj,
-            drawDistanceMeters = renderer.drawDistance.toFloat(),
-            hudLocalIds = renderer.currentHudLocalIds(),
-            excludeFullId = if (cameraMode == PcCameraMode.MOUSELOOK) session.selfId else null,
+        val drawDistance = renderer.drawDistance.toFloat()
+        val hudLocalIds = renderer.currentHudLocalIds()
+        val excludeFullId = if (cameraMode == PcCameraMode.MOUSELOOK) session.selfId else null
+        pickCoordinator.submit(
+            pickTask = {
+                PcWorldPicker.pickFromScene(
+                    session = session,
+                    screenX = x,
+                    screenY = y,
+                    viewportWidth = w,
+                    viewportHeight = h,
+                    view = view,
+                    projection = proj,
+                    drawDistanceMeters = drawDistance,
+                    hudLocalIds = hudLocalIds,
+                    excludeFullId = excludeFullId,
+                )
+            },
+            onResult = onResult,
         )
     }
 
@@ -2201,7 +2336,8 @@ class View3DPanel(
      */
     fun applyCameraState(state: CameraState) {
         rlvaGates?.let { gates ->
-            camera.applyDistanceLimits(gates.minCameraDistanceMeters(), gates.maxCameraDistanceMeters())
+            val snapshot = gates.renderSnapshot()
+            camera.applyDistanceLimits(snapshot.minCameraDistanceMeters, snapshot.maxCameraDistanceMeters)
         }
         camera.lookFrom(state.position, state.focus)
         renderer.fovRadians = state.fovRadians
@@ -2260,10 +2396,11 @@ class View3DPanel(
                     PcPointerOwner.NONE -> return
                     PcPointerOwner.WORLD_ALT_ORBIT -> {
                         lastX = e.x; lastY = e.y
-                        val hit = pickAtCanvasPoint(e.x.toFloat(), e.y.toFloat())
-                        if (hit != null) {
-                            camera.target = hit.hitPoint
-                            setPcCameraMode(PcCameraMode.FOCUS)
+                        pickAtCanvasPointAsync(e.x.toFloat(), e.y.toFloat()) { hit ->
+                            if (hit != null) {
+                                camera.target = hit.hitPoint
+                                setPcCameraMode(PcCameraMode.FOCUS)
+                            }
                         }
                     }
                     else -> {
@@ -2279,18 +2416,22 @@ class View3DPanel(
                 pointerRouter.release()
                 lastX = e.x; lastY = e.y
                 if (pointerRouter.lastReleaseWasRightTap) {
-                    val hit = pickAtCanvasPoint(e.x.toFloat(), e.y.toFloat())
-                    if (hit != null) {
-                        showWorldObjectContextMenu(hit, e.x, e.y)
+                    val clickX = e.x
+                    val clickY = e.y
+                    pickAtCanvasPointAsync(clickX.toFloat(), clickY.toFloat()) { hit ->
+                        if (hit != null && canvas.isShowing) {
+                            showWorldObjectContextMenu(hit, clickX, clickY)
+                        }
                     }
                 } else if (leftPressWasWorld && e.button == MouseEvent.BUTTON1 &&
                     abs(e.x - leftPressX) <= 6 && abs(e.y - leftPressY) <= 6
                 ) {
                     leftPressWasWorld = false
-                    val hit = pickAtCanvasPoint(e.x.toFloat(), e.y.toFloat())
-                    val fullId = hit?.fullId
-                    if (fullId != null && hasSharedMedia?.invoke(fullId) == true) {
-                        onOpenSharedMedia?.invoke(fullId, 0)
+                    pickAtCanvasPointAsync(e.x.toFloat(), e.y.toFloat()) { hit ->
+                        val fullId = hit?.fullId
+                        if (fullId != null && hasSharedMedia?.invoke(fullId) == true) {
+                            onOpenSharedMedia?.invoke(fullId, 0)
+                        }
                     }
                 }
                 leftPressWasWorld = false
@@ -2321,7 +2462,8 @@ class View3DPanel(
         })
         canvas.addMouseWheelListener { e: MouseWheelEvent ->
             rlvaGates?.let { gates ->
-                camera.applyDistanceLimits(gates.minCameraDistanceMeters(), gates.maxCameraDistanceMeters())
+                val snapshot = gates.renderSnapshot()
+                camera.applyDistanceLimits(snapshot.minCameraDistanceMeters, snapshot.maxCameraDistanceMeters)
             }
             camera.zoomBy(if (e.wheelRotation > 0) 1.12f else 1f / 1.12f)
             syncRlvaState()
@@ -2388,10 +2530,11 @@ class View3DPanel(
                     if (!centredOnAvatar) centreOnAvatar()
                     applyUnifiedInput(dt)
                     rlvaGates?.let { gates ->
-                        camera.applyDistanceLimits(gates.minCameraDistanceMeters(), gates.maxCameraDistanceMeters())
-                        val sphere = gates.visionSphereState()
+                        val snapshot = gates.renderSnapshot()
+                        camera.applyDistanceLimits(snapshot.minCameraDistanceMeters, snapshot.maxCameraDistanceMeters)
+                        val sphere = snapshot.visionSphere
                         val dist = camera.distance
-                        if (sphere.active || visionSphereOverlay.isVisible) {
+                        if (rlvaOverlayDispatchGate.shouldDispatch(sphere, dist, visionSphereOverlay.isVisible)) {
                             SwingUtilities.invokeLater { visionSphereOverlay.updateState(sphere, dist) }
                         }
                     }
@@ -2516,8 +2659,15 @@ class View3DPanel(
     /** True when the 3D canvas is running and currently showing on screen. */
     fun isViewportShowing(): Boolean = running && canvas.isDisplayable && canvas.isShowing
 
+    override fun removeNotify() {
+        pickCoordinator.cancelPending()
+        super.removeNotify()
+    }
+
     fun stop() {
         running = false
+        pickCoordinator.cancelPending()
+        rlvaOverlayDispatchGate.reset()
         resetPredictivePreloaderState()
         lastPreloadRegionHandle = null
         worldInput.worldActive = false
