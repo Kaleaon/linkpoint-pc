@@ -1,19 +1,18 @@
 package app.linkpoint.pc
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
 import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 import javax.swing.JDialog
-import javax.swing.JLabel
 import javax.swing.JOptionPane
 import javax.swing.JProgressBar
 import javax.swing.SwingUtilities
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Self-update (Milestone 6), mirroring the TeleFlip design: a manifest on
@@ -346,6 +345,7 @@ object Updater {
         return segments.any {
             it in PROTECTED_STATE_FILE_NAMES ||
                 it.startsWith("linkpoint-pc.log.") ||
+                it.startsWith("update-apply.log.") ||
                 it.startsWith("chat-history-")
         }
     }
@@ -432,8 +432,9 @@ object Updater {
                     zin.closeEntry()
                 }
             }
-            if (failureReason != null) {
-                abort(failureReason!!)
+            val reason = failureReason
+            if (reason != null) {
+                abort(reason)
             } else {
                 true
             }
@@ -489,7 +490,7 @@ object Updater {
         appendLine("if errorlevel 1 goto apply")
         appendLine("set /a WAITS+=1")
         appendLine("if %WAITS% GEQ 120 goto giveup")
-        appendLine("timeout /t 1 /nobreak >nul")
+        appendLine("ping -n 2 127.0.0.1 >nul")
         appendLine("goto waitloop")
         appendLine(":giveup")
         appendLine("echo [%DATE% %TIME%] apply-update: PID %PID% still running after %WAITS% seconds - update NOT applied, staging kept >> \"%LOG%\"")
@@ -526,7 +527,7 @@ object Updater {
         appendLine(":copyretry")
         appendLine("echo [%DATE% %TIME%] apply-update: mirror swap attempt %TRIES% failed >> \"%LOG%\"")
         appendLine("if %TRIES% GEQ 5 goto copyfailed")
-        appendLine("timeout /t 2 /nobreak >nul")
+        appendLine("ping -n 3 127.0.0.1 >nul")
         appendLine("goto copyloop")
         appendLine(":copyfailed")
         appendLine("echo [%DATE% %TIME%] apply-update: mirror swap FAILED after %TRIES% attempts - restoring ${PcPendingUpdate.BACKUP_DIR_NAME} and relaunching prior version >> \"%LOG%\"")
@@ -574,18 +575,18 @@ object Updater {
             appendLine(":watch_sleep")
             appendLine("set /a WATCH+=1")
             appendLine("if %WATCH% GEQ 60 goto watch_timeout")
-            appendLine("timeout /t 1 /nobreak >nul")
+            appendLine("ping -n 2 127.0.0.1 >nul")
             appendLine("goto watchloop")
             appendLine(":watch_ok")
             appendLine("echo [%DATE% %TIME%] apply-update: watchdog saw %MARKER% after %WATCH%s - update verified >> \"%LOG%\"")
-            appendLine("del \"%~f0\" & exit /b 0")
+            appendLine("goto selfdelete")
             appendLine(":watch_timeout")
             appendLine("if exist \"%MARKER%\" goto watch_ok")
             appendLine("if defined NEW_PID (")
             appendLine("  tasklist /FI \"PID eq %NEW_PID%\" /NH 2>nul | findstr /C:\" %NEW_PID% \" >nul")
             appendLine("  if not errorlevel 1 (")
             appendLine("    echo [%DATE% %TIME%] apply-update: watchdog timed out after %WATCH%s while PID %NEW_PID% is still running - keeping ${PcPendingUpdate.BACKUP_DIR_NAME} for recovery >> \"%LOG%\"")
-            appendLine("    del \"%~f0\" & exit /b 0")
+            appendLine("    goto selfdelete")
             appendLine("  )")
             appendLine(")")
             appendLine(":watch_crashed")
@@ -595,17 +596,19 @@ object Updater {
             appendLine("del /F /Q \"${PcPendingUpdate.FILE_NAME}\" 2>nul")
             appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
             appendLine("echo [%DATE% %TIME%] apply-update: watchdog restored prior version and relaunched >> \"%LOG%\"")
-            appendLine("del \"%~f0\" & exit /b 0")
+            appendLine("goto selfdelete")
         } else {
             // 6.0.4: releases are built on GitHub Actions and ship a real
             // LinkpointPC.exe (jpackage app-image) next to the .bat — prefer
             // the exe, fall back to the bat for older zip-only installs.
             appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
             appendLine("echo [%DATE% %TIME%] apply-update: update applied and relaunched >> \"%LOG%\"")
-            appendLine("del \"%~f0\" & exit /b 0")
+            appendLine("goto selfdelete")
         }
         appendLine(":end")
         appendLine("exit /b 0")
+        appendLine(":selfdelete")
+        appendLine("(goto) 2>nul & del /F /Q \"%~f0\"")
         appendLine(":restore_backup")
         appendLine("set /a RTRIES=0")
         appendLine(":restoreloop")
@@ -623,7 +626,7 @@ object Updater {
         appendLine(":restoreretry")
         appendLine("echo [%DATE% %TIME%] apply-update: restore attempt %RTRIES% failed >> \"%LOG%\"")
         appendLine("if %RTRIES% GEQ 5 exit /b 1")
-        appendLine("timeout /t 2 /nobreak >nul")
+        appendLine("ping -n 3 127.0.0.1 >nul")
         appendLine("goto restoreloop")
         }
     }
@@ -826,7 +829,7 @@ class PcUpdateController(
                         if (manual) {
                             JOptionPane.showMessageDialog(
                                 owner,
-                                "You're up to date — this is Linkpoint $LINKPOINT_PC_VERSION, the newest release.",pcStr("pc.ui.check_for_updates"), JOptionPane.INFORMATION_MESSAGE,
+                                "You're up to date — this is Linkpoint $LINKPOINT_PC_VERSION, the newest release.", pcStr("pc.ui.check_for_updates"), JOptionPane.INFORMATION_MESSAGE,
                             )
                         }
                     }
@@ -894,11 +897,23 @@ class PcUpdateController(
      *   first launch (that launch is this code running AS the pending
      *   version, which is the VERIFY arm).
      */
+    private fun resetPendingUpdateConfig() {
+        runCatching {
+            val current = getConfig()
+            if (current.updatePendingVersion.isNotEmpty() || current.updateAttempts != 0) {
+                saveConfig(current.copy(updatePendingVersion = "", updateAttempts = 0))
+            }
+        }
+    }
+
     fun handleFirstRunAndRollback(owner: java.awt.Component?) {
         val dir = AppDataPaths.installDir()
+        rotateUpdateLog(dir)
         val pending = PcPendingUpdate.read(dir)
         if (pending == null) {
             PcFirstRunMarker.write(dir, LINKPOINT_PC_VERSION)
+            PcPendingUpdate.cleanupArtifacts(dir)
+            resetPendingUpdateConfig()
             return
         }
         val verifiedAtEntry = PcFirstRunMarker.isVerified(dir, pending)
@@ -928,9 +943,7 @@ class PcUpdateController(
                     AppLog.info("update $pending: rollback offered at attempt $attempts and declined; verifying this launch")
                 }
                 PcFirstRunMarker.write(dir, pending)
-                PcPendingUpdate.clear(dir)
-                File(dir, PcPendingUpdate.KEPT_ZIP_NAME).delete()
-                backupDir.deleteRecursively()
+                PcPendingUpdate.cleanupArtifacts(dir)
                 saveConfig(cfg.copy(updatePendingVersion = "", updateAttempts = 0))
                 AppLog.info("update $pending verified on first run; kept copy and rollback backup released")
             }
@@ -939,9 +952,10 @@ class PcUpdateController(
                 if (!backupDir.isDirectory) {
                     // No rollback source exists (the backup is the only
                     // faithful source - the kept zip IS the unverified
-                    // version). Clear the record rather than offer a
-                    // rollback that cannot restore anything.
-                    PcPendingUpdate.clear(dir)
+                    // version). Clear the record and any stray artifacts
+                    // rather than offer a rollback that cannot restore anything.
+                    PcPendingUpdate.cleanupArtifacts(dir)
+                    resetPendingUpdateConfig()
                     return
                 }
                 val choice = JOptionPane.showOptionDialog(
@@ -954,8 +968,9 @@ class PcUpdateController(
                 if (choice == JOptionPane.YES_OPTION) {
                     rollbackToBackup(owner, dir, backupDir)
                 } else {
-                    PcPendingUpdate.clear(dir)
-                    AppLog.info("rollback declined by the user; pending-update record cleared, backup left in place")
+                    PcPendingUpdate.cleanupArtifacts(dir)
+                    resetPendingUpdateConfig()
+                    AppLog.info("rollback declined by the user; pending-update record and rollback artifacts cleared")
                 }
             }
             PcRollbackDecision.NONE -> Unit
@@ -964,6 +979,7 @@ class PcUpdateController(
 
     /** Hand the restore of the update-rollback/ backup to its script and exit. */
     private fun rollbackToBackup(owner: java.awt.Component?, dir: File, backupDir: File) {
+        rotateUpdateLog(dir)
         val launched = launchRollbackScript(dir, backupDir)
         if (launched) {
             AppLog.info("rollback to the kept previous version launched; exiting so it can restore the files")
@@ -1031,7 +1047,7 @@ class PcUpdateController(
         appendLine("if errorlevel 1 goto apply")
         appendLine("set /a WAITS+=1")
         appendLine("if %WAITS% GEQ 120 goto giveup")
-        appendLine("timeout /t 1 /nobreak >nul")
+        appendLine("ping -n 2 127.0.0.1 >nul")
         appendLine("goto waitloop")
         appendLine(":giveup")
         appendLine("echo [%DATE% %TIME%] rollback: PID %PID% still running after %WAITS% seconds - rollback NOT applied, backup kept >> \"%LOG%\"")
@@ -1053,7 +1069,7 @@ class PcUpdateController(
         appendLine(":copyretry")
         appendLine("echo [%DATE% %TIME%] rollback: mirror restore attempt %TRIES% failed >> \"%LOG%\"")
         appendLine("if %TRIES% GEQ 5 goto copyfailed")
-        appendLine("timeout /t 2 /nobreak >nul")
+        appendLine("ping -n 3 127.0.0.1 >nul")
         appendLine("goto copyloop")
         appendLine(":copyfailed")
         appendLine("echo [%DATE% %TIME%] rollback: mirror restore FAILED after %TRIES% attempts - rollback NOT applied, backup kept for inspection >> \"%LOG%\"")
@@ -1061,10 +1077,11 @@ class PcUpdateController(
         appendLine(":copied")
         appendLine("echo [%DATE% %TIME%] rollback: restore complete on attempt %TRIES%; cleaning up and relaunching >> \"%LOG%\"")
         appendLine("del /F /Q \"${PcPendingUpdate.FILE_NAME}\" 2>nul")
+        appendLine("del /F /Q \"${PcPendingUpdate.KEPT_ZIP_NAME}\" 2>nul")
         appendLine("rmdir /S /Q \"$backupDirName\"")
         appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
         appendLine("echo [%DATE% %TIME%] rollback: previous version restored and relaunched >> \"%LOG%\"")
-        appendLine("del \"%~f0\" & exit /b 0")
+        appendLine("(goto) 2>nul & del /F /Q \"%~f0\"")
         appendLine(":end")
         }
     }
@@ -1175,7 +1192,8 @@ private fun downloadAndApply(
             dialog.isVisible = false
             dialog.dispose()
             if (!applied) {
-                zipFile.delete()
+                runCatching { zipFile.delete() }
+                runCatching { if (stagingDir.exists()) stagingDir.deleteRecursively() }
                 onFailed?.invoke()
                 val options = arrayOf("Retry", "Dismiss")
                 val choice = JOptionPane.showOptionDialog(
@@ -1187,6 +1205,7 @@ private fun downloadAndApply(
                 )
                 if (choice == 0) onRetry?.invoke()
             } else {
+                rotateUpdateLog(installDir)
                 val script = File(installDir, "apply-update.bat")
                 AtomicFiles.writeText(script,
                     Updater.applyScriptText(ProcessHandle.current().pid(), stagingDir.name, zipFile.name, info.version),
@@ -1243,11 +1262,34 @@ private fun downloadAndApply(
 // and in the apply script (which leaves the pending-update record and
 // keeps the previous zip instead of deleting it).
 
+const val UPDATE_APPLY_LOG_NAME: String = "update-apply.log"
+
+/**
+ * Rotate `update-apply.log` in [dir] when it exceeds [maxBytes], keeping a
+ * single backup as `update-apply.log.1` (mirroring [AppLog]). Never throws.
+ */
+fun rotateUpdateLog(dir: File, maxBytes: Long = 1024L * 1024L): Boolean {
+    return runCatching {
+        if (maxBytes <= 0L) return@runCatching false
+        val logFile = File(dir, UPDATE_APPLY_LOG_NAME)
+        if (!logFile.isFile || logFile.length() <= maxBytes) return@runCatching false
+        val backup = File(dir, "$UPDATE_APPLY_LOG_NAME.1")
+        runCatching { if (backup.exists()) backup.delete() }
+        if (!logFile.renameTo(backup)) {
+            logFile.writeText("")
+        }
+        true
+    }.getOrDefault(false)
+}
+
 /** The first-run marker: a version's claim "I launched far enough to show login". */
 object PcFirstRunMarker {
+    private const val PREFIX: String = "linkpoint-first-run-"
+    private const val SUFFIX: String = ".marker"
+
     fun fileName(version: String): String {
         require(isValidReleaseVersion(version)) { "Invalid release version: $version" }
-        return "linkpoint-first-run-$version.marker"
+        return "$PREFIX$version$SUFFIX"
     }
     fun markerFile(dir: File, version: String): File {
         require(isValidReleaseVersion(version)) { "Invalid release version: $version" }
@@ -1258,8 +1300,23 @@ object PcFirstRunMarker {
         return file
     }
     fun isVerified(dir: File, version: String): Boolean = markerFile(dir, version).isFile
-    fun write(dir: File, version: String): Boolean =
-        AtomicFiles.writeText(markerFile(dir, version), version + "\n")
+    fun write(dir: File, version: String): Boolean {
+        val target = markerFile(dir, version)
+        val written = AtomicFiles.writeText(target, version + "\n")
+        if (written) {
+            runCatching {
+                dir.listFiles { f ->
+                    f.isFile &&
+                        f.name.startsWith(PREFIX) &&
+                        f.name.endsWith(SUFFIX) &&
+                        f.name != target.name
+                }?.forEach { old ->
+                    runCatching { old.delete() }
+                }
+            }
+        }
+        return written
+    }
 }
 
 /** The pending-update record the apply script leaves for the new version. */
@@ -1281,6 +1338,16 @@ object PcPendingUpdate {
 
     fun clear(dir: File) {
         runCatching { File(dir, FILE_NAME).delete() }
+    }
+
+    /**
+     * Delete all resolved pending-update artifacts (`linkpoint-pending-update.txt`,
+     * `linkpoint-previous-update.zip`, and `update-rollback/` recursively). Never throws.
+     */
+    fun cleanupArtifacts(dir: File) {
+        clear(dir)
+        runCatching { File(dir, KEPT_ZIP_NAME).takeIf { it.exists() }?.delete() }
+        runCatching { File(dir, BACKUP_DIR_NAME).takeIf { it.exists() }?.deleteRecursively() }
     }
 }
 
@@ -1321,7 +1388,6 @@ object PcUpdateAttempts {
         AppLog.info("update $pending: unverified launch attempt $attempts")
         return updated
     }
-
 }
 
 /** V-O6-4 (spec S4.2 rule 4): a downloaded .exe must start with the MZ header. */

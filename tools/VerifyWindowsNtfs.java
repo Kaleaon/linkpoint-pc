@@ -1,13 +1,16 @@
 import app.linkpoint.pc.AppConfig;
 import app.linkpoint.pc.AtomicFiles;
+import app.linkpoint.pc.PcMfaTokenStore;
 import app.linkpoint.pc.UpdateKt;
 import app.linkpoint.pc.Updater;
+import app.linkpoint.pc.WindowsDpapiMfaProtector;
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Base64;
 import java.util.Properties;
 import kotlin.Unit;
 
@@ -29,6 +32,14 @@ public final class VerifyWindowsNtfs {
         }
         switch (args[0]) {
             case "--ntfs" -> runNtfsChecks();
+            case "--dpapi-interop" -> {
+                if (args.length != 4) {
+                    throw new IllegalArgumentException(
+                        "Usage: --dpapi-interop <canonicalScopeKey> <expectedPlaintext> <base64DotNetBlob>"
+                    );
+                }
+                runDpapiInteropCheck(args[1], args[2], args[3]);
+            }
             case "--emit-update-scripts" -> {
                 if (args.length != 7) {
                     throw new IllegalArgumentException(
@@ -130,7 +141,7 @@ public final class VerifyWindowsNtfs {
                 require(leftovers == 0, "Temporary .tmp files leaked on NTFS: " + leftovers);
             }
 
-            // AppConfig round-trip on NTFS preserving deviceId and mfaHash.
+            // AppConfig round-trip on NTFS preserving deviceId/preferences and scrubbing legacy plaintext mfaHash.
             File settingsFile = root.resolve("linkpoint-pc.properties").toFile();
             Properties props = new Properties();
             props.setProperty("deviceId", "11111111-2222-3333-4444-555555555555");
@@ -140,24 +151,79 @@ public final class VerifyWindowsNtfs {
             AppConfig cfg = AppConfig.Companion.fromProperties(props);
             require(cfg.save(settingsFile), "AppConfig.save failed on NTFS");
 
+            String savedSettingsText = Files.readString(settingsFile.toPath(), StandardCharsets.UTF_8);
+            require(
+                !savedSettingsText.contains("mfaHash") && !savedSettingsText.contains("deadbeef0123456789abcdef"),
+                "Legacy plaintext mfaHash must be scrubbed from linkpoint-pc.properties on NTFS save"
+            );
+
             AppConfig reloaded = AppConfig.Companion.load(settingsFile);
             require(
                 "11111111-2222-3333-4444-555555555555".equals(reloaded.getDeviceId()),
                 "AppConfig deviceId not preserved across NTFS atomic save/load"
             );
             require(
-                "deadbeef0123456789abcdef".equals(reloaded.getMfaHash()),
-                "AppConfig mfaHash not preserved across NTFS atomic save/load"
-            );
-            require(
                 "Windows CI Resident".equals(reloaded.getUsername()) && reloaded.getSoundVolume() == 42,
                 "AppConfig preferences not preserved across NTFS atomic save/load"
+            );
+
+            // PcMfaTokenStore atomic NTFS round-trip for scoped MFA bypass tokens.
+            File mfaStoreFile = root.resolve("mfa/mfa-tokens.dat").toFile();
+            PcMfaTokenStore mfaStore = new PcMfaTokenStore(mfaStoreFile, false, null);
+            String loginUrl = "https://login.agni.lindenlab.com/cgi-bin/login.cgi";
+            require(
+                mfaStore.saveToken("agni", loginUrl, "Windows CI Resident", "deadbeef0123456789abcdef"),
+                "PcMfaTokenStore.saveToken failed on NTFS"
+            );
+            require(
+                "deadbeef0123456789abcdef".equals(mfaStore.loadToken("agni", loginUrl, "Windows CI Resident")),
+                "PcMfaTokenStore token not preserved across NTFS atomic save/load"
+            );
+            require(
+                mfaStore.removeToken("agni", loginUrl, "Windows CI Resident")
+                    && mfaStore.loadToken("agni", loginUrl, "Windows CI Resident").isEmpty(),
+                "PcMfaTokenStore.removeToken did not clear token on NTFS"
             );
 
             System.out.println("PASS: NTFS AtomicFiles and AppConfig verification succeeded.");
         } finally {
             deleteRecursively(root);
         }
+    }
+
+    private static void runDpapiInteropCheck(
+        String canonicalScopeKey,
+        String expectedPlaintext,
+        String base64DotNetBlob
+    ) {
+        byte[] entropy = canonicalScopeKey.getBytes(StandardCharsets.UTF_8);
+        byte[] dotNetBlob = Base64.getDecoder().decode(base64DotNetBlob);
+        byte[] decrypted = WindowsDpapiMfaProtector.INSTANCE.unprotect(dotNetBlob, entropy);
+        require(decrypted != null, "WindowsDpapiMfaProtector.unprotect returned null for .NET ProtectedData blob");
+        String recovered = new String(decrypted, StandardCharsets.UTF_8);
+        require(
+            expectedPlaintext.equals(recovered),
+            "DPAPI interop plaintext mismatch: expected '" + expectedPlaintext + "', got '" + recovered + "'"
+        );
+
+        byte[] wrongEntropy = (canonicalScopeKey + "-mismatch").getBytes(StandardCharsets.UTF_8);
+        require(
+            WindowsDpapiMfaProtector.INSTANCE.unprotect(dotNetBlob, wrongEntropy) == null,
+            "WindowsDpapiMfaProtector.unprotect must fail closed on wrong entropy"
+        );
+
+        byte[] jnaBlob = WindowsDpapiMfaProtector.INSTANCE.protect(
+            expectedPlaintext.getBytes(StandardCharsets.UTF_8),
+            entropy
+        );
+        require(jnaBlob != null && jnaBlob.length > 0, "WindowsDpapiMfaProtector.protect returned null/empty");
+        byte[] jnaRoundTrip = WindowsDpapiMfaProtector.INSTANCE.unprotect(jnaBlob, entropy);
+        require(
+            jnaRoundTrip != null && expectedPlaintext.equals(new String(jnaRoundTrip, StandardCharsets.UTF_8)),
+            "WindowsDpapiMfaProtector JNA self round-trip failed"
+        );
+        System.out.println("JNA_DPAPI_B64=" + Base64.getEncoder().encodeToString(jnaBlob));
+        System.out.println("PASS: Windows DPAPI .NET ProtectedData <-> JNA Crypt32Util interop verified.");
     }
 
     private static void emitUpdateScripts(

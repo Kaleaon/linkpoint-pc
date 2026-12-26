@@ -1,4 +1,4 @@
-# Windows Parity Routing Policy & 36-Header Triage Ledger
+# Windows Parity Routing Policy & 37-Header Triage Ledger
 
 ## Delivery Policy: `app/` First Until WinUI Reaches Feature Parity
 
@@ -10,12 +10,12 @@ Until the native WinUI 3 shell reaches feature parity and replaces `app/` in `bu
    - Shared protocol, session, codec, and engine logic belongs in `linkpoint-base` `commonMain` — do **not** duplicate core business logic inside `app/`.
    - Windows desktop UI, persistence, and shell-side policies land in `app/src/main/kotlin/app/linkpoint/pc/` with automated checks in `SelfTest.kt` (verified by `.github/workflows/ci.yml` and `app/build-windows.ps1`).
 2. **Every `winui/LinkpointWinUI/*Policy.h` header MUST be compiled and self-tested.**
-   - `winui/PolicyTests/PolicyTests.cpp` includes all 36 `*Policy.h` headers plus `CinematicLook.h` and executes all 37 vector self-tests under MSVC in `.github/workflows/winui-ci.yml`.
+   - `winui/PolicyTests/PolicyTests.cpp` includes all 37 `*Policy.h` headers plus `CinematicLook.h` and executes all 38 vector self-tests under MSVC in `.github/workflows/winui-ci.yml`.
    - `tools/check-winui-policy-headers.py` runs in `.github/workflows/ci.yml` on every push and pull request. It fails CI if any `*Policy.h` header is unincluded by a live `.cpp` or `PolicyTests.cpp`, or if a pull request adds a new `*Policy.h` without a wired `app/` change (unless explicitly classified below as `WinUI/Filament-only`).
 
 ---
 
-## Prioritized Triage of All 36 `*Policy.h` Headers
+## Prioritized Triage of All 37 `*Policy.h` Headers
 
 Every `*Policy.h` header registered in `winui/LinkpointWinUI/LinkpointWinUI.vcxproj` is classified into one of three buckets:
 
@@ -23,10 +23,11 @@ Every `*Policy.h` header registered in `winui/LinkpointWinUI/LinkpointWinUI.vcxp
 - **`linkpoint-base` candidate** — Shared core protocol/session/engine logic that belongs in `linkpoint-base` `commonMain` (so all platforms inherit it without duplication).
 - **`WinUI/Filament-only`** — Native WinUI 3 / Filament Vulkan renderer contract with no Swing/LWJGL counterpart; kept compile-safe and vector-tested via `winui/PolicyTests/`.
 
-### Bucket 1: `app/` Bridge Ports (14 headers)
+### Bucket 1: `app/` Bridge Ports (15 headers)
 
 | Priority | Header | Domain | Status | Tracked Delivery Task |
 |---|---|---|---|---|
+| **P0** | `PortableStoragePolicy.h` | Strict executable-relative portable storage root, canonical subpaths, traversal & OS-global root rejection | **Active contract (G7)** | `docs/WINUI-TRANSITION-CONTRACT.md` + `app/src/main/kotlin/app/linkpoint/pc/AppDataPaths.kt` alignment + `winui/PolicyTests/PolicyTests.cpp` |
 | **P0** | `LoginMfaPolicy.h` | MFA token sanitization, failure-reason resolution, rejected-code detection, remember-me hash handling | **Ported (Wave 1)** | `app/src/main/kotlin/app/linkpoint/pc/PcLoginMfa.kt` + `Main.kt` (`LoginWindow`) + `SelfTest.kt` |
 | **P0** | `LocalizationCatalogPolicy.h` | Bridge UI localization string wiring, `{0}` positional formatting, CLDR plural selection | **Ported (Wave 1)** | `app/src/main/kotlin/app/linkpoint/pc/PcLocalization.kt` + `Main.kt` (`LoginWindow`, Settings) + `SelfTest.kt` |
 | **P0** | `XmlXxePolicy.h` | Consolidated XXE-hardened DOM parsing and XML escaping | **Ported (Mirror 453)** | `app/src/main/kotlin/app/linkpoint/pc/PcXmlSupport.kt` + `SelfTest.kt` |

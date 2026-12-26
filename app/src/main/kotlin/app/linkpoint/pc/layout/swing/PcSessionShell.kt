@@ -37,7 +37,6 @@ import javax.swing.JPanel
 import javax.swing.JRootPane
 import javax.swing.JScrollPane
 import javax.swing.JTabbedPane
-import javax.swing.JTextField
 import javax.swing.KeyStroke
 import javax.swing.ListSelectionModel
 import javax.swing.event.DocumentEvent

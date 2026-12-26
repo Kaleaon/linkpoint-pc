@@ -128,10 +128,7 @@ def main(argv: list[str] | None = None) -> int:
             for el in root.findall(".//ms:ClInclude", MSBUILD_NS)
             if el.attrib.get("Include", "").endswith("Policy.h")
         )
-        vcxproj_compiles = {
-            el.attrib.get("Include", "")
-            for el in root.findall(".//ms:ClCompile", MSBUILD_NS)
-        }
+        vcxproj_compiles = {el.attrib.get("Include", "") for el in root.findall(".//ms:ClCompile", MSBUILD_NS)}
 
         missing_in_vcxproj = sorted(set(disk_headers) - set(vcxproj_includes))
         extra_in_vcxproj = sorted(set(vcxproj_includes) - set(disk_headers))
@@ -144,9 +141,7 @@ def main(argv: list[str] | None = None) -> int:
             problems.append(f"missing {CHECK_CPP.relative_to(ROOT)}")
         else:
             cpp_text = CHECK_CPP.read_text(encoding="utf-8")
-            cpp_includes = sorted(
-                h for h in INCLUDE_RE.findall(cpp_text) if h.endswith("Policy.h")
-            )
+            cpp_includes = sorted(h for h in INCLUDE_RE.findall(cpp_text) if h.endswith("Policy.h"))
             missing_in_cpp = sorted(set(disk_headers) - set(cpp_includes))
             extra_in_cpp = sorted(set(cpp_includes) - set(disk_headers))
             if missing_in_cpp:
@@ -158,16 +153,12 @@ def main(argv: list[str] | None = None) -> int:
             problems.append("PolicyHeaderCheck.cpp is not registered as a ClCompile item in LinkpointWinUI.vcxproj")
 
         # Verify /W4 (WarningLevel=Level4) and NOMINMAX are configured in LinkpointWinUI.vcxproj.
-        warning_levels = [
-            (el.text or "").strip()
-            for el in root.findall(".//ms:ClCompile/ms:WarningLevel", MSBUILD_NS)
-        ]
+        warning_levels = [(el.text or "").strip() for el in root.findall(".//ms:ClCompile/ms:WarningLevel", MSBUILD_NS)]
         if "Level4" not in warning_levels:
             problems.append("LinkpointWinUI.vcxproj does not set <WarningLevel>Level4</WarningLevel>")
 
         preproc_defs = " ".join(
-            (el.text or "")
-            for el in root.findall(".//ms:ClCompile/ms:PreprocessorDefinitions", MSBUILD_NS)
+            (el.text or "") for el in root.findall(".//ms:ClCompile/ms:PreprocessorDefinitions", MSBUILD_NS)
         )
         if "NOMINMAX" not in preproc_defs:
             problems.append("LinkpointWinUI.vcxproj does not define NOMINMAX in PreprocessorDefinitions")
@@ -178,9 +169,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         for hdr in disk_headers:
             if hdr not in triaged:
-                problems.append(
-                    f"untriaged header: {hdr} is not classified in docs/WINUI-POLICY-TRIAGE.md"
-                )
+                problems.append(f"untriaged header: {hdr} is not classified in docs/WINUI-POLICY-TRIAGE.md")
 
     if args.base_ref:
         try:
@@ -192,13 +181,10 @@ def main(argv: list[str] | None = None) -> int:
         added_policies = [
             Path(path).name
             for status, path in diff_entries
-            if status.startswith("A")
-            and path.startswith("winui/LinkpointWinUI/")
-            and path.endswith("Policy.h")
+            if status.startswith("A") and path.startswith("winui/LinkpointWinUI/") and path.endswith("Policy.h")
         ]
         has_app_kotlin_change = any(
-            path.startswith("app/src/main/kotlin/") and path.endswith(".kt")
-            for _, path in diff_entries
+            path.startswith("app/src/main/kotlin/") and path.endswith(".kt") for _, path in diff_entries
         )
 
         for hdr in added_policies:

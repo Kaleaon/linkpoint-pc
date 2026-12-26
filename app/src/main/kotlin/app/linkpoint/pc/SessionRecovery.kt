@@ -48,6 +48,7 @@ class ConnectionRecoveryController {
 
     @Synchronized
     fun onConnectionState(connectionState: ConnectionState): ConnectionBannerState {
+        @Suppress("REDUNDANT_ELSE_IN_WHEN")
         state = when (connectionState) {
             ConnectionState.CONNECTED -> {
                 loggingOut = false
@@ -267,19 +268,6 @@ fun plainConnectionError(error: Throwable?): String {
             "Unable to reach the region server. Check your internet connection and retry."
         msg.isNotBlank() -> "Connection failed: $msg"
         else -> "Could not connect to the region. Try reconnecting or return to login."
-    }
-}
-
-/** Convert a raw teleport exception into plain, user-facing copy. */
-fun plainTeleportError(error: Throwable?): String {
-    val msg = sanitizeUserMessage(error?.message)
-    val typeName = error?.javaClass?.simpleName.orEmpty()
-    return when {
-        msg.contains("not connected", ignoreCase = true) -> "Not connected to the region."
-        typeName.contains("Timeout", ignoreCase = true) || msg.contains("timed out", ignoreCase = true) ->
-            "Teleport timed out while contacting the destination region."
-        msg.isNotBlank() -> msg
-        else -> "Teleport could not be completed. Please try again."
     }
 }
 

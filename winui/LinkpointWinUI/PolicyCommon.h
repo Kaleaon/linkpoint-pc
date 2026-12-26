@@ -14,4 +14,4 @@ inline bool isCapabilityGoneStatus(int status) {
     return status == 404 || status == 410;
 }
 
-}  // namespace linkpoint::policy
+} // namespace linkpoint::policy
