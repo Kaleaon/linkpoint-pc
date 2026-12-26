@@ -6619,10 +6619,7 @@ class SessionWindow(
         musicToggleButton.addActionListener {
             if (syncingAudioControls) return@addActionListener
             val snap = parcelMusicPlayer?.currentSnapshot ?: ParcelMusicSnapshot()
-            val active = snap.state == ParcelMusicState.PLAYING ||
-                snap.state == ParcelMusicState.CONNECTING ||
-                snap.state == ParcelMusicState.BUFFERING ||
-                snap.state == ParcelMusicState.RECONNECTING
+            val active = snap.state.isActive
             if (!active) {
                 if (audioMixerState.musicMuted) {
                     applyAudioMixerState(audioMixerState.withMuted(AudioChannel.MUSIC, false), commitPersist = true)
@@ -6963,10 +6960,7 @@ class SessionWindow(
     }
 
     private fun updateMusicUi(snap: ParcelMusicSnapshot) {
-        val active = snap.state == ParcelMusicState.PLAYING ||
-            snap.state == ParcelMusicState.CONNECTING ||
-            snap.state == ParcelMusicState.BUFFERING ||
-            snap.state == ParcelMusicState.RECONNECTING
+        val active = snap.state.isActive
         val hasUrl = snap.url.isNotBlank() || StreamUrlValidator.isValid(session.parcel.value?.musicUrl)
         syncingAudioControls = true
         try {
