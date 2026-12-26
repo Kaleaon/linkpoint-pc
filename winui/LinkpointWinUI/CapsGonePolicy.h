@@ -80,13 +80,13 @@ namespace linkpoint::caps_gone {
 // them.
 
 class PermanentFailureException : public std::runtime_error {
-public:
+  public:
     explicit PermanentFailureException(const std::string& message)
         : std::runtime_error(message) {}
 };
 
 class CapabilityGoneException : public PermanentFailureException {
-public:
+  public:
     CapabilityGoneException(int status, const std::string& what)
         : PermanentFailureException(what + " answered HTTP " +
                                     std::to_string(status) +
@@ -95,14 +95,16 @@ public:
     int status() const { return status_; }
     const std::string& capWhat() const { return what_; }
 
-private:
+  private:
     int status_;
     std::string what_;
 };
 
 using linkpoint::policy::isCapabilityGoneStatus;
 
-enum class CapFetchOutcome { Ok, CapabilityGone, HttpError };
+enum class CapFetchOutcome { Ok,
+                             CapabilityGone,
+                             HttpError };
 
 // Seed fetch ("Seed capability") and ExtEnvironment fetch
 // ("ExtEnvironment") share the classification: 404/410 is gone,
@@ -125,7 +127,7 @@ inline constexpr const char* kExtEnvironmentWhat = "ExtEnvironment";
 
 struct RecoveryDecision {
     bool retryable;
-    int maxAttempts;           // attempts actually made
+    int maxAttempts; // attempts actually made
     bool removeTask;
     bool raiseActiveError;     // active-error / bug-report path
     std::string telemetryCode; // "<code>_GONE" for permanent
@@ -152,7 +154,9 @@ inline RecoveryDecision recoveryDecision(bool permanentFailure,
 
 // --- Caps supervisor: gone seed ------------------------------------------------
 
-enum class SessionPhase { Active, Disconnected, LoggingOut };
+enum class SessionPhase { Active,
+                          Disconnected,
+                          LoggingOut };
 
 inline constexpr int kMaxSeedGoneProbes = 6;
 inline constexpr const char* kCapsCategory = "caps";
@@ -176,9 +180,9 @@ struct SeedGoneDecision {
     bool clearEnvironmentBase; // forget the environment base URL
     bool logTelemetry;         // caps/CAPS_FETCH_GONE
     std::string telemetryMessage;
-    bool showRestoringNotice;  // first probe only
+    bool showRestoringNotice; // first probe only
     bool showDisconnectedNotice;
-    std::int64_t delayMs;      // doubling backoff before re-probe
+    std::int64_t delayMs; // doubling backoff before re-probe
 };
 
 // Stateful probe counter for one caps-supervisor run. A
@@ -188,7 +192,7 @@ struct SeedGoneDecision {
 // answer disconnects for auto-relogin. Total seed fetches in
 // the always-gone case: 1 initial + 6 re-probes = 7.
 class SeedGoneSupervisor {
-public:
+  public:
     void onSeedFetchSuccess() { probes_ = 0; }
     int probes() const { return probes_; }
 
@@ -224,7 +228,7 @@ public:
         return d;
     }
 
-private:
+  private:
     int probes_ = 0;
 };
 
@@ -254,11 +258,11 @@ inline constexpr const char* kEnvFetchGoneMessage =
     "ExtEnvironment capability is gone; keeping the current environment";
 
 struct EnvGoneDecision {
-    bool clearEnvironmentBase; // only if it still matches the dead base
-    bool logTelemetry;         // environment/ENV_FETCH_GONE
-    bool enqueueRetry;         // never: fetched once, forgotten
+    bool clearEnvironmentBase;   // only if it still matches the dead base
+    bool logTelemetry;           // environment/ENV_FETCH_GONE
+    bool enqueueRetry;           // never: fetched once, forgotten
     bool keepCurrentEnvironment; // fallback/fixed stays
-    bool disconnectSession;    // never over environment alone
+    bool disconnectSession;      // never over environment alone
 };
 
 inline EnvGoneDecision extEnvironmentGone(
@@ -279,7 +283,9 @@ struct TeardownCapsDecision {
     bool clearEnvironmentBase;
 };
 
-inline TeardownCapsDecision teardownCaps() { return {true, true}; }
+inline TeardownCapsDecision teardownCaps() {
+    return {true, true};
+}
 
 // --- Self-test -----------------------------------------------------------------------
 
@@ -316,8 +322,8 @@ inline SelfTestResult runCapsGonePolicySelfTest() {
           "Seed capability answered HTTP 404 (capability gone)");
     CapabilityGoneException envGoneEx(410, kExtEnvironmentWhat);
     check(std::string(static_cast<const PermanentFailureException&>(
-              envGoneEx)
-              .what()) ==
+                          envGoneEx)
+                          .what()) ==
           "ExtEnvironment answered HTTP 410 (capability gone)");
 
     // Recovery: permanent = one attempt, _GONE telemetry, no
@@ -433,4 +439,4 @@ inline SelfTestResult runCapsGonePolicySelfTest() {
     return {checks, failures};
 }
 
-}  // namespace linkpoint::caps_gone
+} // namespace linkpoint::caps_gone

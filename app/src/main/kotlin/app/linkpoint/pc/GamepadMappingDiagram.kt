@@ -19,8 +19,8 @@ import javax.swing.JRadioButton
 import javax.swing.JScrollPane
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
-import javax.swing.Timer as SwingTimer
 import javax.swing.UIManager
+import javax.swing.Timer as SwingTimer
 
 /**
  * The visual gamepad mapping diagram — the Windows bridge mirror of
@@ -130,7 +130,7 @@ class PcGamepadDiagramPanel(
             val button = controlButtons[index]
             val action = config.actionForGamepadButton(spec.id)
             val shortLabel = PcControllerMappingLabels.shortActionLabel(action)
-            button.text = "<html><center><b>${spec.shortGlyph}</b><br>${shortLabel}</center></html>"
+            button.text = "<html><center><b>${spec.shortGlyph}</b><br>$shortLabel</center></html>"
             val name = "${spec.fullName} — ${action?.label ?: "Unbound"}"
             button.accessibleContext.accessibleName = name
             button.toolTipText = "${spec.fullName}: ${action?.label ?: "Unbound"} (${spec.secondLifeHint})"

@@ -348,7 +348,7 @@ object PcNotecardParser {
                 if (name.isNotBlank() || itemId != Uuid.ZERO) {
                     out += PcNotecardAttachment(
                         index = idx++,
-                        name = name.ifBlank { "Embedded item #${idx}" },
+                        name = name.ifBlank { "Embedded item #$idx" },
                         assetType = assetType,
                         itemId = if (itemId != Uuid.ZERO) itemId else (assetId ?: Uuid.ZERO),
                         assetId = assetId,

@@ -3,9 +3,12 @@ package app.linkpoint.pc
 import app.linkpoint.base.Uuid
 import com.sun.jna.Native
 import com.sun.jna.NativeLibrary
-import com.sun.jna.Pointer
 import com.sun.jna.WString
 import com.sun.jna.win32.StdCallLibrary
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import java.awt.BorderLayout
 import java.awt.Canvas
 import java.awt.Color
@@ -28,10 +31,6 @@ import javax.swing.JPanel
 import javax.swing.JSlider
 import javax.swing.JTextField
 import javax.swing.SwingUtilities
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 
 /**
  * Pure, unit-testable rules for resolving per-face Shared Media (MOAP) entries, enforcing

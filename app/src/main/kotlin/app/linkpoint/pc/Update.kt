@@ -1,19 +1,18 @@
 package app.linkpoint.pc
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
 import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 import javax.swing.JDialog
-import javax.swing.JLabel
 import javax.swing.JOptionPane
 import javax.swing.JProgressBar
 import javax.swing.SwingUtilities
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Self-update (Milestone 6), mirroring the TeleFlip design: a manifest on
@@ -432,8 +431,9 @@ object Updater {
                     zin.closeEntry()
                 }
             }
-            if (failureReason != null) {
-                abort(failureReason!!)
+            val reason = failureReason
+            if (reason != null) {
+                abort(reason)
             } else {
                 true
             }
@@ -489,7 +489,7 @@ object Updater {
         appendLine("if errorlevel 1 goto apply")
         appendLine("set /a WAITS+=1")
         appendLine("if %WAITS% GEQ 120 goto giveup")
-        appendLine("timeout /t 1 /nobreak >nul")
+        appendLine("ping -n 2 127.0.0.1 >nul")
         appendLine("goto waitloop")
         appendLine(":giveup")
         appendLine("echo [%DATE% %TIME%] apply-update: PID %PID% still running after %WAITS% seconds - update NOT applied, staging kept >> \"%LOG%\"")
@@ -526,7 +526,7 @@ object Updater {
         appendLine(":copyretry")
         appendLine("echo [%DATE% %TIME%] apply-update: mirror swap attempt %TRIES% failed >> \"%LOG%\"")
         appendLine("if %TRIES% GEQ 5 goto copyfailed")
-        appendLine("timeout /t 2 /nobreak >nul")
+        appendLine("ping -n 3 127.0.0.1 >nul")
         appendLine("goto copyloop")
         appendLine(":copyfailed")
         appendLine("echo [%DATE% %TIME%] apply-update: mirror swap FAILED after %TRIES% attempts - restoring ${PcPendingUpdate.BACKUP_DIR_NAME} and relaunching prior version >> \"%LOG%\"")
@@ -574,18 +574,18 @@ object Updater {
             appendLine(":watch_sleep")
             appendLine("set /a WATCH+=1")
             appendLine("if %WATCH% GEQ 60 goto watch_timeout")
-            appendLine("timeout /t 1 /nobreak >nul")
+            appendLine("ping -n 2 127.0.0.1 >nul")
             appendLine("goto watchloop")
             appendLine(":watch_ok")
             appendLine("echo [%DATE% %TIME%] apply-update: watchdog saw %MARKER% after %WATCH%s - update verified >> \"%LOG%\"")
-            appendLine("del \"%~f0\" & exit /b 0")
+            appendLine("goto selfdelete")
             appendLine(":watch_timeout")
             appendLine("if exist \"%MARKER%\" goto watch_ok")
             appendLine("if defined NEW_PID (")
             appendLine("  tasklist /FI \"PID eq %NEW_PID%\" /NH 2>nul | findstr /C:\" %NEW_PID% \" >nul")
             appendLine("  if not errorlevel 1 (")
             appendLine("    echo [%DATE% %TIME%] apply-update: watchdog timed out after %WATCH%s while PID %NEW_PID% is still running - keeping ${PcPendingUpdate.BACKUP_DIR_NAME} for recovery >> \"%LOG%\"")
-            appendLine("    del \"%~f0\" & exit /b 0")
+            appendLine("    goto selfdelete")
             appendLine("  )")
             appendLine(")")
             appendLine(":watch_crashed")
@@ -595,17 +595,19 @@ object Updater {
             appendLine("del /F /Q \"${PcPendingUpdate.FILE_NAME}\" 2>nul")
             appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
             appendLine("echo [%DATE% %TIME%] apply-update: watchdog restored prior version and relaunched >> \"%LOG%\"")
-            appendLine("del \"%~f0\" & exit /b 0")
+            appendLine("goto selfdelete")
         } else {
             // 6.0.4: releases are built on GitHub Actions and ship a real
             // LinkpointPC.exe (jpackage app-image) next to the .bat — prefer
             // the exe, fall back to the bat for older zip-only installs.
             appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
             appendLine("echo [%DATE% %TIME%] apply-update: update applied and relaunched >> \"%LOG%\"")
-            appendLine("del \"%~f0\" & exit /b 0")
+            appendLine("goto selfdelete")
         }
         appendLine(":end")
         appendLine("exit /b 0")
+        appendLine(":selfdelete")
+        appendLine("(goto) 2>nul & del /F /Q \"%~f0\"")
         appendLine(":restore_backup")
         appendLine("set /a RTRIES=0")
         appendLine(":restoreloop")
@@ -623,7 +625,7 @@ object Updater {
         appendLine(":restoreretry")
         appendLine("echo [%DATE% %TIME%] apply-update: restore attempt %RTRIES% failed >> \"%LOG%\"")
         appendLine("if %RTRIES% GEQ 5 exit /b 1")
-        appendLine("timeout /t 2 /nobreak >nul")
+        appendLine("ping -n 3 127.0.0.1 >nul")
         appendLine("goto restoreloop")
         }
     }
@@ -826,7 +828,7 @@ class PcUpdateController(
                         if (manual) {
                             JOptionPane.showMessageDialog(
                                 owner,
-                                "You're up to date — this is Linkpoint $LINKPOINT_PC_VERSION, the newest release.",pcStr("pc.ui.check_for_updates"), JOptionPane.INFORMATION_MESSAGE,
+                                "You're up to date — this is Linkpoint $LINKPOINT_PC_VERSION, the newest release.", pcStr("pc.ui.check_for_updates"), JOptionPane.INFORMATION_MESSAGE,
                             )
                         }
                     }
@@ -1031,7 +1033,7 @@ class PcUpdateController(
         appendLine("if errorlevel 1 goto apply")
         appendLine("set /a WAITS+=1")
         appendLine("if %WAITS% GEQ 120 goto giveup")
-        appendLine("timeout /t 1 /nobreak >nul")
+        appendLine("ping -n 2 127.0.0.1 >nul")
         appendLine("goto waitloop")
         appendLine(":giveup")
         appendLine("echo [%DATE% %TIME%] rollback: PID %PID% still running after %WAITS% seconds - rollback NOT applied, backup kept >> \"%LOG%\"")
@@ -1053,7 +1055,7 @@ class PcUpdateController(
         appendLine(":copyretry")
         appendLine("echo [%DATE% %TIME%] rollback: mirror restore attempt %TRIES% failed >> \"%LOG%\"")
         appendLine("if %TRIES% GEQ 5 goto copyfailed")
-        appendLine("timeout /t 2 /nobreak >nul")
+        appendLine("ping -n 3 127.0.0.1 >nul")
         appendLine("goto copyloop")
         appendLine(":copyfailed")
         appendLine("echo [%DATE% %TIME%] rollback: mirror restore FAILED after %TRIES% attempts - rollback NOT applied, backup kept for inspection >> \"%LOG%\"")
@@ -1064,7 +1066,7 @@ class PcUpdateController(
         appendLine("rmdir /S /Q \"$backupDirName\"")
         appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
         appendLine("echo [%DATE% %TIME%] rollback: previous version restored and relaunched >> \"%LOG%\"")
-        appendLine("del \"%~f0\" & exit /b 0")
+        appendLine("(goto) 2>nul & del /F /Q \"%~f0\"")
         appendLine(":end")
         }
     }
@@ -1321,7 +1323,6 @@ object PcUpdateAttempts {
         AppLog.info("update $pending: unverified launch attempt $attempts")
         return updated
     }
-
 }
 
 /** V-O6-4 (spec S4.2 rule 4): a downloaded .exe must start with the MZ header. */

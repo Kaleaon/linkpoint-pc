@@ -5,12 +5,12 @@ import app.linkpoint.core.scene.SimObject
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -671,13 +671,13 @@ class PcAdaptiveQualityController(
             currentLevel--
             lowSamples = 0
             samplesSinceChange = 0
-            return PcAdaptiveQualityDecision(currentLevel, "sustained low fps (${fps})")
+            return PcAdaptiveQualityDecision(currentLevel, "sustained low fps ($fps)")
         }
         if (highSamples >= HIGH_SAMPLES_TO_RESTORE && currentLevel < ceilingLevel) {
             currentLevel++
             highSamples = 0
             samplesSinceChange = 0
-            return PcAdaptiveQualityDecision(currentLevel, "sustained headroom (${fps})")
+            return PcAdaptiveQualityDecision(currentLevel, "sustained headroom ($fps)")
         }
         return PcAdaptiveQualityDecision(null, "holding")
     }

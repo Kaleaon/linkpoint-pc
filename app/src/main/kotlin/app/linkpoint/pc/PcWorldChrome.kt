@@ -110,7 +110,6 @@ enum class PcWorldDrawerId(
     QUICK_PREFS(112, 420, "quick_prefs", "Quick-Prefs"),
     AO(112, 420, "ao_client", "AO — client-side"),
     TOOLS_MENU(112, 380, null, null),
-    ;
 }
 
 /** The W8 drawer mounts, as the bridge raises them (see the file KDoc). */
@@ -128,7 +127,6 @@ enum class PcEssentialChip(val label: String) {
     QUICK("Quick"),
     AO("AO"),
     TOOLS("Tools"),
-    ;
 }
 
 /**

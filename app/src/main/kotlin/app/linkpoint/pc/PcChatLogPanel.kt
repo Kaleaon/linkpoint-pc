@@ -5,14 +5,12 @@ import java.awt.FlowLayout
 import java.io.File
 import javax.swing.JButton
 import javax.swing.JCheckBox
-import javax.swing.JComboBox
 import javax.swing.JFileChooser
 import javax.swing.JLabel
 import javax.swing.JOptionPane
 import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.JTextArea
-import javax.swing.JTextField
 
 /**
  * The chat-logs panel (mirror cycle 340 — Android

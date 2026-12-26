@@ -383,6 +383,7 @@ class OpenAlSoundBackend(
 
     private val nextUiChannelId = java.util.concurrent.atomic.AtomicInteger(-1)
 
+    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
     private val lock = Object()
     private var nextEphemeralChannelId: Int = -1
     private var deviceHandle: Long = 0L
@@ -800,7 +801,7 @@ class OpenAlSoundBackend(
             val resolution = resolveOpenAlDeviceName(desiredOutputDevice, available)
             if (resolution.fallbackUsed) {
                 AppLog.info(
-                    "sound: OpenAL device '${desiredOutputDevice}' not found in $available; falling back to system default",
+                    "sound: OpenAL device '$desiredOutputDevice' not found in $available; falling back to system default",
                 )
             }
             dev = al.openDevice(resolution.resolvedName)
