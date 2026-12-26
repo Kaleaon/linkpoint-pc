@@ -628,8 +628,8 @@ foreach ($kv in $sizeReport.metrics.GetEnumerator()) {
     if ($null -eq $rule) { continue }
     $baseline = [double]$rule.baseline
     $tolPct = [double]$rule.tolerance_pct
-    $minBudget = if ($null -ne $rule.min_budget) { [double]$rule.min_budget } else { 0.0 }
-    $limit = [Math]::Max($baseline * (1.0 + ($tolPct / 100.0)), $minBudget)
+    $maxJitter = if ($null -ne $rule.max_jitter_ms) { [double]$rule.max_jitter_ms } else { 0.0 }
+    $limit = $baseline * (1.0 + ($tolPct / 100.0)) + $maxJitter
     if ($measured -gt $limit) {
         $sizeViolations.Add("${metric}: measured ${measured} MB exceeds budget $([Math]::Round($limit, 3)) MB (baseline ${baseline} MB, +${tolPct}%)")
     } else {

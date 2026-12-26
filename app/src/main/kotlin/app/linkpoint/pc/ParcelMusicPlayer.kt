@@ -1,16 +1,11 @@
 package app.linkpoint.pc
 
-import com.jcraft.jogg.Packet
-import com.jcraft.jogg.Page
-import com.jcraft.jogg.StreamState
-import com.jcraft.jogg.SyncState
-import com.jcraft.jorbis.Block
-import com.jcraft.jorbis.Comment
-import com.jcraft.jorbis.DspState
-import com.jcraft.jorbis.Info
-import javazoom.jl.decoder.Bitstream
-import javazoom.jl.decoder.Decoder
-import javazoom.jl.decoder.SampleBuffer
+import com.sedmelluq.discord.lavaplayer.natives.mp3.Mp3DecoderLibrary
+import org.lwjgl.stb.STBVorbis
+import org.lwjgl.stb.STBVorbisComment
+import org.lwjgl.stb.STBVorbisInfo
+import org.lwjgl.system.MemoryStack
+import org.lwjgl.system.MemoryUtil
 import java.io.BufferedInputStream
 import java.io.Closeable
 import java.io.FilterInputStream
@@ -21,49 +16,13 @@ import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URI
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.ShortBuffer
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import javax.sound.sampled.AudioFormat
-import javax.sound.sampled.AudioSystem
-import javax.sound.sampled.DataLine
-import javax.sound.sampled.SourceDataLine
-import kotlin.math.max
 import kotlin.math.min
-
-/** One open PCM output line, abstracted so --selftest can run without audio hardware. */
-interface PcmLine {
-    fun write(bytes: ByteArray, off: Int, len: Int): Int
-    fun drain()
-    fun stop()
-    fun close()
-}
-
-fun interface LineFactory {
-    fun create(format: AudioFormat, outputDevice: String?): PcmLine
-}
-
-/** Real PCM lines via Java Sound, honouring a chosen output device by mixer name. */
-class JavaSoundLineFactory : LineFactory {
-    override fun create(format: AudioFormat, outputDevice: String?): PcmLine {
-        val named = outputDevice?.takeIf { it.isNotBlank() }
-        val line = if (named != null) {
-            val mixerInfo = AudioSystem.getMixerInfo().firstOrNull { it.name == named }
-                ?: throw IllegalStateException("Output device not found: $named")
-            AudioSystem.getMixer(mixerInfo).getLine(DataLine.Info(SourceDataLine::class.java, format)) as SourceDataLine
-        } else {
-            AudioSystem.getSourceDataLine(format)
-        }
-        line.open(format, 16_384)
-        line.start()
-        return object : PcmLine {
-            override fun write(bytes: ByteArray, off: Int, len: Int): Int = line.write(bytes, off, len)
-            override fun drain() = line.drain()
-            override fun stop() { runCatching { line.stop(); line.flush() } }
-            override fun close() { runCatching { line.close() } }
-        }
-    }
-}
 
 /**
  * Validates stream and parcel media URLs before opening any socket or
@@ -166,6 +125,10 @@ enum class ParcelMusicState {
     PAUSED,
     RECONNECTING,
     ERROR,
+    ;
+
+    val isActive: Boolean
+        get() = this == PLAYING || this == CONNECTING || this == BUFFERING || this == RECONNECTING
 }
 
 data class ParcelMusicSnapshot(
@@ -194,19 +157,79 @@ fun interface StreamOpener {
     fun open(uri: URI): OpenedAudioStream
 }
 
+/** Parsed MPEG audio frame header (sample rate and channel count). */
+internal data class MpegFrameInfo(val sampleRate: Int, val channels: Int)
+
 /**
- * Pure-JVM parcel music stream player supporting HTTP, HTTPS, Icecast, and
- * Shoutcast MP3 (JLayer) and Ogg Vorbis (JOrbis) streams through [LineFactory].
+ * Lightweight MPEG-1/2/2.5 audio frame header parser for native `libmpg123`
+ * streaming sample rate and channel count detection.
+ */
+internal object MpegHeaderParser {
+    private val MPEG1_RATES = intArrayOf(44100, 48000, 32000)
+    private val MPEG2_RATES = intArrayOf(22050, 24000, 16000)
+    private val MPEG25_RATES = intArrayOf(11025, 12000, 8000)
+
+    fun findFirstFrame(data: ByteArray, offset: Int, length: Int): MpegFrameInfo? {
+        val end = offset + length - 4
+        var i = offset
+        while (i <= end) {
+            val b0 = data[i].toInt() and 0xFF
+            val b1 = data[i + 1].toInt() and 0xFF
+            if (b0 == 0xFF && (b1 and 0xE0) == 0xE0) {
+                val version = (b1 shr 3) and 0x03
+                val layer = (b1 shr 1) and 0x03
+                val b2 = data[i + 2].toInt() and 0xFF
+                val bitrateIdx = (b2 shr 4) and 0x0F
+                val sampleRateIdx = (b2 shr 2) and 0x03
+                if (version != 1 && layer != 0 && bitrateIdx != 15 && sampleRateIdx != 3) {
+                    val sampleRate = when (version) {
+                        3 -> MPEG1_RATES[sampleRateIdx]
+                        2 -> MPEG2_RATES[sampleRateIdx]
+                        0 -> MPEG25_RATES[sampleRateIdx]
+                        else -> 0
+                    }
+                    if (sampleRate > 0) {
+                        val b3 = data[i + 3].toInt() and 0xFF
+                        val channelMode = (b3 shr 6) and 0x03
+                        val channels = if (channelMode == 3) 1 else 2
+                        return MpegFrameInfo(sampleRate = sampleRate, channels = channels)
+                    }
+                }
+            }
+            i++
+        }
+        return null
+    }
+}
+
+/**
+ * Native parcel music stream player supporting HTTP, HTTPS, Icecast, and
+ * Shoutcast MP3 (`libmpg123` via `lavaplayer-natives`) and Ogg Vorbis
+ * (`stb_vorbis` push-mode via LWJGL) streams through [PcmStreamSinkFactory]
+ * (backed by [OpenAlSoundBackend] with pre-allocated reusable buffers and
+ * native OpenAL `AL_GAIN`).
  *
- * All network I/O, decoding, and audio line writes run on a daemon worker
- * thread — control methods never block the Swing Event Dispatch Thread.
+ * All network I/O, native decoding, and OpenAL buffer queueing run on a
+ * daemon worker thread — control methods never block the Swing EDT.
  */
 class ParcelMusicPlayer(
-    private val lineFactory: LineFactory = JavaSoundLineFactory(),
-    private val outputDevice: () -> String? = { null },
+    private val sinkFactory: PcmStreamSinkFactory,
     private val streamOpener: StreamOpener = HttpStreamOpener(),
     private val sleepFn: (Long) -> Unit = { ms -> Thread.sleep(ms) },
+    private val onUnsupportedFormat: ((url: String, reason: String) -> Unit)? = null,
 ) {
+    constructor(
+        soundBackend: OpenAlSoundBackend,
+        streamOpener: StreamOpener = HttpStreamOpener(),
+        sleepFn: (Long) -> Unit = { ms -> Thread.sleep(ms) },
+        onUnsupportedFormat: ((url: String, reason: String) -> Unit)? = null,
+    ) : this(
+        sinkFactory = PcmStreamSinkFactory { initialGain -> soundBackend.openStream(initialGain) },
+        streamOpener = streamOpener,
+        sleepFn = sleepFn,
+        onUnsupportedFormat = onUnsupportedFormat,
+    )
+
     @Volatile private var gain: Float = 0.8f
     @Volatile private var enabled: Boolean = true
     @Volatile private var userPaused: Boolean = false
@@ -219,16 +242,19 @@ class ParcelMusicPlayer(
     private val lock = Any()
     private var activeThread: Thread? = null
     private var activeCloseable: Closeable? = null
-    private var activeLine: PcmLine? = null
+    private var activeSink: PcmStreamSink? = null
 
     var onStateChanged: (ParcelMusicSnapshot) -> Unit = {}
 
     val currentSnapshot: ParcelMusicSnapshot get() = snapshot
     val activeWorkerCount: Int get() = activeWorkers.get()
 
-    /** Updates linear music gain (`0f..1f`), applied live per decoded audio chunk. */
+    /** Updates linear music gain (`0f..1f`), applied live via native OpenAL `AL_GAIN`. */
     fun setGain(newGain: Float) {
-        gain = newGain.coerceIn(0f, 1f)
+        val clamped = newGain.coerceIn(0f, 1f)
+        gain = clamped
+        val sink = synchronized(lock) { activeSink }
+        sink?.setGain(if (enabled) clamped else 0f)
     }
 
     /**
@@ -319,18 +345,7 @@ class ParcelMusicPlayer(
         }
     }
 
-    /** Re-routes active playback when the user switches the output audio device. */
-    fun onOutputDeviceChanged() {
-        if (shutdownFlag) return
-        val s = snapshot
-        if (enabled && !userPaused && currentUrl.isNotBlank() &&
-            (s.state == ParcelMusicState.PLAYING || s.state == ParcelMusicState.BUFFERING || s.state == ParcelMusicState.CONNECTING)
-        ) {
-            startStream(currentUrl)
-        }
-    }
-
-    /** Stops any active stream permanently and closes open sockets/lines. */
+    /** Stops any active stream permanently and closes open sockets/sinks. */
     fun shutdown() {
         shutdownFlag = true
         stopInternal(ParcelMusicState.STOPPED, keepUrl = false)
@@ -382,17 +397,17 @@ class ParcelMusicPlayer(
     private fun closeActiveHandles() {
         val threadToInterrupt: Thread?
         val closeable: Closeable?
-        val line: PcmLine?
+        val sink: PcmStreamSink?
         synchronized(lock) {
             threadToInterrupt = activeThread
             closeable = activeCloseable
-            line = activeLine
+            sink = activeSink
             activeThread = null
             activeCloseable = null
-            activeLine = null
+            activeSink = null
         }
-        runCatching { line?.stop() }
-        runCatching { line?.close() }
+        runCatching { sink?.stop() }
+        runCatching { sink?.close() }
         runCatching { closeable?.close() }
         runCatching { threadToInterrupt?.interrupt() }
     }
@@ -402,6 +417,29 @@ class ParcelMusicPlayer(
     private fun updateSnapshot(next: ParcelMusicSnapshot) {
         snapshot = next
         runCatching { onStateChanged(next) }
+    }
+
+    private fun openSinkForStream(gen: Long, url: String, station: String): PcmStreamSink? {
+        val initialGain = if (enabled) gain else 0f
+        val openedSink = sinkFactory.openStream(initialGain)
+            ?: throw IOException("OpenAL Soft streaming output unavailable")
+        synchronized(lock) {
+            if (!isCurrent(gen)) {
+                runCatching { openedSink.close() }
+                return null
+            }
+            activeSink = openedSink
+        }
+        updateSnapshot(
+            snapshot.copy(
+                state = ParcelMusicState.PLAYING,
+                url = url,
+                stationName = station,
+                errorMessage = "",
+                retryAttempt = 0,
+            ),
+        )
+        return openedSink
     }
 
     private fun runStreamLoop(gen: Long, url: String) {
@@ -444,8 +482,9 @@ class ParcelMusicPlayer(
                     }
 
                     val ct = opened.contentType.lowercase()
-                    if (ct.contains("aac") || ct.contains("aacp")) {
-                        throw UnsupportedStreamFormatException("AAC streams are not supported yet")
+                    val pathLower = uri.path.orEmpty().lowercase()
+                    if (isUnsupportedNativeCodec(ct, pathLower)) {
+                        throw UnsupportedStreamFormatException("Unsupported native audio codec ($ct)")
                     }
 
                     val station = opened.stationName
@@ -473,7 +512,7 @@ class ParcelMusicPlayer(
                     }
 
                     val pushback = PushbackInputStream(BufferedInputStream(demuxed, 16_384), 16)
-                    val isOgg = detectOggFormat(ct, uri.path.orEmpty(), pushback)
+                    val isOgg = detectOggFormat(ct, pathLower, pushback)
 
                     attempt = 0 // Reset backoff once connected and streaming.
                     if (isOgg) {
@@ -494,13 +533,19 @@ class ParcelMusicPlayer(
                     return
                 } catch (e: UnsupportedStreamFormatException) {
                     if (isCurrent(gen)) {
-                        updateSnapshot(
-                            ParcelMusicSnapshot(
-                                state = ParcelMusicState.ERROR,
-                                url = url,
-                                errorMessage = e.message ?: "Unsupported stream format",
-                            ),
-                        )
+                        val reason = e.message ?: "Unsupported stream format"
+                        val fallbackHandler = onUnsupportedFormat
+                        if (fallbackHandler != null) {
+                            fallbackHandler(url, reason)
+                        } else {
+                            updateSnapshot(
+                                ParcelMusicSnapshot(
+                                    state = ParcelMusicState.ERROR,
+                                    url = url,
+                                    errorMessage = reason,
+                                ),
+                            )
+                        }
                     }
                     return
                 } catch (e: Exception) {
@@ -533,14 +578,14 @@ class ParcelMusicPlayer(
                         return
                     }
                 } finally {
-                    val lineToClose: PcmLine?
+                    val sinkToClose: PcmStreamSink?
                     synchronized(lock) {
-                        lineToClose = activeLine
+                        sinkToClose = activeSink
                         if (activeCloseable === opened?.closeable) activeCloseable = null
-                        activeLine = null
+                        activeSink = null
                     }
-                    runCatching { lineToClose?.stop() }
-                    runCatching { lineToClose?.close() }
+                    runCatching { sinkToClose?.stop() }
+                    runCatching { sinkToClose?.close() }
                     runCatching { opened?.closeable?.close() }
                 }
             }
@@ -548,6 +593,17 @@ class ParcelMusicPlayer(
             activeWorkers.decrementAndGet()
         }
     }
+
+    private fun isUnsupportedNativeCodec(contentType: String, pathLower: String): Boolean =
+        contentType.contains("aac") ||
+            contentType.contains("aacp") ||
+            contentType.contains("opus") ||
+            contentType.contains("flac") ||
+            contentType.contains("vnd.apple.mpegurl") ||
+            pathLower.endsWith(".aac") ||
+            pathLower.endsWith(".m4a") ||
+            pathLower.endsWith(".opus") ||
+            pathLower.endsWith(".m3u8")
 
     private fun detectOggFormat(contentType: String, path: String, stream: PushbackInputStream): Boolean {
         if (contentType.contains("ogg") || contentType.contains("vorbis")) return true
@@ -568,236 +624,256 @@ class ParcelMusicPlayer(
         ) {
             return true
         }
-        val lowerPath = path.lowercase()
-        return lowerPath.endsWith(".ogg") || lowerPath.endsWith(".oga")
+        return path.endsWith(".ogg") || path.endsWith(".oga")
     }
 
-    private inner class StreamOutput(
-        private val gen: Long,
-        private val url: String,
-        private val station: String,
-        initialBufferBytes: Int,
-    ) {
-        private var line: PcmLine? = null
-        private var currentSampleRate: Int = -1
-        private var pcmBytes = ByteArray(initialBufferBytes)
-
-        fun ensureLine(sampleRate: Int): Boolean {
-            val current = line
-            if (current != null && sampleRate == currentSampleRate) return true
-            runCatching {
-                current?.stop()
-                current?.close()
-            }
-            val fmt = AudioFormat(sampleRate.toFloat(), 16, 2, true, false)
-            val openedLine = lineFactory.create(fmt, outputDevice())
-            synchronized(lock) {
-                if (!isCurrent(gen)) {
-                    runCatching { openedLine.close() }
-                    return false
-                }
-                activeLine = openedLine
-            }
-            line = openedLine
-            currentSampleRate = sampleRate
-            updateSnapshot(
-                snapshot.copy(
-                    state = ParcelMusicState.PLAYING,
-                    url = url,
-                    stationName = station,
-                    errorMessage = "",
-                    retryAttempt = 0,
-                ),
-            )
-            return true
-        }
-
-        fun writeStereoPcm(stereo: ShortArray) {
-            val active = line ?: return
-            val g = if (enabled) gain else 0f
-            PcmMath.applyStereoGain(stereo, g, g)
-            val byteCount = stereo.size * 2
-            if (pcmBytes.size < byteCount) pcmBytes = ByteArray(byteCount)
-            PcmMath.toBytes(stereo, 0, stereo.size, pcmBytes)
-            writeAll(active, pcmBytes, byteCount, gen)
-        }
-    }
-
+    /**
+     * Native MP3 streaming decoder backed by `libmpg123` (`lavaplayer-natives`).
+     * Reuses pre-allocated direct buffers for zero per-frame JVM heap allocations.
+     */
     private fun decodeMp3Stream(
         gen: Long,
         url: String,
         station: String,
         stream: InputStream,
     ) {
-        val bitstream = Bitstream(stream)
-        val decoder = Decoder()
-        val out = StreamOutput(gen, url, station, initialBufferBytes = 8192)
+        val lib = Mp3DecoderLibrary.getInstance()
+        val handle = lib.create()
+        if (handle == 0L) throw IOException("Native libmpg123 decoder failed to initialize")
+
+        val readBuf = ByteArray(4096)
+        val directIn: ByteBuffer = ByteBuffer.allocateDirect(4096)
+        val directOut: ShortBuffer = ByteBuffer.allocateDirect(16_384 * 2)
+            .order(ByteOrder.nativeOrder())
+            .asShortBuffer()
+        val stereoOut: ShortBuffer = ByteBuffer.allocateDirect(16_384 * 2)
+            .order(ByteOrder.nativeOrder())
+            .asShortBuffer()
+
+        var sink: PcmStreamSink? = null
+        var sampleRate = 44_100
+        var channels = 2
+        var formatDetected = false
         try {
             while (isCurrent(gen)) {
-                val header = bitstream.readFrame() ?: break
-                val output = decoder.decodeFrame(header, bitstream) as? SampleBuffer
-                bitstream.closeFrame()
-                if (output == null || output.bufferLength <= 0) continue
+                val n = stream.read(readBuf, 0, readBuf.size)
+                if (n < 0) break
+                if (n == 0) continue
 
-                val sampleRate = decoder.outputFrequency.takeIf { it > 0 } ?: 44100
-                val channels = decoder.outputChannels.coerceIn(1, 2)
-                if (!out.ensureLine(sampleRate)) return
-
-                val rawBuf = output.buffer
-                val len = output.bufferLength
-                val stereo = if (channels == 1) {
-                    ShortArray(len * 2).also { dst ->
-                        for (i in 0 until len) {
-                            val s = rawBuf[i]
-                            dst[i * 2] = s
-                            dst[i * 2 + 1] = s
-                        }
+                if (!formatDetected) {
+                    MpegHeaderParser.findFirstFrame(readBuf, 0, n)?.let { info ->
+                        sampleRate = info.sampleRate
+                        channels = info.channels
+                        formatDetected = true
                     }
-                } else {
-                    rawBuf.copyOf(len)
                 }
 
-                out.writeStereoPcm(stereo)
+                directIn.clear()
+                directIn.put(readBuf, 0, n)
+                directIn.flip()
+
+                var inputLen = n
+                // lavaplayer's mp3.c returns `done` only when `mpg123_decode` returns `MPG123_OK`
+                // (i.e. when the requested output byte count is completely filled). Requesting
+                // 576 samples per call (1152 B mono / 2304 B stereo) evenly divides both MPEG-1
+                // (1152 samples/frame) and MPEG-2/2.5 (576 samples/frame) with zero dropped PCM.
+                val outChunkBytes = if (channels == 1) 1152 else 2304
+                while (isCurrent(gen)) {
+                    directOut.clear()
+                    val result = lib.decode(
+                        handle,
+                        directIn,
+                        inputLen,
+                        directOut,
+                        outChunkBytes,
+                    )
+                    inputLen = 0
+                    if (result == Mp3DecoderLibrary.ERROR_NEW_FORMAT) {
+                        continue
+                    }
+                    if (result == Mp3DecoderLibrary.ERROR_NEED_MORE || result == 0) {
+                        break
+                    }
+                    if (result < 0) {
+                        throw IOException("Native MP3 decode error (code=$result)")
+                    }
+                    val shortsDecoded = result / 2
+                    if (shortsDecoded <= 0) break
+
+                    if (sink == null) {
+                        sink = openSinkForStream(gen, url, station) ?: return
+                    }
+
+                    if (channels == 1) {
+                        stereoOut.clear()
+                        var i = 0
+                        while (i < shortsDecoded && stereoOut.remaining() >= 2) {
+                            val s = directOut.get(i)
+                            stereoOut.put(s)
+                            stereoOut.put(s)
+                            i++
+                        }
+                        stereoOut.flip()
+                        sink.enqueueStereoPcm(stereoOut, sampleRate)
+                    } else {
+                        directOut.position(0)
+                        directOut.limit(shortsDecoded)
+                        sink.enqueueStereoPcm(directOut, sampleRate)
+                    }
+                }
             }
+            sink?.drain()
         } finally {
-            runCatching { bitstream.close() }
+            runCatching { lib.destroy(handle) }
         }
     }
 
+    /**
+     * Native Ogg Vorbis push-mode streaming decoder backed by LWJGL `stb_vorbis`.
+     * Reuses a single native input `ByteBuffer` and output `ShortBuffer` per stream
+     * (zero per-chunk `ShortArray` allocations, zero Kotlin gain math).
+     */
     private fun decodeOggStream(
         gen: Long,
         url: String,
         station: String,
         stream: InputStream,
     ) {
-        val oy = SyncState().apply { init() }
-        val page = Page()
-        val os = StreamState()
-        val packet = Packet()
-        val out = StreamOutput(gen, url, station, initialBufferBytes = 16_384)
-        var streamInitialized = false
+        val readTmp = ByteArray(4096)
+        var inBuf = MemoryUtil.memAlloc(65_536)
+        var pcmBuf = MemoryUtil.memAllocShort(8_192)
+        var vorbisHandle = 0L
+        var sink: PcmStreamSink? = null
 
-        fun feed(): Boolean {
-            val offset = oy.buffer(4096)
-            val n = stream.read(oy.data, offset, 4096)
+        fun readMoreIntoBuffer(): Boolean {
+            if (inBuf.remaining() < readTmp.size) {
+                val newCap = min(inBuf.capacity() * 2, 1_048_576)
+                if (newCap <= inBuf.capacity()) return false
+                val grown = MemoryUtil.memAlloc(newCap)
+                inBuf.flip()
+                grown.put(inBuf)
+                MemoryUtil.memFree(inBuf)
+                inBuf = grown
+            }
+            val toRead = min(readTmp.size, inBuf.remaining())
+            val n = stream.read(readTmp, 0, toRead)
             if (n <= 0) return false
-            oy.wrote(n)
+            inBuf.put(readTmp, 0, n)
             return true
         }
 
-        // Returns 1 when a page is ready, -1 on resync/corrupt page, or 0 on EOF/cancel.
-        fun readNextOggPage(): Int {
-            var r = oy.pageout(page)
-            while (r == 0 && isCurrent(gen)) {
-                if (!feed()) return 0
-                r = oy.pageout(page)
-            }
-            if (!isCurrent(gen)) return 0
-            return if (r < 0) -1 else 1
-        }
-
         try {
-            while (isCurrent(gen)) {
-                val initialPage = readNextOggPage()
-                if (initialPage == 0) return
-                if (initialPage < 0) continue
-
-                if (streamInitialized) {
-                    runCatching { os.clear() }
-                }
-                os.init(page.serialno())
-                streamInitialized = true
-
-                val info = Info().apply { init() }
-                val comment = Comment().apply { init() }
-                var headers = 0
-                var firstPage = true
-                var validVorbis = true
-
-                while (headers < 3 && isCurrent(gen)) {
-                    if (!firstPage) {
-                        val headerPage = readNextOggPage()
-                        if (headerPage == 0) return
-                        if (headerPage < 0) continue
+            // Phase 1: push bytes until stb_vorbis parses the Ogg Vorbis headers.
+            MemoryStack.stackPush().use { stack ->
+                val consumed = stack.mallocInt(1)
+                val error = stack.mallocInt(1)
+                while (isCurrent(gen) && vorbisHandle == 0L) {
+                    if (!readMoreIntoBuffer()) {
+                        if (inBuf.position() == 0) return
                     }
-                    firstPage = false
-                    os.pagein(page)
-                    while (headers < 3) {
-                        val pr = os.packetout(packet)
-                        if (pr == 0) break
-                        if (pr < 0) continue
-                        if (info.synthesis_headerin(comment, packet) < 0) {
-                            validVorbis = false
-                            break
-                        }
-                        headers++
+                    inBuf.flip()
+                    val h = STBVorbis.stb_vorbis_open_pushdata(inBuf, consumed, error, null)
+                    if (h != 0L) {
+                        vorbisHandle = h
+                        inBuf.position(inBuf.position() + consumed.get(0))
+                        inBuf.compact()
+                        break
                     }
-                    if (!validVorbis) break
+                    val err = error.get(0)
+                    inBuf.compact()
+                    if (err != STBVorbis.VORBIS_need_more_data) {
+                        throw IOException("Not a valid Ogg Vorbis stream (stb_vorbis error=$err)")
+                    }
                 }
-                if (!validVorbis || !isCurrent(gen)) {
-                    throw IOException("Not a valid Ogg Vorbis stream")
-                }
+            }
+            if (vorbisHandle == 0L || !isCurrent(gen)) return
 
-                // Extract Vorbis comment metadata (TITLE / ARTIST) when ICY metadata is absent.
-                extractVorbisTitle(comment)?.let { vorbisTitle ->
+            var sampleRate: Int
+            MemoryStack.stackPush().use { stack ->
+                val info = STBVorbisInfo.malloc(stack)
+                STBVorbis.stb_vorbis_get_info(vorbisHandle, info)
+                sampleRate = info.sample_rate().takeIf { it > 0 } ?: 44_100
+
+                val comment = STBVorbisComment.malloc(stack)
+                STBVorbis.stb_vorbis_get_comment(vorbisHandle, comment)
+                extractStbVorbisTitle(comment)?.let { vorbisTitle ->
                     if (isCurrent(gen)) {
                         updateSnapshot(snapshot.copy(streamTitle = vorbisTitle, stationName = station))
                     }
                 }
+            }
 
-                val dsp = DspState()
-                if (dsp.synthesis_init(info) != 0) throw IOException("Vorbis DSP init failed")
-                val block = Block(dsp)
-                val channels = max(1, info.channels)
-                val pcmOut = arrayOfNulls<Array<FloatArray>>(1)
-                val index = IntArray(channels)
+            sink = openSinkForStream(gen, url, station) ?: return
 
-                if (!out.ensureLine(info.rate)) return
+            // Phase 2: stream decoded audio frames directly into pre-allocated native ShortBuffer.
+            MemoryStack.stackPush().use { stack ->
+                val channelsOut = stack.mallocInt(1)
+                val outputPtr = stack.mallocPointer(1)
+                val samplesOut = stack.mallocInt(1)
 
-                var eos = false
-                while (!eos && isCurrent(gen)) {
-                    val audioPage = readNextOggPage()
-                    if (audioPage == 0) return
-                    if (audioPage < 0) continue
-                    os.pagein(page)
-                    while (isCurrent(gen)) {
-                        val pr = os.packetout(packet)
-                        if (pr == 0) break
-                        if (pr < 0) continue
-                        if (block.synthesis(packet) == 0) {
-                            dsp.synthesis_blockin(block)
-                            while (isCurrent(gen)) {
-                                val samples = dsp.synthesis_pcmout(pcmOut, index)
-                                if (samples <= 0) break
-                                val chans = pcmOut[0]!!
-                                val stereo = ShortArray(samples * 2)
-                                for (i in 0 until samples) {
-                                    stereo[i * 2] = floatToShort(chans[0][index[0] + i])
-                                    stereo[i * 2 + 1] = floatToShort(
-                                        if (channels > 1) chans[1][index[1] + i] else chans[0][index[0] + i],
-                                    )
+                while (isCurrent(gen)) {
+                    inBuf.flip()
+                    if (inBuf.hasRemaining()) {
+                        val used = STBVorbis.stb_vorbis_decode_frame_pushdata(
+                            vorbisHandle,
+                            inBuf,
+                            channelsOut,
+                            outputPtr,
+                            samplesOut,
+                        )
+                        val samples = samplesOut.get(0)
+                        if (used > 0) {
+                            inBuf.position(inBuf.position() + used)
+                            inBuf.compact()
+                            if (samples > 0) {
+                                val chCount = channelsOut.get(0).coerceAtLeast(1)
+                                val neededShorts = samples * 2
+                                if (pcmBuf.capacity() < neededShorts) {
+                                    MemoryUtil.memFree(pcmBuf)
+                                    pcmBuf = MemoryUtil.memAllocShort(neededShorts)
                                 }
-                                dsp.synthesis_read(samples)
-                                out.writeStereoPcm(stereo)
+                                val ptrs = MemoryUtil.memPointerBuffer(outputPtr.get(0), chCount)
+                                val left = MemoryUtil.memFloatBuffer(ptrs.get(0), samples)
+                                val right = if (chCount > 1) MemoryUtil.memFloatBuffer(ptrs.get(1), samples) else left
+                                pcmBuf.clear()
+                                var i = 0
+                                while (i < samples) {
+                                    pcmBuf.put(i * 2, floatToShort(left.get(i)))
+                                    pcmBuf.put(i * 2 + 1, floatToShort(right.get(i)))
+                                    i++
+                                }
+                                pcmBuf.position(0)
+                                pcmBuf.limit(neededShorts)
+                                sink.enqueueStereoPcm(pcmBuf, sampleRate)
                             }
+                            continue
                         }
                     }
-                    if (page.eos() != 0) eos = true
+                    inBuf.compact()
+                    if (!readMoreIntoBuffer()) {
+                        break
+                    }
                 }
             }
+            sink.drain()
         } finally {
-            if (streamInitialized) runCatching { os.clear() }
-            runCatching { oy.clear() }
+            if (vorbisHandle != 0L) runCatching { STBVorbis.stb_vorbis_close(vorbisHandle) }
+            MemoryUtil.memFree(pcmBuf)
+            MemoryUtil.memFree(inBuf)
         }
     }
 
-    private fun extractVorbisTitle(comment: Comment): String? {
-        val rawComments = comment.user_comments ?: return null
+    private fun extractStbVorbisTitle(comment: STBVorbisComment): String? {
+        val count = comment.comment_list_length()
+        if (count <= 0) return null
+        val list = comment.comment_list()
+        if (list.capacity() < count) return null
         var artist = ""
         var title = ""
-        for (bytes in rawComments) {
-            if (bytes == null) continue
-            val s = String(bytes, StandardCharsets.UTF_8).trimEnd('\u0000')
+        for (i in 0 until count) {
+            val addr = list.get(i)
+            if (addr == 0L) continue
+            val s = runCatching { MemoryUtil.memUTF8(addr) }.getOrNull() ?: continue
             val eq = s.indexOf('=')
             if (eq <= 0) continue
             val key = s.substring(0, eq).uppercase()
@@ -811,15 +887,6 @@ class ParcelMusicPlayer(
             artist.isNotEmpty() && title.isNotEmpty() -> "$artist - $title"
             title.isNotEmpty() -> title
             else -> null
-        }
-    }
-
-    private fun writeAll(line: PcmLine, bytes: ByteArray, total: Int, gen: Long) {
-        var off = 0
-        while (off < total && isCurrent(gen)) {
-            val w = line.write(bytes, off, total - off)
-            if (w <= 0) break
-            off += w
         }
     }
 
@@ -900,6 +967,9 @@ class HttpStreamOpener(
         if (isPlaylist(contentType, pathLower)) {
             val body = conn.inputStream.use { it.readNBytes(32_768).toString(StandardCharsets.UTF_8) }
             conn.disconnect()
+            if (PlaylistUnpacker.isHlsBody(body)) {
+                throw IOException("HLS playlist requires VLC fallback")
+            }
             val nextUrl = IcyMetadataParser.extractFirstPlaylistStreamUrl(body)
                 ?: throw IOException("Playlist contained no valid http/https stream URL")
             val nextUri = StreamUrlValidator.validate(nextUrl).getOrThrow()

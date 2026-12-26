@@ -556,9 +556,200 @@ class LibVlcStreamBackend internal constructor(
 }
 
 /**
- * Manages the parcel's two internet audio streams using `libvlc`:
+ * Primary parcel audio [StreamMediaBackend] backed by the shared [OpenAlSoundBackend]
+ * and native streaming decoders (`stb_vorbis` push-mode + `libmpg123`).
+ *
+ * Delegates to an optional `libvlc` fallback ([fallbackBackendFactory]) ONLY when an
+ * unsupported codec or container (such as AAC or HLS) is encountered AND
+ * [fallbackAvailable] succeeds. Native OpenAL playback is stopped before starting
+ * `libvlc`, and `libvlc` is stopped before starting native OpenAL playback, so both
+ * stacks never play concurrently.
+ */
+class OpenAlStreamMediaBackend(
+    private val sinkFactory: PcmStreamSinkFactory,
+    private val streamOpener: StreamOpener = HttpStreamOpener(),
+    private val fallbackAvailable: () -> Boolean = { LibVlcRuntime.probe().available },
+    private val fallbackBackendFactory: () -> StreamMediaBackend = { LibVlcStreamBackend(audioOnly = true) },
+) : StreamMediaBackend {
+    constructor(
+        soundBackend: OpenAlSoundBackend,
+        streamOpener: StreamOpener = HttpStreamOpener(),
+        fallbackAvailable: () -> Boolean = { LibVlcRuntime.probe().available },
+        fallbackBackendFactory: () -> StreamMediaBackend = { LibVlcStreamBackend(audioOnly = true) },
+    ) : this(
+        sinkFactory = PcmStreamSinkFactory { initialGain -> soundBackend.openStream(initialGain) },
+        streamOpener = streamOpener,
+        fallbackAvailable = fallbackAvailable,
+        fallbackBackendFactory = fallbackBackendFactory,
+    )
+
+    private val released = AtomicBoolean(false)
+    private val lock = Any()
+    private var fallbackBackend: StreamMediaBackend? = null
+
+    @Volatile private var usingFallback: Boolean = false
+    @Volatile private var lastVolume: Int = 80
+    @Volatile private var lastMuted: Boolean = false
+    @Volatile private var lastLoop: Boolean = false
+    @Volatile private var lastErrorMessage: String? = null
+
+    private val nativePlayer = ParcelMusicPlayer(
+        sinkFactory = sinkFactory,
+        streamOpener = streamOpener,
+        onUnsupportedFormat = { url, reason -> delegateUnsupportedToFallback(url, reason) },
+    )
+
+    override val isAvailable: Boolean get() = !released.get()
+    override val unavailableMessage: String? get() = lastErrorMessage
+
+    /** True when the optional `libvlc` fallback is currently active (exposed for `--selftest`). */
+    val isUsingFallback: Boolean get() = usingFallback
+
+    /** Current native [ParcelMusicSnapshot] (exposed for UI and `--selftest`). */
+    val nativeSnapshot: ParcelMusicSnapshot get() = nativePlayer.currentSnapshot
+
+    override fun play(url: String, volume: Int, muted: Boolean, loop: Boolean, videoHwnd: Long): Boolean {
+        if (released.get()) return false
+        lastVolume = volume.coerceIn(0, 100)
+        lastMuted = muted
+        lastLoop = loop
+        lastErrorMessage = null
+
+        if (isFallbackOnlyUrl(url)) {
+            return startFallback(url, "Unsupported native codec/HLS URL")
+        }
+
+        // Stop any active libvlc fallback before starting native OpenAL streaming.
+        synchronized(lock) {
+            if (usingFallback) {
+                runCatching { fallbackBackend?.stop() }
+                usingFallback = false
+            }
+        }
+        val gain = if (muted) 0f else lastVolume / 100f
+        nativePlayer.setEnabled(true)
+        nativePlayer.setGain(gain)
+        nativePlayer.play(url)
+        return true
+    }
+
+    private fun delegateUnsupportedToFallback(url: String, reason: String) {
+        if (released.get()) return
+        nativePlayer.stop()
+        startFallback(url, reason)
+    }
+
+    private fun startFallback(url: String, reason: String): Boolean {
+        nativePlayer.stop()
+        if (!fallbackAvailable()) {
+            usingFallback = false
+            lastErrorMessage = "$reason — install 64-bit VLC for AAC/HLS streams."
+            return false
+        }
+        val fb = synchronized(lock) {
+            if (released.get()) return false
+            val existing = fallbackBackend ?: fallbackBackendFactory().also { fallbackBackend = it }
+            usingFallback = true
+            existing
+        }
+        if (!fb.isAvailable) {
+            usingFallback = false
+            lastErrorMessage = fb.unavailableMessage ?: "$reason — libvlc unavailable."
+            return false
+        }
+        val ok = fb.play(url, lastVolume, lastMuted, loop = lastLoop)
+        if (!ok) {
+            usingFallback = false
+            lastErrorMessage = "libvlc fallback failed to start stream."
+        }
+        return ok
+    }
+
+    override fun setPaused(paused: Boolean) {
+        if (usingFallback) {
+            fallbackBackend?.setPaused(paused)
+        } else if (paused) {
+            nativePlayer.pause()
+        } else {
+            nativePlayer.play()
+        }
+    }
+
+    override fun stop() {
+        nativePlayer.stop()
+        synchronized(lock) {
+            runCatching { fallbackBackend?.stop() }
+            usingFallback = false
+        }
+    }
+
+    override fun setVolume(volume: Int) {
+        lastVolume = volume.coerceIn(0, 100)
+        if (usingFallback) {
+            fallbackBackend?.setVolume(lastVolume)
+        } else {
+            nativePlayer.setGain(if (lastMuted) 0f else lastVolume / 100f)
+        }
+    }
+
+    override fun setMuted(muted: Boolean) {
+        lastMuted = muted
+        if (usingFallback) {
+            fallbackBackend?.setMuted(muted)
+        } else {
+            nativePlayer.setGain(if (muted) 0f else lastVolume / 100f)
+        }
+    }
+
+    override fun seekMs(positionMs: Long) {
+        if (usingFallback) fallbackBackend?.seekMs(positionMs)
+    }
+
+    override fun currentMeta(): StreamMeta {
+        if (usingFallback) {
+            return fallbackBackend?.currentMeta() ?: StreamMeta()
+        }
+        val snap = nativePlayer.currentSnapshot
+        return StreamMeta(
+            title = snap.streamTitle.ifBlank { null },
+            station = snap.stationName.ifBlank { null },
+            nowPlaying = snap.streamTitle.ifBlank { null },
+        )
+    }
+
+    override fun isStreamEndedOrError(): Boolean {
+        if (usingFallback) {
+            return fallbackBackend?.isStreamEndedOrError() == true
+        }
+        return nativePlayer.currentSnapshot.state == ParcelMusicState.ERROR || lastErrorMessage != null
+    }
+
+    override fun release() {
+        if (!released.compareAndSet(false, true)) return
+        nativePlayer.shutdown()
+        synchronized(lock) {
+            runCatching { fallbackBackend?.release() }
+            fallbackBackend = null
+            usingFallback = false
+        }
+    }
+
+    companion object {
+        internal fun isFallbackOnlyUrl(url: String): Boolean {
+            val path = url.substringBefore('?').substringBefore('#').lowercase()
+            return path.endsWith(".m3u8") ||
+                path.endsWith(".aac") ||
+                path.endsWith(".m4a") ||
+                path.endsWith(".opus")
+        }
+    }
+}
+
+/**
+ * Unified coordinator for parcel internet audio streams:
  *  - **music**: parcel `musicUrl` or resident-supplied custom radio URL (unpacks `.pls`/`.m3u`/`.xspf`,
- *    plays MP3/AAC/Ogg/Opus/HLS, extracts ICY metadata, reconnects on drop, respects stop override).
+ *    decodes MP3/Ogg natively on OpenAL Soft with optional `libvlc` fallback for AAC/HLS, extracts
+ *    ICY metadata, reconnects on drop, respects stop/pause overrides).
  *  - **media**: audio-only `ParcelMedia`, controlled by simulator `ParcelMediaCommandMessage`
  *    and resident one-click [MediaUserOverride].
  */
@@ -650,6 +841,49 @@ class PcParcelAudioPlayer(
         musicBackend.setMuted(muted)
         mediaBackend.setMuted(muted)
         _state.value = _state.value.copy(musicMuted = muted)
+    }
+
+    /**
+     * Applies 7-channel [AudioMixerState] gains and mute flags to parcel music and
+     * parcel audio media in one unified update.
+     */
+    fun applyMixerState(mixer: AudioMixerState) {
+        val masterOn = !mixer.masterMuted
+        val effectiveMusicVol = (mixer.effectiveGain(AudioChannel.MUSIC) * 100f).toInt().coerceIn(0, 100)
+        val effectiveMediaVol = (mixer.effectiveGain(AudioChannel.MEDIA) * 100f).toInt().coerceIn(0, 100)
+        musicVolume = mixer.musicVolume.coerceIn(0, 100)
+        mediaVolume = mixer.mediaVolume.coerceIn(0, 100)
+        musicMuted = mixer.isEffectivelyMuted(AudioChannel.MUSIC)
+        musicEnabled = masterOn && !mixer.musicMuted
+        mediaEnabled = masterOn && !mixer.mediaMuted
+        musicBackend.setVolume(effectiveMusicVol)
+        musicBackend.setMuted(musicMuted)
+        mediaBackend.setVolume(effectiveMediaVol)
+        mediaBackend.setMuted(mixer.isEffectivelyMuted(AudioChannel.MEDIA))
+        _state.value = _state.value.copy(
+            musicVolume = musicVolume,
+            musicMuted = musicMuted,
+        )
+        reconcile()
+    }
+
+    /** Projects current coordinator state into [ParcelMusicSnapshot] for toolbar and parcel UI. */
+    fun toMusicSnapshot(): ParcelMusicSnapshot {
+        val st = _state.value
+        val mappedState = when (st.music) {
+            StreamStatus.IDLE -> ParcelMusicState.STOPPED
+            StreamStatus.PREPARING -> ParcelMusicState.CONNECTING
+            StreamStatus.PLAYING -> ParcelMusicState.PLAYING
+            StreamStatus.PAUSED -> ParcelMusicState.PAUSED
+            StreamStatus.ERROR -> ParcelMusicState.ERROR
+        }
+        return ParcelMusicSnapshot(
+            state = mappedState,
+            url = st.activeMusicUrl.orEmpty(),
+            streamTitle = st.musicMeta.nowPlaying ?: st.musicMeta.title.orEmpty(),
+            stationName = st.musicMeta.station.orEmpty(),
+            errorMessage = if (st.music == StreamStatus.ERROR) st.musicMessage.orEmpty() else "",
+        )
     }
 
     fun setCustomMusicUrl(url: String) {

@@ -221,9 +221,9 @@ Nothing here pretends to be that shell.
   parcel audio, video/HLS streaming, and Shared Media work on clean
   Windows hosts without installing VLC. Per-grid WebView2 profiles
   (`grid_<key>`) live under `AppDataPaths.dataDir()/webview2/`
-  (`%LOCALAPPDATA%\Linkpoint\webview2\` for standard installs, or
-  `<installDir>\webview2\` in portable mode via `--portable` /
-  `portable.txt`) and are protected across self-updates. In portable
+  (`<installDir>\data\webview2\` by default and in portable mode, or
+  `%LOCALAPPDATA%\Linkpoint\webview2\` when `--os-profile` is requested)
+  and are protected across self-updates. In portable
   mode, host-OS runtime probes (`C:\Program Files\VideoLAN\VLC`,
   `/usr/lib*`, and OS Evergreen WebView2) are disabled by default unless
   opted in under Settings -> Parcel audio & Object Media.
