@@ -7345,15 +7345,17 @@ object SelfTest {
                             "more_item_grid_console" in expandedNames
                     },
             )
-            // Invoke utility buttons and a navigation tile.
+            // Invoke utility buttons and navigation entries (INVENTORY, CONTROLS, CALENDAR).
             val expandedButtons = collectButtons(hub)
             expandedButtons.firstOrNull { it.name == PcMoreScreen.INVENTORY.testTag }?.doClick()
+            expandedButtons.firstOrNull { it.name == PcMoreScreen.CONTROLS.testTag }?.doClick()
+            expandedButtons.firstOrNull { it.name == PcMoreScreen.CALENDAR.testTag }?.doClick()
             expandedButtons.firstOrNull { it.name == "more_action_check_updates" }?.doClick()
             expandedButtons.firstOrNull { it.name == "more_action_send_bug_report" }?.doClick()
             expandedButtons.firstOrNull { it.name == "more_action_diagnostics" }?.doClick()
             check(
-                "more hub: tile and Viewer & System utility callbacks fire cleanly",
-                navigated.contains("inventory") &&
+                "more hub: tile, reconciled CONTROLS/CALENDAR rows, and Viewer & System utility callbacks fire cleanly",
+                navigated == listOf("inventory", "settings", "groups") &&
                     updatesClicked == 1 &&
                     bugReportClicked == 1 &&
                     diagnosticsClicked == 1 &&
@@ -33583,12 +33585,19 @@ object SelfTest {
      * Poser `.anim` v1.0 export & fee-confirmed upload, and Camera Constraints + RLVa clamping.
      */
     private fun runAvatarPanelsAndCameraConstraintsChecks() {
-        // 1. Catalog registration & PcMoreScreen.GESTURES routing
-        check("avatar panels: body_shape, animation_explorer, gestures registered under AVATAR and GESTURES routed",
+        // 1. Catalog registration & canonical PcMoreScreen.panelId routing
+        val catalogIds = LpLayoutModel.PANEL_CATALOG.map { it.id }.toSet()
+        check(
+            "avatar panels: body_shape, animation_explorer, gestures registered under AVATAR and all 17 PcMoreScreen panelIds valid",
             LpLayoutModel.catalogEntry("body_shape")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("animation_explorer")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("gestures")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
-                PcMoreScreenRoute.panelIdFor(PcMoreScreen.GESTURES) == "gestures")
+                PcMoreScreen.entries.all { it.panelId in catalogIds } &&
+                PcMoreScreen.GESTURES.panelId == "gestures" &&
+                PcMoreScreen.CONTROLS.panelId == "settings" &&
+                PcMoreScreen.CALENDAR.panelId == "groups" &&
+                PcMoreScreen.DEVELOPER_SETTINGS.panelId == "diagnostics",
+        )
 
         // 2. Body Shape Studio: VisualParams catalog, draft undo/redo/compare/revert, LLWearable v22 round-trip
         val heightParam = app.linkpoint.core.scene.VisualParams.byId(33)!!
