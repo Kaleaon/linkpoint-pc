@@ -2570,6 +2570,7 @@ object SelfTest {
         // format gate, build failure) + the region-water bind state
         // (C91-4). Same 64 KB reason for a separate function.
         runMirrorCycle93ReflectionsChecks()
+        runReflectionsAsyncOptimizationChecks()
 
         // S/W/O renderer keys for prim water (mirror cycle 94, Android
         // 1e424b26) — the :core WaterPrimWind resolver, ported as
@@ -21799,7 +21800,7 @@ object SelfTest {
             val uploadedTo = ArrayList<Int>()
             val deleted = ArrayList<Int>()
             override fun supportsR11F_G11F_B10F(): Boolean = supported
-            override fun createCubemap(cubemap: PcDynamicCubemap.Cubemap): Int? {
+            override fun createCubemap(level0: PcDynamicCubemap.Level0CubemapBuffer): Int? {
                 if (failCreate) return null
                 val id = nextId++
                 creates++
@@ -21814,6 +21815,11 @@ object SelfTest {
                 deleted.add(id)
             }
         }
+        fun driveUpdate(mgr: PcReflectionsManager, env: EnvSample, nowNs: Long, gl: PcCubemapGl): Boolean {
+            if (mgr.update(env, nowNs, gl)) return true
+            if (!mgr.awaitIdleForTest()) return false
+            return mgr.update(env, nowNs, gl)
+        }
 
         // C93-19: fingerprint — same sample → same; noon vs night → different.
         c93("fingerprint is stable for one sky and moves when the sky moves",
@@ -21824,7 +21830,7 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            val built = mgr.update(noonSample(), 0L, gl)
+            val built = driveUpdate(mgr, noonSample(), 0L, gl)
             c93("first update builds the cubemap",
                 built && mgr.reflections != null && mgr.installed && mgr.rebuilds == 1 &&
                     gl.creates == 1 && gl.liveIds.contains(mgr.reflections))
@@ -21834,8 +21840,8 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            mgr.update(noonSample(), 0L, gl)
-            val again = mgr.update(noonSample(), 2_000_000_000L, gl)
+            driveUpdate(mgr, noonSample(), 0L, gl)
+            val again = driveUpdate(mgr, noonSample(), 2_000_000_000L, gl)
             c93("same-sky update rebuilds nothing",
                 !again && mgr.rebuilds == 1 && gl.creates == 1)
         }
@@ -21844,9 +21850,9 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            mgr.update(noonSample(), 0L, gl)
-            val early = mgr.update(nightSample(), 500_000_000L, gl)
-            val late = mgr.update(nightSample(), 1_000_000_000L, gl)
+            driveUpdate(mgr, noonSample(), 0L, gl)
+            val early = driveUpdate(mgr, nightSample(), 500_000_000L, gl)
+            val late = driveUpdate(mgr, nightSample(), 1_000_000_000L, gl)
             c93("a changed sky waits out the 1 s sync throttle, then rebuilds",
                 !early && late && mgr.rebuilds == 2 && gl.creates == 2)
         }
@@ -21856,9 +21862,9 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            mgr.update(noonSample(), 0L, gl)
+            driveUpdate(mgr, noonSample(), 0L, gl)
             val firstId = mgr.reflections
-            mgr.update(nightSample(), 1_000_000_000L, gl)
+            driveUpdate(mgr, nightSample(), 1_000_000_000L, gl)
             val secondId = mgr.reflections
             c93("a fingerprint change rebuilds as a fresh texture id",
                 firstId != null && secondId != null && firstId != secondId &&
@@ -21870,9 +21876,9 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            mgr.update(noonSample(), 0L, gl)
+            driveUpdate(mgr, noonSample(), 0L, gl)
             val firstId = mgr.reflections!!
-            mgr.update(nightSample(), 1_000_000_000L, gl)
+            driveUpdate(mgr, nightSample(), 1_000_000_000L, gl)
             val retiredAliveBefore = gl.liveIds.contains(firstId)
             mgr.destroyRetired(gl)
             val retiredGoneAfter = !gl.liveIds.contains(firstId) && gl.deleted.contains(firstId)
@@ -21885,12 +21891,12 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            mgr.update(noonSample(), 0L, gl)
+            driveUpdate(mgr, noonSample(), 0L, gl)
             val firstId = mgr.reflections!!
-            mgr.update(nightSample(), 1_000_000_000L, gl)
+            driveUpdate(mgr, nightSample(), 1_000_000_000L, gl)
             val secondId = mgr.reflections!!
             mgr.destroy(gl)
-            val rebuilt = mgr.update(noonSample(), 2_000_000_000L, gl)
+            val rebuilt = driveUpdate(mgr, noonSample(), 2_000_000_000L, gl)
             c93("destroy tears the cubemap down and the next update rebuilds from scratch",
                 mgr.reflections != null && rebuilt && mgr.rebuilds == 3 &&
                     !gl.liveIds.contains(firstId) && !gl.liveIds.contains(secondId))
@@ -21900,10 +21906,10 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            mgr.update(noonSample(), 0L, gl)
+            driveUpdate(mgr, noonSample(), 0L, gl)
             val firstId = mgr.reflections!!
             mgr.uninstall(gl)
-            val rebuilt = mgr.update(noonSample(), 1_000_000_000L, gl)
+            val rebuilt = driveUpdate(mgr, noonSample(), 1_000_000_000L, gl)
             c93("uninstall tears down and the next update rebuilds",
                 !gl.liveIds.contains(firstId) && rebuilt && mgr.rebuilds == 2 &&
                     mgr.reflections != null && mgr.reflections != firstId)
@@ -21913,8 +21919,8 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl(supported = false)
             val mgr = PcReflectionsManager()
-            val first = mgr.update(noonSample(), 0L, gl)
-            val second = mgr.update(nightSample(), 1_000_000_000L, gl)
+            val first = driveUpdate(mgr, noonSample(), 0L, gl)
+            val second = driveUpdate(mgr, nightSample(), 1_000_000_000L, gl)
             c93("unsupported format never builds, and the verdict is cached",
                 !first && !second && mgr.reflections == null && !mgr.installed &&
                     mgr.rebuilds == 0 && gl.creates == 0)
@@ -21924,13 +21930,13 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            mgr.update(noonSample(), 0L, gl)
+            driveUpdate(mgr, noonSample(), 0L, gl)
             val firstId = mgr.reflections
             gl.failCreate = true
-            val failed = mgr.update(nightSample(), 1_000_000_000L, gl)
+            val failed = driveUpdate(mgr, nightSample(), 1_000_000_000L, gl)
             val stayedPut = mgr.reflections == firstId && mgr.rebuilds == 1
             gl.failCreate = false
-            val recovered = mgr.update(nightSample(), 2_000_000_000L, gl)
+            val recovered = driveUpdate(mgr, nightSample(), 2_000_000_000L, gl)
             c93("a failed build keeps the previous cubemap and retries on the next sync",
                 !failed && stayedPut && recovered && mgr.rebuilds == 2)
         }
@@ -21957,6 +21963,224 @@ object SelfTest {
 
         // C93-30: the whole vector set ran (c84 V20 pattern).
         c93("all 29 reflections vectors ran", c93Run == 29)
+    }
+
+    private fun runReflectionsAsyncOptimizationChecks() {
+        fun sampleWithSunColor(r: Double, g: Double, b: Double, sunDir: DoubleArray = doubleArrayOf(0.0, 0.0, 1.0)): EnvSample {
+            val d = Env.DEFAULT_SKY
+            val sky = Sky(
+                doubleArrayOf(r, g, b), d.ambient, d.blueHorizon, d.blueDensity,
+                d.hazeHorizon, d.hazeDensity, d.densityMultiplier, d.distanceMultiplier, d.maxY,
+                d.glow, d.cloudShadow, d.gamma,
+                d.sunRotation, d.moonRotation,
+                d.moonBrightness, d.starBrightness, d.sunScale, d.moonScale, d.cloudColor,
+            )
+            return EnvSample(sky, Env.DEFAULT_WATER, Env.skyState(sky, sunDir, doubleArrayOf(-sunDir[0], -sunDir[1], -sunDir[2])), false)
+        }
+
+        class ManualExecutor : java.util.concurrent.Executor {
+            val queue = ArrayDeque<Runnable>()
+            override fun execute(command: Runnable) {
+                queue.addLast(command)
+            }
+            fun drainAll() {
+                while (queue.isNotEmpty()) {
+                    queue.removeFirst().run()
+                }
+            }
+        }
+
+        class RecordingCubemapGl : PcCubemapGl {
+            private var nextId = 500
+            var creates = 0
+            val deleted = ArrayList<Int>()
+            val uploadedBuffers = ArrayList<PcDynamicCubemap.Level0CubemapBuffer>()
+            override fun supportsR11F_G11F_B10F(): Boolean = true
+            override fun createCubemap(level0: PcDynamicCubemap.Level0CubemapBuffer): Int {
+                creates++
+                uploadedBuffers.add(level0)
+                return nextId++
+            }
+            override fun deleteTexture(id: Int) {
+                deleted.add(id)
+            }
+        }
+
+        // 1. Level-0 packed generation parity & zero-allocation direction helper.
+        run {
+            val sample = sampleWithSunColor(0.75, 0.8, 0.9)
+            val full = PcDynamicCubemap.generate(sample.sky, sample.state, 16)
+            val staged = PcDynamicCubemap.Level0CubemapBuffer(16)
+            val dirScratch = DoubleArray(3)
+            PcDynamicCubemap.generateLevel0Packed(sample.sky, sample.state, staged, dirScratch)
+            var parityOk = staged.faceBytes == 16 * 16 * 4 && staged.totalBytes == 6 * 16 * 16 * 4
+            for (face in 0 until PcDynamicCubemap.FACE_COUNT) {
+                val expected = full.faceBuffer(0, face)
+                val actual = staged.faceView(face)
+                if (expected != actual) parityOk = false
+                val refDir = PcDynamicCubemap.faceDirection(face, 0.25, 0.75)
+                val intoDir = PcDynamicCubemap.faceDirectionInto(face, 0.25, 0.75, dirScratch)
+                if (intoDir !== dirScratch) parityOk = false
+                for (c in 0 until 3) {
+                    if (abs(refDir[c] - intoDir[c]) > 1e-12) parityOk = false
+                }
+            }
+            check("reflections async: level-0 packed buffer matches generate() level 0 and faceDirectionInto reuses scratch", parityOk)
+        }
+
+        // 2. Async off-thread completion & non-blocking render-thread budget.
+        run {
+            val gl = RecordingCubemapGl()
+            val mgr = PcReflectionsManager()
+            val sample = sampleWithSunColor(0.73, 0.78, 0.90)
+            val t0 = System.nanoTime()
+            val firstReturn = mgr.update(sample, 0L, gl)
+            val scheduleElapsedNs = System.nanoTime() - t0
+            val idle = mgr.awaitIdleForTest()
+            val t1 = System.nanoTime()
+            val installedOnPoll = mgr.update(sample, 16_666_667L, gl)
+            val pollElapsedNs = System.nanoTime() - t1
+            check(
+                "reflections async: update() schedules off-thread without blocking and installs on subsequent poll",
+                !firstReturn && idle && installedOnPoll && mgr.rebuilds == 1 && gl.creates == 1 &&
+                    scheduleElapsedNs < 50_000_000L && pollElapsedNs < 50_000_000L,
+                "scheduleNs=$scheduleElapsedNs pollNs=$pollElapsedNs",
+            )
+        }
+
+        // 3. Latest-only coalescing drops stale intermediate sky requests.
+        run {
+            val exec = ManualExecutor()
+            val gl = RecordingCubemapGl()
+            val mgr = PcReflectionsManager(worker = exec, cubemapSize = 8)
+            val skyA = sampleWithSunColor(0.2, 0.2, 0.2)
+            val skyB = sampleWithSunColor(0.5, 0.5, 0.5)
+            val skyC = sampleWithSunColor(0.9, 0.9, 0.9)
+            // Schedule A, then B, then C before the worker drains.
+            mgr.update(skyA, 0L, gl)
+            mgr.update(skyB, 1_000_000_000L, gl)
+            mgr.update(skyC, 2_000_000_000L, gl)
+            val queuedTasksBeforeDrain = exec.queue.size
+            exec.drainAll()
+            val installed = mgr.update(skyC, 2_016_666_667L, gl)
+            // Only C should have been evaluated and installed; A and B were coalesced away.
+            val sameSkyCNoop = !mgr.update(skyC, 4_000_000_000L, gl)
+            check(
+                "reflections async: latest-only coalescing drops stale pending skies",
+                queuedTasksBeforeDrain == 1 && mgr.workerEvaluations == 1 && installed &&
+                    mgr.rebuilds == 1 && gl.creates == 1 && sameSkyCNoop,
+                "queued=$queuedTasksBeforeDrain evals=${mgr.workerEvaluations} rebuilds=${mgr.rebuilds}",
+            )
+        }
+
+        // 4. Reusable staging buffer pool bounds direct allocations across multiple rebuilds.
+        run {
+            val exec = ManualExecutor()
+            val gl = RecordingCubemapGl()
+            val mgr = PcReflectionsManager(worker = exec, cubemapSize = 8)
+            var t = 0L
+            for (step in 1..5) {
+                val s = sampleWithSunColor(step * 0.15, step * 0.15, step * 0.15)
+                mgr.update(s, t, gl)
+                exec.drainAll()
+                mgr.update(s, t + 16_000_000L, gl)
+                t += 1_000_000_000L
+            }
+            check(
+                "reflections async: staging buffer pool reuses direct buffers across rebuilds",
+                mgr.rebuilds == 5 && mgr.allocatedStagingBuffers == 1 &&
+                    gl.uploadedBuffers.all { it === gl.uploadedBuffers.first() },
+                "rebuilds=${mgr.rebuilds} allocated=${mgr.allocatedStagingBuffers}",
+            )
+        }
+
+        // 5. Quantized fingerprint suppresses sub-perceptual drift while catching visible changes.
+        run {
+            val base = sampleWithSunColor(0.734, 0.782, 0.900, doubleArrayOf(0.200, 0.100, 0.974))
+            val microDrift = sampleWithSunColor(0.734 + 1e-4, 0.782 - 1e-4, 0.900 + 5e-5, doubleArrayOf(0.200 + 1e-4, 0.100, 0.974))
+            val visibleShift = sampleWithSunColor(0.400, 0.450, 0.600, doubleArrayOf(0.500, 0.100, 0.860))
+            val fpBase = PcReflectionsManager.fingerprint(base)
+            val fpMicro = PcReflectionsManager.fingerprint(microDrift)
+            val fpVisible = PcReflectionsManager.fingerprint(visibleShift)
+            val exec = ManualExecutor()
+            val gl = RecordingCubemapGl()
+            val mgr = PcReflectionsManager(worker = exec, cubemapSize = 8)
+            mgr.update(base, 0L, gl)
+            exec.drainAll()
+            val builtBase = mgr.update(base, 16_000_000L, gl)
+            val firstId = mgr.reflections
+            mgr.update(microDrift, 1_000_000_000L, gl)
+            exec.drainAll()
+            val builtMicro = mgr.update(microDrift, 1_016_000_000L, gl)
+            mgr.update(visibleShift, 2_000_000_000L, gl)
+            exec.drainAll()
+            val builtVisible = mgr.update(visibleShift, 2_016_000_000L, gl)
+            check(
+                "reflections async: quantized fingerprint ignores sub-threshold drift and rebuilds on visible shift",
+                fpBase == fpMicro && fpBase != fpVisible &&
+                    builtBase && !builtMicro && builtVisible &&
+                    mgr.rebuilds == 2 && mgr.reflections != firstId,
+            )
+        }
+
+        // 6. Generation invalidation discards stale worker results on onContextRebuilt(), uninstall(), and destroy().
+        run {
+            val exec = ManualExecutor()
+            val gl = RecordingCubemapGl()
+            val mgr = PcReflectionsManager(worker = exec, cubemapSize = 8)
+            val sky = sampleWithSunColor(0.7, 0.8, 0.9)
+
+            // Context rebuild while work is queued -> stale job discarded, zero GL deletes.
+            mgr.update(sky, 0L, gl)
+            mgr.onContextRebuilt()
+            exec.drainAll()
+            val afterRebuildPoll = mgr.update(sky, 16_000_000L, gl)
+            val noStaleInstallAfterRebuild = !afterRebuildPoll && gl.creates == 0 && gl.deleted.isEmpty()
+            // Wait: afterRebuildPoll scheduled a fresh build for the new context because lastAttemptNs was reset!
+            exec.drainAll()
+            val freshInstall = mgr.update(sky, 32_000_000L, gl)
+            val liveId = mgr.reflections
+
+            // Completed-but-uninstalled result invalidated by uninstall().
+            val sky2 = sampleWithSunColor(0.3, 0.3, 0.4)
+            mgr.update(sky2, 2_000_000_000L, gl)
+            exec.drainAll()
+            mgr.uninstall(gl)
+            val uninstalledClean = mgr.reflections == null && liveId != null && gl.deleted.contains(liveId)
+
+            // Completed-but-uninstalled result invalidated by destroy().
+            mgr.update(sky2, 3_000_000_000L, gl)
+            exec.drainAll()
+            mgr.destroy(gl)
+            val destroyedClean = mgr.reflections == null && mgr.rebuilds == 1
+
+            check(
+                "reflections async: generation invalidation discards stale builds on context rebuild, uninstall, and destroy",
+                noStaleInstallAfterRebuild && freshInstall && uninstalledClean && destroyedClean,
+            )
+        }
+
+        // 7. Consumer-active gating skips cubemap work when unbound and resumes cleanly when bound.
+        run {
+            val exec = ManualExecutor()
+            val gl = RecordingCubemapGl()
+            val mgr = PcReflectionsManager(worker = exec, cubemapSize = 8)
+            val sky = sampleWithSunColor(0.75, 0.80, 0.90)
+            val skipped1 = mgr.update(sky, 0L, gl, hasActiveConsumer = false)
+            exec.drainAll()
+            val skipped2 = mgr.update(sky, 2_000_000_000L, gl, hasActiveConsumer = false)
+            val idleWhileUnbound = !skipped1 && !skipped2 && mgr.workerEvaluations == 0 && mgr.rebuilds == 0 && gl.creates == 0
+            // Resume once a consumer binds the sampler.
+            mgr.update(sky, 2_016_000_000L, gl, hasActiveConsumer = true)
+            exec.drainAll()
+            val resumed = mgr.update(sky, 2_032_000_000L, gl, hasActiveConsumer = true)
+            val rendererDefaultInactive = !SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
+                .hasActiveReflectionsConsumer(hasRegionWater = true)
+            check(
+                "reflections async: unbound scenes skip cubemap generation and resume cleanly when consumer binds",
+                idleWhileUnbound && resumed && mgr.rebuilds == 1 && gl.creates == 1 && rendererDefaultInactive,
+            )
+        }
     }
 
     private fun runMirrorCycle94WindChecks() {
