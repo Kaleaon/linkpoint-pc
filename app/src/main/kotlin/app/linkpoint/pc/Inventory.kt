@@ -556,6 +556,7 @@ class InventoryPanel(
     private val soundPreviewController: PcSoundPreviewController? = null,
     private val actionsSession: PcInventoryActionsSession? = null,
     private val shareSession: PcShareSession? = null,
+    private val textureFetcher: TextureFetcher? = null,
     private val onStatus: (String) -> Unit = {},
 ) : JPanel(BorderLayout()) {
 
@@ -618,8 +619,6 @@ class InventoryPanel(
         panelScope,
         PcUnpackSessionAdapter(session, { sessionId }, panelScope),
     )
-    private val textureFetcher: TextureFetcher? =
-        http?.let { TextureFetcher(it, panelScope, capability = { session.capabilities.value["GetTexture"] }) }
     private val unpackButton = JButton(PcStrings.desktop("Unpack Box"))
     private val editScriptButton = JButton(PcStrings.desktop("Edit Script"))
     private val unpackBannerLabel = PcAccessibleControls.accessibleStatusLabel(" ")
