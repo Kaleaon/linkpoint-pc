@@ -4716,6 +4716,84 @@ object SelfTest {
                     hkcuStore["hop"] == null &&
                     hkcuStore["secondlife"]?.contains("Firestorm") == true,
             )
+            // Portable mode skips first-run auto-registration, while non-portable first-run on Windows runs it.
+            check(
+                "protocol reg: first-run guard runs on non-portable Windows and skips portable / done / non-Windows",
+                shouldAutoRegisterProtocolsOnFirstRun(isWindows = true, isPortable = false, protocolAutoRegisterDone = false) &&
+                    !shouldAutoRegisterProtocolsOnFirstRun(isWindows = true, isPortable = true, protocolAutoRegisterDone = false) &&
+                    !shouldAutoRegisterProtocolsOnFirstRun(isWindows = true, isPortable = false, protocolAutoRegisterDone = true) &&
+                    !shouldAutoRegisterProtocolsOnFirstRun(isWindows = false, isPortable = false, protocolAutoRegisterDone = false),
+            )
+            // Explicit opt-in registerAll remains available even when portable mode is active.
+            val portableRegDir = java.nio.file.Files.createTempDirectory("linkpoint-portable-reg-selftest").toFile()
+            try {
+                java.io.File(portableRegDir, "portable.txt").writeText("portable\n")
+                val portableActive = AppDataPaths.isPortable(
+                    installDir = portableRegDir,
+                    env = emptyMap(),
+                    props = emptyMap(),
+                    cliPortable = false,
+                )
+                hkcuStore.clear()
+                val portableExplicitRes = PcProtocolRegistrar.registerAll(movedExe, fakeBackend)
+                check(
+                    "protocol reg: portable mode skips auto-registration but keeps explicit registerAll available",
+                    portableActive &&
+                        !shouldAutoRegisterProtocolsOnFirstRun(
+                            isWindows = true,
+                            isPortable = portableActive,
+                            protocolAutoRegisterDone = false,
+                        ) &&
+                        portableExplicitRes.ok &&
+                        portableExplicitRes.affectedSchemes == PcProtocolRegistrar.SCHEMES &&
+                        hkcuStore["secondlife"] == PcProtocolRegistrar.formatRegistryCommand(movedExe),
+                )
+            } finally {
+                portableRegDir.deleteRecursively()
+            }
+            // Temp .reg import files are created inside AppDataPaths.file("temp") (within AppDataPaths.dataDir()),
+            // falling back to AppDataPaths.dataDir() if "temp" exists as a regular file.
+            val regTempDataDir = java.nio.file.Files.createTempDirectory("linkpoint-reg-temp-selftest").toFile()
+            try {
+                AppDataPaths.withDataDirOverride(regTempDataDir) {
+                    val tempReg = RegExeRegistryBackend.writeTempRegFile("Windows Registry Editor Version 5.00\n\n")
+                    try {
+                        val bytes = tempReg.readBytes()
+                        val hasUtf16LeBom = bytes.size >= 2 &&
+                            (bytes[0].toInt() and 0xFF) == 0xFF &&
+                            (bytes[1].toInt() and 0xFF) == 0xFE
+                        val decoded = String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+                        val expectedTempDir = java.io.File(regTempDataDir, "temp").canonicalFile
+                        check(
+                            "protocol reg: temp .reg file is written inside AppDataPaths.file(\"temp\") with UTF-16LE BOM and CRLF",
+                            tempReg.name.startsWith("linkpoint-protocols-") &&
+                                tempReg.name.endsWith(".reg") &&
+                                tempReg.parentFile?.canonicalFile == expectedTempDir &&
+                                hasUtf16LeBom &&
+                                decoded == "Windows Registry Editor Version 5.00\r\n\r\n",
+                        )
+                    } finally {
+                        tempReg.delete()
+                    }
+                    // Replace temp/ directory with a regular file to verify fallback to AppDataPaths.dataDir().
+                    val tempPath = java.io.File(regTempDataDir, "temp")
+                    tempPath.deleteRecursively()
+                    tempPath.writeText("blocking-file")
+                    val fallbackReg = RegExeRegistryBackend.writeTempRegFile("Windows Registry Editor Version 5.00\n")
+                    try {
+                        check(
+                            "protocol reg: temp .reg file falls back to AppDataPaths.dataDir() when temp is not a directory",
+                            fallbackReg.name.startsWith("linkpoint-protocols-") &&
+                                fallbackReg.name.endsWith(".reg") &&
+                                fallbackReg.parentFile?.canonicalFile == regTempDataDir.canonicalFile,
+                        )
+                    } finally {
+                        fallbackReg.delete()
+                    }
+                }
+            } finally {
+                regTempDataDir.deleteRecursively()
+            }
 
             // ---- Loopback IPC: valid handoff, token validation, malformed URI, >4 KiB cap, stale lockfile ----
             val ipcDir = java.nio.file.Files.createTempDirectory("linkpoint-ipc-selftest").toFile()
@@ -9081,6 +9159,7 @@ object SelfTest {
         runPcParityDesktopAdapterChecks()
         runWave2ParityChecks()
         runExternalUrlAllowlistChecks()
+        runSharedProtocolAndCreationSuiteChecks()
         runSnapshotAndPostProcessChecks()
         runWorldAdminSuitesChecks()
         runParcelMusicAndMixerChecks()
@@ -11116,6 +11195,7 @@ object SelfTest {
                 !LANGUAGE_HONEST_LINE.contains("stays in English"))
         runI18nCatalogAndLiveBindingChecks()
         runPcAisClipboardLinksThumbnailsChecks()
+        runRenderOptimizationChecks()
         runSettingsBackupServiceChecks()
         runJnaDpapiAndRegistryChecks()
 
@@ -18513,12 +18593,165 @@ object SelfTest {
             UPDATE_MANIFEST_URL == "https://raw.githubusercontent.com/Kaleaon/linkpoint-pc/main/update.json")
 
         // c76-10 Status-line text (spec §5.4 — the trunk's UpdateSettingsRow line, bridge-shaped).
+        val fakeInstallDir = java.io.File(System.getProperty("java.io.tmpdir"), "lp-update-status-test")
+        val readyState = PcUpdateState.ReadyToInstall(
+            release = rel606,
+            version = "6.0.6",
+            installDir = fakeInstallDir,
+            stagingDir = java.io.File(fakeInstallDir, "update-staging"),
+            zipFile = java.io.File(fakeInstallDir, "linkpoint-update-6.0.6.zip"),
+            installOnExit = false,
+        )
         check("update c76-10: status text pins",
             pcUpdateStatusText(PcUpdateState.Checking) == "Checking for updates…" &&
                 pcUpdateStatusText(PcUpdateState.UpToDate("6.0.5")) == "You're on the latest version — v6.0.5" &&
                 pcUpdateStatusText(PcUpdateState.Available(rel606, "6.0.5")) == "Linkpoint v6.0.6 available" &&
                 pcUpdateStatusText(PcUpdateState.Downloading(rel606, 25, 200)) == "Downloading v6.0.6 — 12%" &&
+                pcUpdateStatusText(readyState) == "Linkpoint v6.0.6 ready to install" &&
+                pcUpdateStatusText(readyState.copy(installOnExit = true)) == "Linkpoint v6.0.6 will install on exit" &&
                 pcUpdateStatusText(PcUpdateState.Failed("boom", rel606)) == "Update check failed — click to retry")
+
+        // Background staging: download cancellation stops I/O and deletes partial file.
+        run {
+            val tmpDir = java.io.File.createTempFile("lp-update-cancel-", "").also { it.delete(); it.mkdirs() }
+            val dest = java.io.File(tmpDir, "partial.zip")
+            val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+            try {
+                val totalBytes = 1024 * 1024 // 1 MiB
+                server.createContext("/release.zip") { ex ->
+                    ex.sendResponseHeaders(200, totalBytes.toLong())
+                    ex.responseBody.use { out ->
+                        val chunk = ByteArray(16 * 1024) { 0x41 }
+                        var sent = 0
+                        while (sent < totalBytes) {
+                            try {
+                                out.write(chunk)
+                                out.flush()
+                                sent += chunk.size
+                            } catch (_: Exception) {
+                                break
+                            }
+                        }
+                    }
+                }
+                server.start()
+                val localUrl = "http://127.0.0.1:${server.address.port}/release.zip"
+                val allowedUrl = "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.6/release.zip"
+                val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+                var bytesReported = 0L
+                val ok = Updater.downloadWithFactory(
+                    url = allowedUrl,
+                    dest = dest,
+                    onProgress = {},
+                    onBytes = { done, _ ->
+                        bytesReported = done
+                        cancelled.set(true)
+                    },
+                    isCancelled = { cancelled.get() },
+                    openConnection = {
+                        java.net.URI(localUrl).toURL().openConnection() as java.net.HttpURLConnection
+                    },
+                )
+                check("update staging: cancelling Updater.download stops early and removes partial file",
+                    !ok && bytesReported > 0L && bytesReported < totalBytes && !dest.exists())
+
+                val preCancelCtl = PcUpdateController({ cfg }, { cfg = it })
+                val flag = preCancelCtl.setDownloadingForTest(rel606, 50, 200)
+                val cancelledByCtl = preCancelCtl.cancelDownload()
+                check("update staging: PcUpdateController.cancelDownload sets cancel flag and returns to Idle",
+                    cancelledByCtl && flag.get() && preCancelCtl.state is PcUpdateState.Idle)
+            } finally {
+                server.stop(0)
+                tmpDir.deleteRecursively()
+            }
+        }
+
+        // Background staging: shutdown hook invocation order, bounded timeout, and deferred no-relaunch apply.
+        run {
+            val tmpDir = java.io.File.createTempFile("lp-update-hook-", "").also { it.delete(); it.mkdirs() }
+            try {
+                val stagingDir = java.io.File(tmpDir, "update-staging").apply { mkdirs() }
+                val zipFile = java.io.File(tmpDir, "linkpoint-update-6.0.7.zip").apply { writeText("zip") }
+                val events = mutableListOf<String>()
+                var observedTimeoutMs = -1L
+                var launchedScript = ""
+                val hookCtl = PcUpdateController(
+                    getConfig = { cfg },
+                    saveConfig = { cfg = it },
+                    launchApplyScript = { _, script ->
+                        launchedScript = script
+                        events += "launch-script"
+                        true
+                    },
+                    exitApp = { code -> events += "exit:$code" },
+                )
+                hookCtl.registerSessionShutdownHook { timeoutMs, onComplete ->
+                    observedTimeoutMs = timeoutMs
+                    events += "shutdown-start"
+                    events += "shutdown-done"
+                    onComplete()
+                }
+                hookCtl.setReadyToInstallForTest(
+                    PcUpdateState.ReadyToInstall(rel606, "6.0.7", tmpDir, stagingDir, zipFile),
+                )
+                hookCtl.applyNow(null)
+                check("update staging: Restart now runs shutdown hook before apply script and exitProcess(0)",
+                    events == listOf("shutdown-start", "shutdown-done", "launch-script", "exit:0") &&
+                        observedTimeoutMs in 1L..30_000L &&
+                        launchedScript.contains("LinkpointPC.exe"))
+
+                // Launch failure must never call exitApp.
+                val failEvents = mutableListOf<String>()
+                val failCtl = PcUpdateController(
+                    getConfig = { cfg },
+                    saveConfig = { cfg = it },
+                    launchApplyScript = { _, _ -> failEvents += "launch-failed"; false },
+                    exitApp = { code -> failEvents += "exit:$code" },
+                    showErrorMessage = { _, _, _ -> failEvents += "error-dialog" },
+                )
+                failCtl.setReadyToInstallForTest(
+                    PcUpdateState.ReadyToInstall(rel606, "6.0.7", tmpDir, stagingDir, zipFile),
+                )
+                failCtl.applyNow(null)
+                check("update staging: failed apply-script launch does not call exitApp",
+                    failEvents == listOf("launch-failed", "error-dialog"))
+
+                // Deferred install on exit uses no-relaunch script and preserves rollback/pending markers.
+                var deferredScript = ""
+                val deferCtl = PcUpdateController(
+                    getConfig = { cfg },
+                    saveConfig = { cfg = it },
+                    launchApplyScript = { _, script -> deferredScript = script; true },
+                    exitApp = {},
+                )
+                deferCtl.setReadyToInstallForTest(
+                    PcUpdateState.ReadyToInstall(rel606, "6.0.7", tmpDir, stagingDir, zipFile),
+                )
+                val beforeDefer = deferCtl.applyDeferredOnExit()
+                val deferred = deferCtl.deferInstallOnExit()
+                val afterDefer = deferCtl.applyDeferredOnExit()
+                check("update staging: Install on exit launches no-relaunch apply script only when deferred",
+                    !beforeDefer && deferred && afterDefer &&
+                        !deferredScript.contains("start \"\" \"LinkpointPC.exe\"") &&
+                        !deferredScript.contains("start \"\" \"LinkpointPC.bat\"") &&
+                        deferredScript.contains("update applied (no relaunch)") &&
+                        deferredScript.contains("robocopy") &&
+                        deferredScript.contains("echo 6.0.7> \"linkpoint-pending-update.txt\""))
+
+                // Dismissing a ReadyToInstall update cleans up staged files and returns to Idle.
+                val dismissCtl = PcUpdateController({ cfg }, { cfg = it })
+                dismissCtl.setReadyToInstallForTest(
+                    PcUpdateState.ReadyToInstall(rel606, "6.0.7", tmpDir, stagingDir, zipFile, installOnExit = true),
+                )
+                dismissCtl.dismiss()
+                check("update staging: dismiss clears ReadyToInstall, pendingInstallOnExit, and staged files",
+                    dismissCtl.state is PcUpdateState.Idle &&
+                        !dismissCtl.pendingInstallOnExit &&
+                        !stagingDir.exists() && !zipFile.exists())
+            } finally {
+                tmpDir.deleteRecursively()
+            }
+        }
     }
 
     private fun runGroupChatSessionChecks() {
@@ -20027,7 +20260,13 @@ object SelfTest {
         val stub = StubBugReportHttp()
         val buffer = LogBuffer()
         buffer.add("W/net: circuit dropped")
-        val reporter = DiagnosticsReporter(stub, "http://collector.test/report", "windows", LINKPOINT_PC_VERSION, buffer)
+        val reporter = DiagnosticsReporter(
+            http = stub,
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+            logBuffer = buffer,
+        )
         reporter.setContext("grid", "Second Life")
         reporter.setContext("region", "Ahern")
         reporter.setContext("session_id", "should-never-ship")
@@ -20048,27 +20287,52 @@ object SelfTest {
                 stub.posts.size == 2 && stub.posts[0].first == "http://collector.test/report" &&
                 BugReportJson.decode(stub.posts[0].second.decodeToString()).id == id &&
                 BugReportJson.decode(stub.posts[1].second.decodeToString()).id == second)
-        val failing = DiagnosticsReporter(StubBugReportHttp(500), "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        val failing = DiagnosticsReporter(
+            http = StubBugReportHttp(500),
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+        )
         failing.capture(BugReportKind.CRASH, "boom")
         check("br: flush keeps the report queued on a 500",
             kotlinx.coroutines.runBlocking { failing.flush() } == 0 && failing.pendingCount == 1)
         val throwingHttp = StubBugReportHttp().apply { throwOnPost = true }
-        val throwing = DiagnosticsReporter(throwingHttp, "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        val throwing = DiagnosticsReporter(
+            http = throwingHttp,
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+        )
         throwing.capture(BugReportKind.CRASH, "boom")
         check("br: flush keeps the report queued when the POST throws",
             kotlinx.coroutines.runBlocking { throwing.flush() } == 0 && throwing.pendingCount == 1)
-        val source = DiagnosticsReporter(StubBugReportHttp(), "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        val source = DiagnosticsReporter(
+            http = StubBugReportHttp(),
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+        )
         val savedId = source.capture(BugReportKind.MANUAL, "from a crashed run")
         val saved = source.pendingJson()
         val restoredStub = StubBugReportHttp()
-        val restored = DiagnosticsReporter(restoredStub, "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        val restored = DiagnosticsReporter(
+            http = restoredStub,
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+        )
         restored.restorePending(saved)
         restored.restorePending(saved)
         check("br: restore round-trips and dedupes by id", restored.pendingCount == 1)
         check("br: the restored report flushes with its original id",
             kotlinx.coroutines.runBlocking { restored.flush() } == 1 &&
                 BugReportJson.decode(restoredStub.posts.single().second.decodeToString()).id == savedId)
-        val garbage = DiagnosticsReporter(StubBugReportHttp(), "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        val garbage = DiagnosticsReporter(
+            http = StubBugReportHttp(),
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+        )
         garbage.restorePending(listOf("not json", "{}"))
         check("br: restore skips garbage", garbage.pendingCount == 0)
 
@@ -25119,7 +25383,9 @@ object SelfTest {
             var posX: Float = 0f
             var posZ: Float = -1f
             var playing: Boolean = false
+            var paused: Boolean = false
             var finishAtMs: Long = Long.MAX_VALUE
+            val queuedBuffers = ArrayDeque<Int>()
         }
 
         class FakeOpenAlApi(
@@ -25137,6 +25403,8 @@ object SelfTest {
             val sources = HashMap<Int, FakeSource>()
             var destroyContextCalls = 0
             var closeDeviceCalls = 0
+            var stereoUploads = 0
+            var totalStreamShortsUploaded = 0L
 
             override fun enumerateOutputDevices(): List<String> = devicesList
             override fun openDevice(deviceName: String?): Long {
@@ -25167,7 +25435,13 @@ object SelfTest {
                 liveBuffers.remove(buffer)
                 deletedBuffers += buffer
             }
-            override fun bufferDataFromStereoPcm(buffer: Int, stereoSamples: ShortArray, sampleRate: Int) {}
+            override fun bufferDataFromStereoPcm(buffer: Int, stereoSamples: ShortArray, sampleRate: Int) {
+                stereoUploads++
+            }
+            override fun bufferDataStereo16(buffer: Int, stereoSamples: java.nio.ShortBuffer, sampleRate: Int) {
+                stereoUploads++
+                totalStreamShortsUploaded += stereoSamples.remaining()
+            }
             override fun genSource(): Int {
                 val id = nextSourceId++
                 sources[id] = FakeSource(id)
@@ -25184,31 +25458,66 @@ object SelfTest {
                 s.posX = posX
                 s.posZ = posZ
             }
+            override fun configureStreamingSource(source: Int, gain: Float) {
+                val s = sources[source]!!
+                s.buffer = 0
+                s.loop = false
+                s.gain = gain
+                s.posX = 0f
+                s.posZ = -1f
+            }
             override fun updateSourceGainPan(source: Int, gain: Float, posX: Float, posZ: Float) {
                 val s = sources[source]!!
                 s.gain = gain
                 s.posX = posX
                 s.posZ = posZ
             }
+            override fun setSourceGain(source: Int, gain: Float) {
+                sources[source]?.gain = gain
+            }
             override fun playSource(source: Int) {
                 val s = sources[source]!!
                 s.playing = true
+                s.paused = false
                 s.finishAtMs = if (s.loop) Long.MAX_VALUE else System.currentTimeMillis() + oneShotDurationMs
             }
+            override fun pauseSource(source: Int) {
+                val s = sources[source] ?: return
+                s.playing = false
+                s.paused = true
+            }
             override fun stopSource(source: Int) {
-                sources[source]?.playing = false
+                val s = sources[source] ?: return
+                s.playing = false
+                s.paused = false
             }
             override fun detachBuffer(source: Int) {
-                sources[source]?.buffer = 0
+                val s = sources[source] ?: return
+                s.buffer = 0
+                s.queuedBuffers.clear()
             }
             override fun isSourcePlaying(source: Int): Boolean {
                 val s = sources[source] ?: return false
                 if (!s.playing) return false
+                if (s.queuedBuffers.isNotEmpty()) return true
                 if (!s.loop && System.currentTimeMillis() >= s.finishAtMs) {
                     s.playing = false
                     return false
                 }
                 return true
+            }
+            override fun sourceQueueBuffer(source: Int, buffer: Int) {
+                sources[source]?.queuedBuffers?.addLast(buffer)
+            }
+            override fun sourceUnqueueBuffer(source: Int): Int {
+                val q = sources[source]?.queuedBuffers ?: return 0
+                return if (q.isEmpty()) 0 else q.removeFirst()
+            }
+            override fun getSourceBuffersQueued(source: Int): Int =
+                sources[source]?.queuedBuffers?.size ?: 0
+            override fun getSourceBuffersProcessed(source: Int): Int {
+                val s = sources[source] ?: return 0
+                return if (s.playing && !s.paused && s.queuedBuffers.isNotEmpty()) 1 else 0
             }
         }
 
@@ -35125,6 +35434,187 @@ object SelfTest {
         }
     }
 
+    /** Wave 1 & Wave 2 headless verification: shared linkpoint-base build/commerce/script
+     *  protocol packets, TextureEntry serialization, selection model, DnD codec, ObjectBuyDialog
+     *  affordability logic, BuildStudioLogic, and ScriptEditorLogic (LSL + SLua). */
+    private fun runSharedProtocolAndCreationSuiteChecks() {
+        val agentId = Uuid.fromString("11111111-2222-3333-4444-555555555555")
+        val sessionId = Uuid.fromString("66666666-7777-8888-9999-aaaaaaaaaaaa")
+        val itemId = Uuid.fromString("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+        val folderId = Uuid.fromString("12345678-1234-1234-1234-123456789abc")
+        val objId = Uuid.fromString("fedcba98-7654-3210-fedc-ba9876543210")
+
+        // 1. Shared Wave 1 UDP encoders & decoders
+        val rezPkt = PcCreationMessages.rezObject(
+            agentId = agentId,
+            sessionId = sessionId,
+            itemId = itemId,
+            folderId = folderId,
+            rayStart = Vec3(128f, 128f, 30f),
+            rayEnd = Vec3(130f, 128f, 30f),
+            name = "Box",
+        )
+        check("wave1 base: rezObject emits RezObject (Low 293)", rezPkt.body.isNotEmpty())
+
+        val buyPkt = PcCreationMessages.objectBuy(
+            agentId = agentId,
+            sessionId = sessionId,
+            groupId = Uuid.ZERO,
+            categoryId = folderId,
+            localId = 42L,
+            saleType = 2,
+            salePrice = 150,
+        )
+        check("wave1 base: objectBuy emits ObjectBuy (Low 102)", buyPkt.body.isNotEmpty())
+
+        val dupPkt = PcCreationMessages.objectDuplicate(agentId, sessionId, listOf(42L, 43L), Vec3(0.5f, 0f, 0f))
+        val linkPkt = PcCreationMessages.objectLink(agentId, sessionId, listOf(42L, 43L))
+        val delinkPkt = PcCreationMessages.objectDelink(agentId, sessionId, listOf(42L))
+        val shapePkt = PcCreationMessages.objectShape(
+            agentId,
+            sessionId,
+            42L,
+            app.linkpoint.core.scene.PrimParams(
+                pathCurve = PrimPreset.CYLINDER.pathCurve,
+                profileCurve = PrimPreset.CYLINDER.profileCurve,
+            ),
+        )
+        val flagPkt = PcCreationMessages.objectFlagUpdate(agentId, sessionId, 42L, usePhysics = true, isTemporary = false, isPhantom = true, castShadows = true)
+        val permPkt = PcCreationMessages.objectPermissions(agentId, sessionId, listOf(42L), ObjectPermissionsField.FIELD_NEXT_OWNER, set = true, mask = 0x0000A000L)
+        val salePkt = PcCreationMessages.objectSaleInfo(agentId, sessionId, 42L, saleType = 2, salePrice = 75)
+        val scriptRunPkt = PcCreationMessages.setScriptRunning(agentId, sessionId, objId, itemId, running = false)
+        val scriptResetPkt = PcCreationMessages.scriptReset(agentId, sessionId, objId, itemId)
+        check("wave1 base: build/script UDP encoders produce non-empty packets",
+            dupPkt.body.isNotEmpty() && linkPkt.body.isNotEmpty() && delinkPkt.body.isNotEmpty() &&
+                shapePkt.body.isNotEmpty() && flagPkt.body.isNotEmpty() && permPkt.body.isNotEmpty() &&
+                salePkt.body.isNotEmpty() && scriptRunPkt.body.isNotEmpty() && scriptResetPkt.body.isNotEmpty())
+
+        // ScriptRunningReply decoder round-trip (Low 245)
+        val runReplyPayload = app.linkpoint.core.net.WireWriter().uuid(objId).uuid(itemId).u8(1).toByteArray()
+        val decodedRun = PcCreationMessages.decodeScriptRunningReply(runReplyPayload)
+        check("wave1 base: ScriptRunningReply decodes objectId/itemId/running",
+            decodedRun != null && decodedRun.objectId == objId && decodedRun.itemId == itemId && decodedRun.running)
+
+        // TextureEntry serialize() -> parse() round-trip
+        val baseTex = app.linkpoint.core.scene.TextureEntry(
+            default = app.linkpoint.core.scene.FaceAppearance(
+                textureId = Uuid.ZERO,
+                color = floatArrayOf(1f, 1f, 1f, 1f),
+                repeatU = 1f,
+                repeatV = 1f,
+                glow = 0f,
+            ),
+            faces = emptyMap(),
+        ).withFace(0) { it.copy(textureId = itemId, repeatU = 2.5f, repeatV = 1.5f, glow = 0.25f) }
+        val serializedTex = baseTex.serialize()
+        val reparsedTex = app.linkpoint.core.scene.TextureEntry.parse(serializedTex)
+        check("wave1 base: TextureEntry serialize->parse preserves face texture, repeats, and glow",
+            reparsedTex != null &&
+                reparsedTex.face(0).textureId == itemId &&
+                kotlin.math.abs(reparsedTex.face(0).repeatU - 2.5f) < 0.01f &&
+                kotlin.math.abs(reparsedTex.face(0).glow - 0.25f) < 0.02f)
+
+        // ExtraParams clamping for Light, Flexible, Physics
+        val light = PcLightParams(r = 1.5f, g = 0.8f, b = -0.2f, intensity = 2f, radius = 30f, falloff = 5f).clamped()
+        val flex = FlexibleParams(softness = 9, tension = 20f, drag = 1.5f, gravity = 0.5f, wind = 0.2f).clamped()
+        val phys = ObjectPhysicsData(physicsShapeType = 2, density = 99999f, friction = 5f, restitution = 0.4f, gravityMultiplier = 1f).clamped()
+        check("wave1 base: Light/Flexible/Physics ExtraParams clamp to SL bounds",
+            light.r == 1f && light.b == 0f && light.radius == 20f &&
+                flex.softness == 3 && flex.tension == 10f &&
+                phys.physicsShapeType == 2 && phys.density == 22587f)
+
+        // 2. Shared PcObjectSelectionModel
+        val sel = PcObjectSelectionModel()
+        var lastSnap = sel.snapshot
+        sel.addListener { lastSnap = it }
+        sel.selectSingle(101L, faceIndex = 2)
+        check("wave1 selection: selectSingle updates primary, face, and listeners",
+            sel.primaryLocalId == 101L && sel.selectedFace == 2 && lastSnap.primaryLocalId == 101L)
+        sel.toggleSelect(202L)
+        check("wave1 selection: toggleSelect builds multi-selection and enables link",
+            sel.selectedLocalIds == listOf(101L, 202L) && sel.snapshot.canLink && sel.selectedFace == null)
+        sel.toggleSelect(101L)
+        check("wave1 selection: toggleSelect removes existing item",
+            sel.selectedLocalIds == listOf(202L))
+        sel.clear()
+        check("wave1 selection: clear empties selection", sel.snapshot.isEmpty)
+
+        // 3. Drag-and-drop payload codec
+        val dragPayload = PcViewportRezDragPayload(itemId, folderId, 6, 6, "My\tCrate", objId)
+        val decodedDrag = PcViewportRezDragPayload.decode(dragPayload.encode())
+        check("wave1 dnd: PcViewportRezDragPayload encode/decode round-trip and rezzable check",
+            decodedDrag != null && decodedDrag.itemId == itemId && decodedDrag.isRezzableInWorld &&
+                !PcViewportRezDragPayload.isRezzableAssetType(0))
+
+        // 4. ObjectBuyDialog pure validation logic
+        val unaffordable = PcObjectBuyLogic.evaluatePurchase(saleType = 2, salePrice = 500, balance = 100)
+        val affordable = PcObjectBuyLogic.evaluatePurchase(saleType = 2, salePrice = 100, balance = 500)
+        val notForSale = PcObjectBuyLogic.evaluatePurchase(saleType = 0, salePrice = 0, balance = 500)
+        check("wave1 buy: affordability blocks insufficient L$ balance and allows valid purchase",
+            !unaffordable.canBuy && !unaffordable.affordable &&
+                affordable.canBuy && affordable.affordable &&
+                !notForSale.canBuy && !notForSale.saleValid)
+        val permsSummary = PcObjectBuyLogic.formatNextOwnerPermissions(
+            ObjectPermissionsField.PERM_MODIFY or
+                ObjectPermissionsField.PERM_COPY,
+        )
+        check("wave1 buy: formats next-owner permissions summary",
+            permsSummary == "Modify · Copy · No Transfer")
+
+        // 5. BuildStudioLogic
+        val rootObj = SimObject(localId = 10L, fullId = objId, position = Vec3(128f, 128f, 30f), scale = Vec3(1f, 1f, 1f))
+        val childObj = SimObject(localId = 11L, parentId = 10L, position = Vec3(0f, 0f, 1f), scale = Vec3(0.5f, 0.5f, 0.5f))
+        val rootProps = app.linkpoint.core.scene.ObjectProperties(
+            fullId = objId,
+            ownerId = agentId,
+            groupId = Uuid.ZERO,
+            baseMask = 0x7FFFFFFFL,
+            ownerMask = 0x7FFFFFFFL,
+            groupMask = 0L,
+            everyoneMask = 0L,
+            nextOwnerMask = 0x7FFFFFFFL,
+            ownershipCost = 0,
+            saleType = 0,
+            salePrice = 0,
+            category = 0L,
+            lastOwnerId = Uuid.ZERO,
+            name = "House Root",
+            description = "",
+        )
+        val tree = BuildStudioLogic.buildSceneTree(listOf(childObj, rootObj), mapOf(objId to rootProps))
+        check("wave2 build: scene tree nests child under root and resolves names",
+            tree.size == 2 && tree[0].localId == 10L && !tree[0].isChild && tree[0].label.contains("House Root") &&
+                tree[1].localId == 11L && tree[1].isChild)
+        val packedQ = BuildStudioLogic.eulerDegreesToPackedQuat(0f, 0f, 90f)
+        val w2 = (1f - packedQ.x * packedQ.x - packedQ.y * packedQ.y - packedQ.z * packedQ.z).coerceAtLeast(0f)
+        val euler = BuildStudioLogic.quatToEulerDegrees(Quat(packedQ.x, packedQ.y, packedQ.z, kotlin.math.sqrt(w2)))
+        check("wave2 build: euler->quat->euler round-trips 90 deg yaw",
+            kotlin.math.abs(euler.z - 90f) < 0.5f)
+        val clampedScale = BuildStudioLogic.clampScale(0.001f, 128f, 2f)
+        check("wave2 build: clamps prim scale into Second Life bounds",
+            clampedScale.x == 0.01f && clampedScale.y == 64f && clampedScale.z == 2f)
+
+        // 6. ScriptEditorLogic (LSL + SLua)
+        val lslSample = "default {\n    state_entry() {\n        llSay(0, \"Hello\"); // greet\n    }\n}"
+        val sluaSample = "-- SLua sample\nlocal function greet(msg)\n    ll.Say(0, msg)\nend"
+        check("wave2 script: language detection distinguishes LSL vs SLua",
+            ScriptEditorLogic.detectLanguage(lslSample) == ScriptLanguage.LSL_MONO &&
+                ScriptEditorLogic.detectLanguage(sluaSample) == ScriptLanguage.SLUA)
+        val lslTokens = ScriptEditorLogic.tokenize(lslSample, ScriptLanguage.LSL_MONO)
+        val sluaTokens = ScriptEditorLogic.tokenize(sluaSample, ScriptLanguage.SLUA)
+        check("wave2 script: lexer emits keywords, events, builtins, strings, and comments",
+            lslTokens.any { it.kind == ScriptTokenKind.EVENT } &&
+                lslTokens.any { it.kind == ScriptTokenKind.BUILTIN } &&
+                lslTokens.any { it.kind == ScriptTokenKind.STRING } &&
+                lslTokens.any { it.kind == ScriptTokenKind.COMMENT } &&
+                sluaTokens.any { it.kind == ScriptTokenKind.KEYWORD } &&
+                sluaTokens.any { it.kind == ScriptTokenKind.COMMENT })
+        val matches = ScriptEditorLogic.findAll("llSay(0, \"hi\"); llSay(0, \"bye\");", "llSay", caseSensitive = true)
+        val (replaced, repCount) = ScriptEditorLogic.replaceAll("llSay(0, \"hi\"); llSay(0, \"bye\");", "llSay", "llOwnerSay", caseSensitive = true)
+        check("wave2 script: findAll and replaceAll work accurately",
+            matches.size == 2 && repCount == 2 && replaced.contains("llOwnerSay"))
+    }
+
     /** Phased linkpoint-base parity with desktop adapter contracts: pure logic,
      *  fake-adapter workflows, local-only sound preview, attachment COF
      *  reconciler, and Swing panel/dialog smoke checks. */
@@ -35378,20 +35868,18 @@ object SelfTest {
     }
 
     private fun runPcParityMediaAndSwingChecks() {
-        // 1. Local-only PcSoundPreviewController: decodes & writes to fake PcmLine with zero simulator packets, stops on mute/supersede
+        // 1. Local-only PcSoundPreviewController: decodes & plays via PcSoundPreviewSink (OpenAL Soft) with zero simulator packets, stops on mute/supersede
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
         try {
-            var writtenBytes = 0
+            var playedSamples = 0
             var stopCalls = 0
-            val fakeLineFactory = LineFactory { _, _ ->
-                object : PcmLine {
-                    override fun write(bytes: ByteArray, off: Int, len: Int): Int {
-                        writtenBytes += len
-                        return len
-                    }
-                    override fun drain() {}
-                    override fun stop() { stopCalls++ }
-                    override fun close() {}
+            val fakeSink = object : PcSoundPreviewSink {
+                override fun playPreview(pcm: DecodedPcm, onComplete: () -> Unit): Int {
+                    playedSamples += pcm.samples.size
+                    return 1
+                }
+                override fun stopPreview(handle: Int) {
+                    stopCalls++
                 }
             }
             val fakeDecoder = VorbisDecoder { DecodedPcm(44100, ShortArray(512 * 2) { 1000 }) }
@@ -35399,19 +35887,19 @@ object SelfTest {
                 scope = scope,
                 byteProvider = PcSoundByteProvider { byteArrayOf(1, 2, 3, 4) },
                 decoder = fakeDecoder,
-                lineFactory = fakeLineFactory,
+                previewSink = fakeSink,
             )
             val soundAsset = Uuid(0L, 99_101L)
             ctrl.play(soundAsset)
             val deadline = System.currentTimeMillis() + 3000L
-            while (writtenBytes == 0 && System.currentTimeMillis() < deadline) {
+            while (playedSamples == 0 && System.currentTimeMillis() < deadline) {
                 Thread.sleep(10)
             }
             ctrl.setMuted(true)
             val mutedBlocksPlay = ctrl.muted
             ctrl.play(Uuid(0L, 99_102L))
-            check("parity sound preview: plays locally via fake PcmLine, stops on mute, blocks play while muted",
-                writtenBytes > 0 && stopCalls > 0 && mutedBlocksPlay && ctrl.state is PcSoundPreviewState.Stopped)
+            check("parity sound preview: plays locally via PcSoundPreviewSink, stops on mute, blocks play while muted",
+                playedSamples > 0 && stopCalls > 0 && mutedBlocksPlay && ctrl.state is PcSoundPreviewState.Stopped)
         } finally {
             scope.cancel()
         }
@@ -35948,16 +36436,20 @@ object SelfTest {
                 ParcelMusicPlayer.reconnectDelayMs(5) == 16_000L &&
                 ParcelMusicPlayer.reconnectDelayMs(6) == 16_000L)
 
+        val noopSinkFactory = PcmStreamSinkFactory { _ ->
+            object : PcmStreamSink {
+                override fun enqueueStereoPcm(pcm: java.nio.ShortBuffer, sampleRate: Int) {}
+                override fun setGain(gain: Float) {}
+                override fun setPaused(paused: Boolean) {}
+                override fun drain() {}
+                override fun stop() {}
+                override fun close() {}
+            }
+        }
+
         var openCalls = 0
         val blockedPlayer = ParcelMusicPlayer(
-            lineFactory = LineFactory { _, _ ->
-                object : PcmLine {
-                    override fun write(bytes: ByteArray, off: Int, len: Int): Int = len
-                    override fun drain() {}
-                    override fun stop() {}
-                    override fun close() {}
-                }
-            },
+            sinkFactory = noopSinkFactory,
             streamOpener = StreamOpener { openCalls++; throw java.io.IOException("should not open") },
             sleepFn = {},
         )
@@ -35968,14 +36460,7 @@ object SelfTest {
 
         var retryOpens = 0
         val retryPlayer = ParcelMusicPlayer(
-            lineFactory = LineFactory { _, _ ->
-                object : PcmLine {
-                    override fun write(bytes: ByteArray, off: Int, len: Int): Int = len
-                    override fun drain() {}
-                    override fun stop() {}
-                    override fun close() {}
-                }
-            },
+            sinkFactory = noopSinkFactory,
             streamOpener = StreamOpener {
                 retryOpens++
                 throw java.io.IOException("simulated disconnect")
@@ -35997,14 +36482,7 @@ object SelfTest {
         val streamGate = java.util.concurrent.CountDownLatch(1)
         val closedFlag = java.util.concurrent.atomic.AtomicBoolean(false)
         val blockingPlayer = ParcelMusicPlayer(
-            lineFactory = LineFactory { _, _ ->
-                object : PcmLine {
-                    override fun write(bytes: ByteArray, off: Int, len: Int): Int = len
-                    override fun drain() {}
-                    override fun stop() {}
-                    override fun close() {}
-                }
-            },
+            sinkFactory = noopSinkFactory,
             streamOpener = StreamOpener {
                 val pipe = object : java.io.InputStream() {
                     override fun read(): Int {
@@ -36039,7 +36517,7 @@ object SelfTest {
                 blockingPlayer.activeWorkerCount == 0)
         blockingPlayer.shutdown()
 
-        // Real Ogg Vorbis streaming + ICY metadata demux end-to-end (no network, no audio hardware)
+        // Real Ogg Vorbis streaming via native LWJGL stb_vorbis push-mode + ICY metadata demux end-to-end (no network, no audio hardware)
         val realOggBytes = java.util.Base64.getDecoder().decode(REAL_OGG_TONE_B64)
         val oggMetaInterval = 256
         val oggMetaTitle = "StreamTitle='Linkpoint Radio - Ogg Live';"
@@ -36062,15 +36540,18 @@ object SelfTest {
                 }
             }
         }.toByteArray()
-        val oggBytesWritten = java.util.concurrent.atomic.AtomicInteger(0)
+        val oggShortsWritten = java.util.concurrent.atomic.AtomicInteger(0)
         val seenOggTitles = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val oggLastGain = java.util.concurrent.atomic.AtomicReference(1f)
         val oggStreamPlayer = ParcelMusicPlayer(
-            lineFactory = LineFactory { _, _ ->
-                object : PcmLine {
-                    override fun write(bytes: ByteArray, off: Int, len: Int): Int {
-                        oggBytesWritten.addAndGet(len)
-                        return len
+            sinkFactory = PcmStreamSinkFactory { initialGain ->
+                oggLastGain.set(initialGain)
+                object : PcmStreamSink {
+                    override fun enqueueStereoPcm(pcm: java.nio.ShortBuffer, sampleRate: Int) {
+                        oggShortsWritten.addAndGet(pcm.remaining())
                     }
+                    override fun setGain(gain: Float) { oggLastGain.set(gain) }
+                    override fun setPaused(paused: Boolean) {}
                     override fun drain() {}
                     override fun stop() {}
                     override fun close() {}
@@ -36095,62 +36576,58 @@ object SelfTest {
         while (oggStreamPlayer.activeWorkerCount > 0 && System.currentTimeMillis() < oggDeadline) {
             Thread.sleep(10)
         }
-        check("parcel music: decodes real Ogg Vorbis stream with inline ICY metadata to PcmLine",
-            oggBytesWritten.get() > 1_000 &&
+        check("parcel music: decodes real Ogg Vorbis stream via native stb_vorbis push-mode with inline ICY metadata",
+            oggShortsWritten.get() > 500 &&
+                kotlin.math.abs(oggLastGain.get() - 0.5f) < 0.01f &&
                 seenOggTitles.any { it == "Linkpoint Radio - Ogg Live" } &&
                 oggStreamPlayer.activeWorkerCount == 0)
         oggStreamPlayer.shutdown()
 
-        // Real MP3 stream decoding end-to-end via JLayer and unified StreamOutput helper
-        val mp3FrameSize = 417 // MPEG-1 Layer III, 128 kbps, 44.1 kHz, stereo, no padding
-        val mp3Bytes = ByteArray(mp3FrameSize * 4)
-        for (f in 0 until 4) {
-            val base = f * mp3FrameSize
-            mp3Bytes[base] = 0xFF.toByte()
-            mp3Bytes[base + 1] = 0xFB.toByte()
-            mp3Bytes[base + 2] = 0x90.toByte()
-            mp3Bytes[base + 3] = 0x00.toByte()
-        }
-        val mp3BytesWritten = java.util.concurrent.atomic.AtomicInteger(0)
-        val mp3OpenedRates = java.util.concurrent.CopyOnWriteArrayList<Float>()
-        val mp3States = java.util.concurrent.CopyOnWriteArrayList<ParcelMusicState>()
-        val mp3StreamPlayer = ParcelMusicPlayer(
-            lineFactory = LineFactory { fmt, _ ->
-                mp3OpenedRates += fmt.sampleRate
-                object : PcmLine {
-                    override fun write(bytes: ByteArray, off: Int, len: Int): Int {
-                        mp3BytesWritten.addAndGet(len)
-                        return len
-                    }
-                    override fun drain() {}
-                    override fun stop() {}
-                    override fun close() {}
-                }
-            },
-            streamOpener = StreamOpener {
-                OpenedAudioStream(
-                    stream = java.io.ByteArrayInputStream(mp3Bytes),
-                    contentType = "audio/mpeg",
-                    stationName = "Linkpoint MP3 Radio",
+        // 5b. Native libmpg123 MP3 frame decode + MpegHeaderParser end-to-end check
+        val mpegFrame = ByteArray(417)
+        // Valid MPEG-1 Layer III 128kbps 44.1kHz stereo silent frame header (0xFF 0xFB 0x90 0x00)
+        mpegFrame[0] = 0xFF.toByte()
+        mpegFrame[1] = 0xFB.toByte()
+        mpegFrame[2] = 0x90.toByte()
+        mpegFrame[3] = 0x00.toByte()
+        val parsedHdr = MpegHeaderParser.findFirstFrame(mpegFrame, 0, mpegFrame.size)
+        val mp3NativeOk = parsedHdr != null &&
+            parsedHdr.sampleRate == 44100 &&
+            parsedHdr.channels == 2 &&
+            run {
+                val mp3Shorts = java.util.concurrent.atomic.AtomicInteger(0)
+                val mp3StreamBytes = mpegFrame + mpegFrame + mpegFrame
+                val mp3Player = ParcelMusicPlayer(
+                    sinkFactory = PcmStreamSinkFactory { _ ->
+                        object : PcmStreamSink {
+                            override fun enqueueStereoPcm(pcm: java.nio.ShortBuffer, sampleRate: Int) {
+                                mp3Shorts.addAndGet(pcm.remaining())
+                            }
+                            override fun setGain(gain: Float) {}
+                            override fun setPaused(paused: Boolean) {}
+                            override fun drain() {}
+                            override fun stop() {}
+                            override fun close() {}
+                        }
+                    },
+                    streamOpener = StreamOpener {
+                        OpenedAudioStream(
+                            stream = java.io.ByteArrayInputStream(mp3StreamBytes),
+                            contentType = "audio/mpeg",
+                            stationName = "Native MP3 Test",
+                        )
+                    },
+                    sleepFn = {},
                 )
-            },
-            sleepFn = {},
-        )
-        mp3StreamPlayer.onStateChanged = { snap -> mp3States += snap.state }
-        mp3StreamPlayer.setGain(0.5f)
-        mp3StreamPlayer.play("https://radio.example.org/live.mp3")
-        val mp3Deadline = System.currentTimeMillis() + 3_000
-        while (mp3StreamPlayer.activeWorkerCount > 0 && System.currentTimeMillis() < mp3Deadline) {
-            Thread.sleep(10)
-        }
-        check(
-            "parcel music: decodes MP3 stream via JLayer to PcmLine and enters PLAYING",
-            mp3BytesWritten.get() > 1_000 &&
-                mp3OpenedRates.any { kotlin.math.abs(it - 44100f) < 1f } &&
-                mp3States.contains(ParcelMusicState.PLAYING) &&
-                mp3StreamPlayer.activeWorkerCount == 0,
-        )
-        mp3StreamPlayer.shutdown()
+                mp3Player.play("https://radio.example.org/test.mp3")
+                val mp3Deadline = System.currentTimeMillis() + 3_000
+                while (mp3Player.activeWorkerCount > 0 && System.currentTimeMillis() < mp3Deadline) {
+                    Thread.sleep(10)
+                }
+                mp3Player.shutdown()
+                mp3Shorts.get() >= 1152 * 2
+            }
+        check("parcel music: native libmpg123 decodes real MPEG-1 Layer III frames into PcmStreamSink", mp3NativeOk)
 
         // 6. OpenAlSoundBackend category gain routing (AMBIENT vs SOUNDS vs UI + live refresh)
         val configuredGains = java.util.concurrent.CopyOnWriteArrayList<Float>()
@@ -36199,6 +36676,7 @@ object SelfTest {
                     SoundCategory.UI -> uiGainScale
                     SoundCategory.AMBIENT -> 0.25f
                     SoundCategory.SOUNDS -> 0.75f
+                    SoundCategory.PREVIEW -> 0.9f
                 }
             },
         )
@@ -36212,7 +36690,176 @@ object SelfTest {
                 kotlin.math.abs(updatedGains.first() - 0.2f) < 0.01f)
         catBackend.shutdown()
 
-        // 6b. OpenAlSoundBackend.playOneShotPcm: pre-scaled gain, non-colliding ephemeral IDs, and buffer cleanup
+        // 6b. OpenAlSoundBackend.playUiSound decodes outside synchronized(lock) and caches buffers in LRU
+        val uiDecodeEntered = java.util.concurrent.CountDownLatch(1)
+        val uiDecodeRelease = java.util.concurrent.CountDownLatch(1)
+        val uiDecodeCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val uiDeletedBuffers = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val uiFakeAl = object : OpenAlApi {
+            private var nextId = 1
+            override fun enumerateOutputDevices(): List<String> = listOf("FakeDevice")
+            override fun openDevice(deviceName: String?): Long = 1L
+            override fun createContext(device: Long): Long = 2L
+            override fun makeContextCurrent(device: Long, context: Long): Boolean = true
+            override fun destroyContext(context: Long) {}
+            override fun closeDevice(device: Long) {}
+            override fun genBuffer(): Int = nextId++
+            override fun deleteBuffer(buffer: Int) { uiDeletedBuffers += buffer }
+            override fun bufferDataFromStereoPcm(buffer: Int, stereoSamples: ShortArray, sampleRate: Int) {}
+            override fun genSource(): Int = nextId++
+            override fun deleteSource(source: Int) {}
+            override fun configureSource(source: Int, buffer: Int, loop: Boolean, gain: Float, posX: Float, posZ: Float) {}
+            override fun updateSourceGainPan(source: Int, gain: Float, posX: Float, posZ: Float) {}
+            override fun playSource(source: Int) {}
+            override fun stopSource(source: Int) {}
+            override fun detachBuffer(source: Int) {}
+            override fun isSourcePlaying(source: Int): Boolean = false
+        }
+        val uiCacheBackend = OpenAlSoundBackend(
+            fetcher = fakeFetcher,
+            decoder = VorbisDecoder {
+                uiDecodeCalls.incrementAndGet()
+                uiDecodeEntered.countDown()
+                uiDecodeRelease.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                DecodedPcm(44100, ShortArray(256) { 1000 })
+            },
+            al = uiFakeAl,
+        )
+        val uiPayload = byteArrayOf(7, 8, 9, 10)
+        val uiPlayThread = Thread { uiCacheBackend.playUiSound(uiPayload, gain = 0.8f) }
+        uiPlayThread.start()
+        val enteredDecode = uiDecodeEntered.await(2, java.util.concurrent.TimeUnit.SECONDS)
+        // While decoder is blocked, calling activeCount/cachedBufferCount must acquire lock immediately (no deadlock).
+        val lockResponsiveWhileDecoding = enteredDecode && uiCacheBackend.activeCount >= 0 && uiCacheBackend.cachedBufferCount == 0
+        uiDecodeRelease.countDown()
+        uiPlayThread.join(2_000)
+        val cachedAfterFirst = uiCacheBackend.cachedBufferCount
+        // Second call with same payload must hit bufferCache without calling decoder again or deleting buffer.
+        uiCacheBackend.playUiSound(uiPayload, gain = 0.8f)
+        check("sound backend: playUiSound decodes outside lock and reuses LRU cached OpenAL buffer",
+            lockResponsiveWhileDecoding &&
+                uiDecodeCalls.get() == 1 &&
+                cachedAfterFirst == 1 &&
+                uiCacheBackend.cachedBufferCount == 1 &&
+                uiDeletedBuffers.isEmpty())
+        uiCacheBackend.shutdown()
+
+        // 6c. OpenAlSoundBackend.openStream: reusable streaming buffers, native AL_GAIN, pause/resume, preview channel
+        val streamQueued = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val streamGains = java.util.concurrent.CopyOnWriteArrayList<Float>()
+        var streamPausedCount = 0
+        var streamPlayedCount = 0
+        val streamFakeAl = object : OpenAlApi {
+            private var nextId = 1
+            private val q = ArrayDeque<Int>()
+            override fun enumerateOutputDevices(): List<String> = listOf("FakeDevice")
+            override fun openDevice(deviceName: String?): Long = 1L
+            override fun createContext(device: Long): Long = 2L
+            override fun makeContextCurrent(device: Long, context: Long): Boolean = true
+            override fun destroyContext(context: Long) {}
+            override fun closeDevice(device: Long) {}
+            override fun genBuffer(): Int = nextId++
+            override fun deleteBuffer(buffer: Int) {}
+            override fun bufferDataFromStereoPcm(buffer: Int, stereoSamples: ShortArray, sampleRate: Int) {}
+            override fun bufferDataStereo16(buffer: Int, stereoSamples: java.nio.ShortBuffer, sampleRate: Int) {}
+            override fun genSource(): Int = nextId++
+            override fun deleteSource(source: Int) {}
+            override fun configureSource(source: Int, buffer: Int, loop: Boolean, gain: Float, posX: Float, posZ: Float) {
+                streamGains += gain
+            }
+            override fun configureStreamingSource(source: Int, gain: Float) {
+                streamGains += gain
+            }
+            override fun updateSourceGainPan(source: Int, gain: Float, posX: Float, posZ: Float) {
+                streamGains += gain
+            }
+            override fun setSourceGain(source: Int, gain: Float) {
+                streamGains += gain
+            }
+            override fun playSource(source: Int) { streamPlayedCount++ }
+            override fun pauseSource(source: Int) { streamPausedCount++ }
+            override fun stopSource(source: Int) {}
+            override fun detachBuffer(source: Int) { q.clear() }
+            override fun isSourcePlaying(source: Int): Boolean = q.isNotEmpty()
+            override fun sourceQueueBuffer(source: Int, buffer: Int) { q.addLast(buffer); streamQueued += buffer }
+            override fun sourceUnqueueBuffer(source: Int): Int = if (q.isEmpty()) 0 else q.removeFirst()
+            override fun getSourceBuffersQueued(source: Int): Int = q.size
+            override fun getSourceBuffersProcessed(source: Int): Int = if (q.isNotEmpty()) 1 else 0
+        }
+        val streamBackend = OpenAlSoundBackend(
+            fetcher = fakeFetcher,
+            decoder = VorbisDecoder { DecodedPcm(44100, ShortArray(512) { 1000 }) },
+            al = streamFakeAl,
+        )
+        val streamSink = streamBackend.openStream(initialGain = 0.6f, bufferCount = 4)
+        val pcmBuf = java.nio.ShortBuffer.allocate(512)
+        streamSink?.enqueueStereoPcm(pcmBuf, 44100)
+        streamSink?.setGain(0.25f)
+        streamSink?.setPaused(true)
+        streamSink?.setPaused(false)
+        streamSink?.close()
+        val previewHandle = streamBackend.playPreviewPcm(DecodedPcm(44100, ShortArray(512) { 1000 }), gain = 0.7f)
+        streamBackend.stopPreview(previewHandle)
+        check("sound backend: openStream queues buffers with native AL_GAIN/pause and playPreviewPcm uses OpenAL Soft",
+            streamSink != null &&
+                streamQueued.isNotEmpty() &&
+                streamGains.any { kotlin.math.abs(it - 0.6f) < 0.01f } &&
+                streamGains.any { kotlin.math.abs(it - 0.25f) < 0.01f } &&
+                streamPausedCount == 1 &&
+                streamPlayedCount >= 2 &&
+                previewHandle != 0)
+        streamBackend.shutdown()
+
+        // 6d. OpenAlStreamMediaBackend: plays natively without VLC; falls back only on AAC/HLS when available; never concurrent
+        var fallbackPlayCount = 0
+        var fallbackStopCount = 0
+        val fakeFallback = object : StreamMediaBackend {
+            override val isAvailable: Boolean = true
+            override val unavailableMessage: String? = null
+            override fun play(url: String, volume: Int, muted: Boolean, loop: Boolean, videoHwnd: Long): Boolean {
+                fallbackPlayCount++
+                return true
+            }
+            override fun setPaused(paused: Boolean) {}
+            override fun stop() { fallbackStopCount++ }
+            override fun setVolume(volume: Int) {}
+            override fun setMuted(muted: Boolean) {}
+            override fun seekMs(positionMs: Long) {}
+            override fun currentMeta(): StreamMeta = StreamMeta()
+            override fun isStreamEndedOrError(): Boolean = false
+            override fun release() { stop() }
+        }
+        val unifiedNoVlc = OpenAlStreamMediaBackend(
+            sinkFactory = noopSinkFactory,
+            streamOpener = StreamOpener {
+                OpenedAudioStream(
+                    stream = java.io.ByteArrayInputStream(realOggBytes),
+                    contentType = "application/ogg",
+                )
+            },
+            fallbackAvailable = { false },
+            fallbackBackendFactory = { fakeFallback },
+        )
+        val hlsDenied = !unifiedNoVlc.play("https://stream.example.org/live.m3u8", volume = 80, muted = false)
+        val hlsErrorMsg = unifiedNoVlc.unavailableMessage ?: ""
+        unifiedNoVlc.release()
+
+        val unifiedWithVlc = OpenAlStreamMediaBackend(
+            sinkFactory = noopSinkFactory,
+            fallbackAvailable = { true },
+            fallbackBackendFactory = { fakeFallback },
+        )
+        val hlsFallbackOk = unifiedWithVlc.play("https://stream.example.org/live.m3u8", volume = 80, muted = false) && unifiedWithVlc.isUsingFallback
+        unifiedWithVlc.stop()
+        unifiedWithVlc.release()
+        check("parcel media backend: HLS requires optional fallback, reports clear error without VLC, delegates when available",
+            hlsDenied &&
+                hlsErrorMsg.contains("VLC", ignoreCase = true) &&
+                hlsFallbackOk &&
+                fallbackPlayCount == 1 &&
+                fallbackStopCount >= 1)
+
+        // 6e. OpenAlSoundBackend.playOneShotPcm: pre-scaled gain, non-colliding ephemeral IDs, and ephemeral buffer cleanup
         var oneShotPlaying = true
         val oneShotConfigured = java.util.concurrent.CopyOnWriteArrayList<Float>()
         val oneShotDeletedBuffers = java.util.concurrent.CopyOnWriteArrayList<Int>()
@@ -36266,7 +36913,8 @@ object SelfTest {
                 kotlin.math.abs(oneShotConfigured[0] - 0.6f) < 0.01f &&
                 kotlin.math.abs(oneShotConfigured[1] - 0.25f) < 0.01f &&
                 oneShotBackend.activeCount == 0 &&
-                oneShotDeletedBuffers.size == 2 &&
+                oneShotDeletedBuffers.size == 1 &&
+                oneShotBackend.cachedBufferCount == 1 &&
                 oneShotFinished.isEmpty(),
         )
         oneShotBackend.shutdown()
@@ -36525,6 +37173,262 @@ object SelfTest {
             PcLocale.removeListener(listener)
             PcStrings.setLanguage(prevLang, "en-US")
         }
+    }
+
+    private fun runRenderOptimizationChecks() {
+        // 1. GpuTextureStore records, returns, and evicts hasAlpha alongside width;
+        //    resident GPU textures stay usable with 0 fetcher calls after pixel release.
+        val texIdAlpha = Uuid.parse("00000000-0000-0000-0000-00000000a101")!!
+        val texIdOpaque = Uuid.parse("00000000-0000-0000-0000-00000000a102")!!
+        val texIdEvictor = Uuid.parse("00000000-0000-0000-0000-00000000a103")!!
+        val texIdMissing = Uuid.parse("00000000-0000-0000-0000-00000000a104")!!
+        val store = GpuTextureStore(budgetBytes = 1000L)
+        store.beginFrame()
+        store.record(texIdAlpha, glId = 101, dataBytes = 600L, width = 256, hasAlpha = true)
+        store.record(texIdOpaque, glId = 102, dataBytes = 300L, width = 128, hasAlpha = false)
+        check(
+            "render-opt: GpuTextureStore records and returns hasAlpha alongside width",
+            store.width(texIdAlpha) == 256 && store.hasAlpha(texIdAlpha) == true &&
+                store.width(texIdOpaque) == 128 && store.hasAlpha(texIdOpaque) == false &&
+                store.hasAlpha(texIdMissing) == null,
+        )
+        store.beginFrame()
+        // Touch only texIdOpaque via hasAlpha so texIdAlpha becomes LRU eviction victim.
+        check("render-opt: GpuTextureStore.hasAlpha marks entry used this frame", store.hasAlpha(texIdOpaque) == false)
+        val evicted = store.evictFor(incomingBytes = 500L)
+        store.record(texIdEvictor, glId = 103, dataBytes = 500L, width = 64, hasAlpha = true)
+        check(
+            "render-opt: GpuTextureStore.evictFor evicts hasAlpha alongside width",
+            evicted == listOf(texIdAlpha) &&
+                store.get(texIdAlpha) == null &&
+                store.width(texIdAlpha) == null &&
+                store.hasAlpha(texIdAlpha) == null &&
+                store.hasAlpha(texIdOpaque) == false &&
+                store.hasAlpha(texIdEvictor) == true,
+        )
+        store.clear()
+        check(
+            "render-opt: GpuTextureStore.clear drops hasAlpha metadata",
+            store.hasAlpha(texIdOpaque) == null && store.hasAlpha(texIdEvictor) == null,
+        )
+
+        var reqCalls = 0
+        var peekCalls = 0
+        val texRenderer = SceneRenderer(
+            textureRequest = { reqCalls++ },
+            texturePeek = {
+                peekCalls++
+                null
+            },
+            textureUploaded = {},
+            meshRequest = { _, _ -> },
+            meshPeek = { _, _ -> null },
+            sculptRequest = { _, _ -> },
+            sculptPeek = { _, _ -> null },
+            onError = {},
+        )
+        texRenderer.recordResidentTextureForTest(texIdAlpha, glId = 77, dataBytes = 4096L, width = 64, hasAlpha = true)
+        val (resolvedGlId, resolvedAlpha) = texRenderer.resolveFaceTextureForTest(texIdAlpha)
+        val directGlId = texRenderer.resolveOrRequestGlTexture(texIdAlpha)
+        check(
+            "render-opt: resident GPU texture incurs zero textureRequest/texturePeek calls after pixel release",
+            resolvedGlId == 77 && resolvedAlpha && directGlId == 77 && reqCalls == 0 && peekCalls == 0,
+        )
+        val (missingGlId, missingAlpha) = texRenderer.resolveFaceTextureForTest(texIdMissing)
+        check(
+            "render-opt: non-resident texture still invokes textureRequest and texturePeek",
+            missingGlId == 0 && !missingAlpha && reqCalls == 1 && peekCalls == 1,
+        )
+
+        // 2. FaceGlStateCache skips duplicate VAO binds and unchanged face uniforms while tracking transitions.
+        val cache = FaceGlStateCache()
+        check(
+            "render-opt: FaceGlStateCache skips duplicate VAO binds and binds on transitions",
+            cache.needsVaoBind(10) &&
+                !cache.needsVaoBind(10) &&
+                cache.needsVaoBind(11) &&
+                !cache.needsVaoBind(11) &&
+                cache.needsVaoBind(0) &&
+                !cache.needsVaoBind(0),
+        )
+        val uniformsFirst = cache.needsColor(1f, 0.5f, 0.25f, 1f) &&
+            cache.needsFullbright(0f) &&
+            cache.needsPbrParams(0.85f, 0f, 1f) &&
+            cache.needsEmissive(0f, 0f, 0f) &&
+            cache.needsUseTex(1f) &&
+            cache.needsUvT(1f, 1f, 0f, 0f) &&
+            cache.needsUvRot(1f, 0f) &&
+            cache.needsTexUnit0(77)
+        val uniformsRepeat = !cache.needsColor(1f, 0.5f, 0.25f, 1f) &&
+            !cache.needsFullbright(0f) &&
+            !cache.needsPbrParams(0.85f, 0f, 1f) &&
+            !cache.needsEmissive(0f, 0f, 0f) &&
+            !cache.needsUseTex(1f) &&
+            !cache.needsUvT(1f, 1f, 0f, 0f) &&
+            !cache.needsUvRot(1f, 0f) &&
+            !cache.needsTexUnit0(77)
+        val uniformsChanged = cache.needsColor(0.2f, 0.5f, 0.25f, 1f) &&
+            cache.needsFullbright(1f) &&
+            cache.needsPbrParams(0.4f, 0f, 1f) &&
+            cache.needsEmissive(0.1f, 0.2f, 0.3f) &&
+            cache.needsUseTex(0f) &&
+            cache.needsUvT(2f, 1f, 0.5f, 0f) &&
+            cache.needsUvRot(0f, 1f) &&
+            cache.needsTexUnit0(88)
+        cache.invalidateUniforms()
+        val uniformsAfterInvalidate = cache.needsColor(0.2f, 0.5f, 0.25f, 1f) &&
+            cache.needsFullbright(1f) &&
+            cache.needsEmissive(0.1f, 0.2f, 0.3f) &&
+            cache.needsUseTex(0f) &&
+            cache.needsUvT(2f, 1f, 0.5f, 0f) &&
+            cache.needsUvRot(0f, 1f) &&
+            cache.needsTexUnit0(88)
+        check(
+            "render-opt: FaceGlStateCache skips unchanged face uniforms and updates on transitions/invalidation",
+            uniformsFirst && uniformsRepeat && uniformsChanged && uniformsAfterInvalidate,
+        )
+
+        // 3. Interleaved vertex packing produces exact byte strides/offsets for lit and terrain meshes,
+        //    and reusable staging buffers stay bounded by MAX_REUSABLE_UPLOAD_BUFFER_BYTES.
+        val litPos = floatArrayOf(1f, 2f, 3f, 4f, 5f, 6f)
+        val litNorm = floatArrayOf(0f, 0f, 1f, 0f, 1f, 0f)
+        val litUv = floatArrayOf(0.25f, 0.75f, 0.5f, 1f)
+        val litBuf = texRenderer.acquireMeshVertexBuffer(16)
+        val litLayout = InterleavedVertexLayout.packInto(litPos, litNorm, litUv, null, litBuf)
+        val litPackedOk = litLayout.strideBytes == 32 &&
+            litLayout.posOffsetBytes == 0 &&
+            litLayout.normOffsetBytes == 12 &&
+            litLayout.uvOffsetBytes == 24 &&
+            litLayout.compOffsetBytes == -1 &&
+            litBuf.limit() == 16 &&
+            litBuf.get(0) == 1f && litBuf.get(3) == 0f && litBuf.get(5) == 1f &&
+            litBuf.get(6) == 0.25f && litBuf.get(7) == 0.75f &&
+            litBuf.get(8) == 4f && litBuf.get(12) == 1f && litBuf.get(14) == 0.5f && litBuf.get(15) == 1f
+        check("render-opt: interleaved lit mesh layout has 32-byte stride and exact pos/norm/uv offsets", litPackedOk)
+
+        val terComp = floatArrayOf(1.5f, 2.5f)
+        val terBuf = texRenderer.acquireMeshVertexBuffer(14)
+        val terLayout = InterleavedVertexLayout.packInto(litPos, litNorm, FloatArray(0), terComp, terBuf)
+        val terPackedOk = terLayout.strideBytes == 28 &&
+            terLayout.posOffsetBytes == 0 &&
+            terLayout.normOffsetBytes == 12 &&
+            terLayout.uvOffsetBytes == -1 &&
+            terLayout.compOffsetBytes == 24 &&
+            terBuf.limit() == 14 &&
+            terBuf.get(0) == 1f && terBuf.get(5) == 1f && terBuf.get(6) == 1.5f &&
+            terBuf.get(7) == 4f && terBuf.get(11) == 1f && terBuf.get(13) == 2.5f
+        check(
+            "render-opt: interleaved terrain mesh layout has 28-byte stride and reuses FloatBuffer staging buffer",
+            terPackedOk && terBuf === litBuf,
+        )
+
+        val idxBuf1 = texRenderer.acquireMeshIndexBuffer(64)
+        val idxBuf2 = texRenderer.acquireMeshIndexBuffer(32)
+        check("render-opt: mesh index staging IntBuffer is reused across uploads", idxBuf1 === idxBuf2)
+        texRenderer.acquireMeshVertexBuffer((16 * 1024 * 1024) / 4 + 1)
+        texRenderer.acquireMeshIndexBuffer((16 * 1024 * 1024) / 4 + 1)
+        texRenderer.releaseOversizedMeshStagingBuffers()
+        check(
+            "render-opt: oversized staging buffers above 16 MiB are released after upload",
+            texRenderer.meshVertexBufferRefForTest() == null && texRenderer.meshIndexBufferRefForTest() == null,
+        )
+
+        // 4. AsyncTerrainBuilder coalesces rapid heightmap versions, builds off-thread, and stops cleanly.
+        val firstStarted = java.util.concurrent.CountDownLatch(1)
+        val releaseFirst = java.util.concurrent.CountDownLatch(1)
+        val builtVersions = java.util.Collections.synchronizedList(ArrayList<Int>())
+        val workerThreads = java.util.Collections.synchronizedSet(HashSet<String>())
+        val coalescingBuilder = AsyncTerrainBuilder { req ->
+            workerThreads += Thread.currentThread().name
+            builtVersions += req.version
+            if (req.version == 1) {
+                firstStarted.countDown()
+                releaseFirst.await(2, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            TerrainBuildResult(
+                version = req.version,
+                mesh = TerrainMeshBuilder.Mesh(FloatArray(0), FloatArray(0), FloatArray(0), IntArray(0)),
+                compositionBytes = null,
+                detailTextureIds = req.detailTextureIds,
+            )
+        }
+        try {
+            fun fakeReq(ver: Int) = TerrainBuildRequest(
+                version = ver,
+                heights = FloatArray(16),
+                size = 4,
+                stride = 2,
+                startHeights = null,
+                heightRanges = null,
+                detailTextureIds = emptyList(),
+            )
+            coalescingBuilder.submit(fakeReq(1))
+            val startedOk = firstStarted.await(2, java.util.concurrent.TimeUnit.SECONDS)
+            // Submit versions 2, 3, and 4 while version 1 is blocked; 2 and 3 must coalesce into 4.
+            coalescingBuilder.submit(fakeReq(2))
+            coalescingBuilder.submit(fakeReq(3))
+            coalescingBuilder.submit(fakeReq(4))
+            releaseFirst.countDown()
+            var latest: TerrainBuildResult? = null
+            val deadline = System.currentTimeMillis() + 3000L
+            while (System.currentTimeMillis() < deadline) {
+                val polled = coalescingBuilder.pollCompleted()
+                if (polled != null) {
+                    latest = polled
+                    if (polled.version == 4) break
+                }
+                Thread.sleep(5)
+            }
+            check(
+                "render-opt: AsyncTerrainBuilder coalesces rapid heightmap versions off the caller thread",
+                startedOk &&
+                    latest?.version == 4 &&
+                    builtVersions.contains(1) &&
+                    builtVersions.contains(4) &&
+                    !builtVersions.contains(2) &&
+                    !builtVersions.contains(3) &&
+                    workerThreads.all { it == "linkpoint-terrain-builder" },
+            )
+        } finally {
+            coalescingBuilder.shutdown()
+        }
+        check(
+            "render-opt: AsyncTerrainBuilder.shutdown stops worker cleanly and ignores post-shutdown submits",
+            coalescingBuilder.isShutdown && coalescingBuilder.pollCompleted() == null,
+        )
+
+        // 5. itemsByLocalId cache, reusable sun DoubleArray, and 500 ms lastStats throttle.
+        val o1 = SimObject(localId = 1001L, fullId = null, pcode = PCode.PRIM)
+        val o2 = SimObject(localId = 1002L, fullId = null, pcode = PCode.PRIM)
+        texRenderer.setItemsForTest(version = 10L, objs = listOf(o1, o2))
+        val mapA = texRenderer.itemsByLocalIdForTest()
+        val mapB = texRenderer.itemsByLocalIdForTest()
+        texRenderer.setItemsForTest(version = 11L, objs = listOf(o1))
+        val mapC = texRenderer.itemsByLocalIdForTest()
+        check(
+            "render-opt: itemsByLocalId map is reused when itemsVersion is unchanged and rebuilt on version bump",
+            mapA === mapB && mapA.size == 2 && mapC !== mapA && mapC.size == 1,
+        )
+
+        val sunA = texRenderer.copySunDirDouble(floatArrayOf(0.25f, 0.5f, 0.75f))
+        val sunB = texRenderer.copySunDirDouble(floatArrayOf(-0.5f, 0.25f, 0.8f))
+        check(
+            "render-opt: copySunDirDouble reuses the same 3-element DoubleArray scratch buffer",
+            sunA === sunB && sunB.size == 3 &&
+                kotlin.math.abs(sunB[0] + 0.5) < 1e-6 &&
+                kotlin.math.abs(sunB[1] - 0.25) < 1e-6 &&
+                kotlin.math.abs(sunB[2] - 0.8) < 1e-5,
+        )
+
+        val initialRefresh = texRenderer.shouldRefreshStats(1000L)
+        texRenderer.markStatsRefreshedForTest(1000L, "Region Test — 1 objects in view set")
+        check(
+            "render-opt: lastStats formatting is throttled to 500 ms intervals",
+            initialRefresh &&
+                !texRenderer.shouldRefreshStats(1016L) &&
+                !texRenderer.shouldRefreshStats(1499L) &&
+                texRenderer.shouldRefreshStats(1500L),
+        )
     }
 
     /**

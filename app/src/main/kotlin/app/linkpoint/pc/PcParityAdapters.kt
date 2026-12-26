@@ -598,7 +598,7 @@ class PcInventoryAisSessionAdapter(
                 throw e
             } catch (e: Exception) {
                 failedIds += itemId
-                errors += "${itemId}: ${e.message ?: e.javaClass.simpleName}"
+                errors += "$itemId: ${e.message ?: e.javaClass.simpleName}"
             }
         }
         return Result.success(PcBatchCopyResult(copied, failedIds, errors))
@@ -651,7 +651,7 @@ class PcInventoryAisSessionAdapter(
                 throw e
             } catch (e: Exception) {
                 failed += linkId
-                errors += "${linkId}: ${e.message ?: e.javaClass.simpleName}"
+                errors += "$linkId: ${e.message ?: e.javaClass.simpleName}"
             }
         }
         return Result.success(PcBatchDeleteResult(deleted, failed, errors))

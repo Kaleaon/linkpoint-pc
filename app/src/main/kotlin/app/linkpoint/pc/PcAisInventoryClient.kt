@@ -14,8 +14,8 @@ import kotlinx.coroutines.withContext
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
-import java.net.http.HttpResponse as JdkHttpResponse
 import java.time.Duration
+import java.net.http.HttpResponse as JdkHttpResponse
 
 /**
  * PC-side AISv3 (`InventoryAPIv3`) capability client over [Http] and [Llsd],

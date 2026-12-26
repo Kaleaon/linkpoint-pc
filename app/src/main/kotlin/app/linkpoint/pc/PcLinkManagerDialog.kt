@@ -1,6 +1,5 @@
 package app.linkpoint.pc
 
-import app.linkpoint.base.Uuid
 import app.linkpoint.core.model.InventoryItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
