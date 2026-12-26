@@ -2159,6 +2159,7 @@ class SessionWindow(
     private val connectionBanner = ConnectionBannerPanel(
         onReconnect = { reconnectSession() },
         onReturnToLogin = { logoutToLogin() },
+        onReviewOutbox = { openPostDisconnectOutboxDialog() },
     )
     private val refreshBalanceButton = JButton(PcStrings.desktop("Refresh L$"))
     // L$ payments (mirror cycle 77): the tappable balance pill — opens
@@ -2416,6 +2417,55 @@ class SessionWindow(
     private val tornOffSendControls = mutableMapOf<Uuid, Pair<JTextField, JButton>>()
     private val tornOffAnnouncers = mutableMapOf<Uuid, PcChatAnnouncer>()
     private val tornOffTranscriptStates = mutableMapOf<Uuid, IncrementalTranscriptState<Uuid>>()
+    private val tornOffAutoReplaceBinders = mutableMapOf<Uuid, PcAutoReplaceComposerBinder>()
+    private val tornOffFindBars = mutableMapOf<Uuid, PcTranscriptFindBar>()
+    private var outfitsSessionAdapterRef: PcOutfitsSessionAdapter? = null
+    private var inventoryActionsAdapterRef: PcInventoryActionsSessionAdapter? = null
+    private var outboxReconnectReviewOffered = false
+    private var autoReplaceEnabled: Boolean = AppConfig.load().autoReplaceEnabled
+    private var autoReplaceLists: List<PcAutoReplaceList> = PcAutoReplaceStore.load(gridKey, AppConfig.load().username)
+    private var sayAutoReplaceBinder: PcAutoReplaceComposerBinder? = null
+    private var imAutoReplaceBinder: PcAutoReplaceComposerBinder? = null
+    private var groupAutoReplaceBinder: PcAutoReplaceComposerBinder? = null
+    private var localFindBar: PcTranscriptFindBar? = null
+    private var imFindBar: PcTranscriptFindBar? = null
+    private var groupFindBar: PcTranscriptFindBar? = null
+    private val chatTranslationEngine = PcHttpChatTranslationEngine(
+        configProvider = {
+            val cfg = AppConfig.load()
+            PcChatTranslationConfig(
+                enabled = cfg.translationEnabled,
+                endpointUrl = cfg.translationEndpointUrl,
+                targetLanguage = cfg.translationTargetLanguage,
+                autoTranslateLocal = cfg.translationAutoLocal,
+            )
+        },
+    )
+    private val autoReplaceEnabledBox = JCheckBox(PcStrings.desktop("Enable Firestorm Auto-Replace in chat"))
+    private val autoReplaceManageButton = JButton(PcStrings.desktop("Manage Auto-Replace Lists…"))
+    private val translationEnabledBox = JCheckBox(PcStrings.desktop("Enable chat translation (HTTPS)"))
+    private val translationAutoLocalBox = JCheckBox(PcStrings.desktop("Auto-translate incoming local chat"))
+    private val translationEndpointField = PcAccessibleControls.accessibleTextField(
+        PcStrings.desktop("Translation HTTPS endpoint"),
+    ).apply { columns = 28 }
+    private val translationTargetCombo = JComboBox(PcSupportedTranslationLanguages.all.toTypedArray()).apply {
+        renderer = object : DefaultListCellRenderer() {
+            override fun getListCellRendererComponent(
+                list: JList<*>,
+                value: Any?,
+                index: Int,
+                isSelected: Boolean,
+                cellHasFocus: Boolean,
+            ): java.awt.Component {
+                val c = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
+                val lang = value as? PcChatTranslationLanguage
+                text = if (lang != null) "${lang.displayName} (${lang.code})" else ""
+                return c
+            }
+        }
+    }
+    private val translationApiKeyField = JPasswordField(20)
+    private val translationApplyButton = JButton(PcStrings.desktop("Save translation settings"))
     private val imDetachButton = JButton(PcStrings.desktop("Detach conversation"))
     private val imShareButton = JButton(PcStrings.desktop("Share item…"))
     private var adaptiveQuality: PcAdaptiveQualityController? = null
@@ -3067,16 +3117,24 @@ class SessionWindow(
         // accessible name; announcements ride on its description.
         localChatPane.accessibleContext.accessibleName = "Local chat transcript"
         attachChatLinks(localChatPane, frame)
+        val localFind = PcTranscriptFindBar(localChatPane) { onChatMessageSent() }
+        localFindBar = localFind
+        val sayBinder = createAutoReplaceBinder(sayField, isLocalChat = true)
+        sayAutoReplaceBinder = sayBinder
         val sayRow = JPanel(BorderLayout())
         sayRow.add(sayField, BorderLayout.CENTER)
         val composerButtons = JPanel()
+        composerButtons.add(sayBinder.undoChipButton)
         composerButtons.add(chatRangeCombo)
         composerButtons.add(sayButton)
         composerButtons.add(filterButton)
         sayRow.add(composerButtons, BorderLayout.EAST)
         val localTab = JPanel(BorderLayout())
+        localTab.add(localFind, BorderLayout.NORTH)
         localTab.add(JScrollPane(localChatPane), BorderLayout.CENTER)
         localTab.add(sayRow, BorderLayout.SOUTH)
+        localFind.bindCtrlF(localTab)
+        localFind.bindCtrlF(localChatPane)
 
         // ---- IM tab ----------------------------------------------------------
         conversationList.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -3110,15 +3168,27 @@ class SessionWindow(
         imTranscript.isEditable = false
         imTranscript.accessibleContext.accessibleName = "Instant message transcript"
         attachChatLinks(imTranscript, frame)
+        val imFind = PcTranscriptFindBar(imTranscript)
+        imFindBar = imFind
+        val imBinder = createAutoReplaceBinder(imField, isLocalChat = false)
+        imAutoReplaceBinder = imBinder
         val imSendRow = JPanel(BorderLayout())
         imSendRow.add(imField, BorderLayout.CENTER)
-        imSendRow.add(imSendButton, BorderLayout.EAST)
+        val imSendEast = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0)).apply {
+            isOpaque = false
+            add(imBinder.undoChipButton)
+            add(imSendButton)
+        }
+        imSendRow.add(imSendEast, BorderLayout.EAST)
         val imSouth = JPanel(BorderLayout())
         imSouth.add(imTypingLabel, BorderLayout.NORTH)
         imSouth.add(imSendRow, BorderLayout.SOUTH)
         val imRight = JPanel(BorderLayout())
+        imRight.add(imFind, BorderLayout.NORTH)
         imRight.add(JScrollPane(imTranscript), BorderLayout.CENTER)
         imRight.add(imSouth, BorderLayout.SOUTH)
+        imFind.bindCtrlF(imRight)
+        imFind.bindCtrlF(imTranscript)
         val newImRow = JPanel(BorderLayout())
         newImRow.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Avatar UUID: "), newImField), BorderLayout.WEST)
         newImRow.add(newImField, BorderLayout.CENTER)
@@ -3508,19 +3578,31 @@ class SessionWindow(
         groupTranscript.isEditable = false
         groupTranscript.accessibleContext.accessibleName = "Group chat transcript"
         attachChatLinks(groupTranscript, frame)
+        val groupFind = PcTranscriptFindBar(groupTranscript)
+        groupFindBar = groupFind
+        val groupBinder = createAutoReplaceBinder(groupChatField, isLocalChat = false)
+        groupAutoReplaceBinder = groupBinder
         val groupButtons = JPanel(FlowLayout(FlowLayout.LEFT))
         groupButtons.add(groupOpenButton)
         groupButtons.add(groupLeaveButton)
         groupButtons.add(groupSnoozeButton)
         val groupSendRow = JPanel(BorderLayout())
         groupSendRow.add(groupChatField, BorderLayout.CENTER)
-        groupSendRow.add(groupChatSendButton, BorderLayout.EAST)
+        val groupSendEast = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0)).apply {
+            isOpaque = false
+            add(groupBinder.undoChipButton)
+            add(groupChatSendButton)
+        }
+        groupSendRow.add(groupSendEast, BorderLayout.EAST)
         val groupRight = JPanel(BorderLayout())
+        groupRight.add(groupFind, BorderLayout.NORTH)
         groupRight.add(JScrollPane(groupTranscript), BorderLayout.CENTER)
         val groupRightSouth = JPanel(BorderLayout())
         groupRightSouth.add(groupButtons, BorderLayout.NORTH)
         groupRightSouth.add(groupSendRow, BorderLayout.SOUTH)
         groupRight.add(groupRightSouth, BorderLayout.SOUTH)
+        groupFind.bindCtrlF(groupRight)
+        groupFind.bindCtrlF(groupTranscript)
         val groupTagRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
         groupTagRow.add(groupActivateButton)
         groupTagRow.add(groupClearTagButton)
@@ -3730,9 +3812,11 @@ class SessionWindow(
         soundPreviewController = localSoundPreview
         val outfitsReconciler = PcAttachmentStateReconciler()
         val outfitsAdapter = PcOutfitsSessionAdapter(session, outfitsReconciler)
+        outfitsSessionAdapterRef = outfitsAdapter
         val appearanceAdapter = PcAppearanceSessionAdapter(session)
         val bomAdapter = PcBomSessionAdapter(session)
         val inventoryActionsAdapter = PcInventoryActionsSessionAdapter(session, outfitsAdapter, http)
+        inventoryActionsAdapterRef = inventoryActionsAdapter
         val shareAdapter = PcShareSessionAdapter(session)
         shareSessionAdapter = shareAdapter
 
@@ -4775,6 +4859,108 @@ class SessionWindow(
             addNote("Rules are edited in the MESSAGE RULES floater (FILTER beside the composer); the filter log is its tab. CmdLine words are the 20 v1 words — deferred words (rezplat, /media, /music, /zoffset, trkpos, take/package) fall through to chat.")
         }
 
+        // ---- Chat and Privacy: Firestorm Auto-Replace ----
+        autoReplaceEnabledBox.isSelected = autoReplaceEnabled
+        autoReplaceEnabledBox.addActionListener {
+            autoReplaceEnabled = autoReplaceEnabledBox.isSelected
+            val cfg = AppConfig.load()
+            cfg.copy(autoReplaceEnabled = autoReplaceEnabled).save()
+            statusLabel.text = if (autoReplaceEnabled) {
+                PcStrings.desktop("Auto-Replace enabled.")
+            } else {
+                PcStrings.desktop("Auto-Replace disabled.")
+            }
+        }
+        autoReplaceManageButton.addActionListener {
+            val cfg = AppConfig.load()
+            PcAutoReplaceDialog(
+                owner = frame,
+                initialEnabled = autoReplaceEnabled,
+                initialLists = autoReplaceLists,
+                onSave = { enabled, updatedLists ->
+                    autoReplaceEnabled = enabled
+                    autoReplaceLists = updatedLists
+                    autoReplaceEnabledBox.isSelected = enabled
+                    cfg.copy(autoReplaceEnabled = enabled).save()
+                    PcAutoReplaceStore.save(updatedLists, gridKey, cfg.username)
+                    statusLabel.text = PcStrings.desktop("Saved Auto-Replace lists.")
+                },
+            ).isVisible = true
+        }
+        preferenceSections += buildPreferenceSection(
+            id = "auto_replace",
+            category = PcPreferenceCategory.CHAT_PRIVACY,
+            title = PcStrings.desktop("Auto-Replace (Firestorm)"),
+            keywords = listOf("autoreplace", "auto-replace", "firestorm", "shortcut", "shorthand", "xml", "llsd", "undo"),
+        ) {
+            addRow(autoReplaceEnabledBox)
+            addRow(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(autoReplaceManageButton) })
+            addNote(PcStrings.desktop("Expands keywords at word boundaries and on send in Local, IM, Group, and detached IM windows. Press Ctrl+Z or click Undo to revert; never alters /lua, /N, /me, or CmdLine commands."))
+        }
+
+        // ---- Chat and Privacy: Bounded HTTPS Chat Translation ----
+        val transCfg = AppConfig.load()
+        translationEnabledBox.isSelected = transCfg.translationEnabled
+        translationAutoLocalBox.isSelected = transCfg.translationAutoLocal
+        translationEndpointField.text = transCfg.translationEndpointUrl
+        val selectedLangIdx = PcSupportedTranslationLanguages.all.indexOfFirst {
+            it.code.equals(transCfg.translationTargetLanguage, ignoreCase = true)
+        }
+        if (selectedLangIdx >= 0) translationTargetCombo.selectedIndex = selectedLangIdx
+        translationApiKeyField.text = PcHttpChatTranslationEngine.loadStoredApiKey().orEmpty()
+        val transEndpointRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("HTTPS endpoint:")))
+            add(translationEndpointField)
+        }
+        val transTargetRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("Target language:")))
+            add(translationTargetCombo)
+        }
+        val transKeyRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("API key (optional):")))
+            add(translationApiKeyField)
+        }
+        translationApplyButton.addActionListener {
+            val endpoint = translationEndpointField.text.trim()
+            if (translationEnabledBox.isSelected && endpoint.isNotEmpty() && !endpoint.startsWith("https://", ignoreCase = true)) {
+                statusLabel.text = PcStrings.desktop("Translation endpoint must start with https://.")
+                return@addActionListener
+            }
+            val selectedLang = (translationTargetCombo.selectedItem as? PcChatTranslationLanguage)?.code ?: "en"
+            val currentCfg = AppConfig.load()
+            currentCfg.copy(
+                translationEnabled = translationEnabledBox.isSelected,
+                translationAutoLocal = translationAutoLocalBox.isSelected,
+                translationEndpointUrl = endpoint,
+                translationTargetLanguage = selectedLang,
+            ).save()
+            val keyChars = translationApiKeyField.password
+            val keyStr = String(keyChars).trim()
+            keyChars.fill('\u0000')
+            if (keyStr.isEmpty()) {
+                PcHttpChatTranslationEngine.saveStoredApiKey("")
+            } else if (!PcHttpChatTranslationEngine.saveStoredApiKey(keyStr)) {
+                statusLabel.text = PcStrings.desktop("Saved translation settings (API key storage requires Windows DPAPI).")
+                return@addActionListener
+            }
+            chatTranslationEngine.clearCache()
+            statusLabel.text = PcStrings.desktop("Saved chat translation settings.")
+        }
+        preferenceSections += buildPreferenceSection(
+            id = "chat_translation",
+            category = PcPreferenceCategory.CHAT_PRIVACY,
+            title = PcStrings.desktop("Chat translation"),
+            keywords = listOf("translate", "translation", "language", "https", "libretranslate", "local", "im"),
+        ) {
+            addRow(translationEnabledBox)
+            addRow(translationAutoLocalBox)
+            addRow(transEndpointRow)
+            addRow(transTargetRow)
+            addRow(transKeyRow)
+            addRow(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(translationApplyButton) })
+            addNote(PcStrings.desktop("Right-click any chat message to translate on demand. Translation responses are size-bounded over HTTPS and cached only in memory until disconnect."))
+        }
+
         // ---- Chat and Privacy: Recording consent (U-67, mirror cycle 22) ----
         val recordingPrefs = AppConfig.load()
         recordingConsentBox.isSelected = toggleFromConsent(
@@ -5377,6 +5563,7 @@ class SessionWindow(
                 }
             },
             onStatus = { msg -> statusLabel.text = msg },
+            onSyncOutbox = { scope, approvedIds, onDone -> syncOfflineOutbox(scope, approvedIds, onDone) },
         )
         val gridConsolePanel = PcInfoPanel {
             val cfg = AppConfig.load()
@@ -5793,7 +5980,12 @@ class SessionWindow(
         frame.add(dockedWindow?.dockedRoot ?: tabs, BorderLayout.CENTER)
         // Lightweight toast overlay in POPUP_LAYER of dockedRoot or frame.layeredPane;
         // never re-parents or resizes the heavyweight 3D canvas.
-        val toastOverlay = PcAlertToastOverlay(onToastClick = { event -> handleAlertToastClick(event) })
+        val toastOverlay = PcAlertToastOverlay(
+            onToastClick = { event -> handleAlertToastClick(event) },
+            onQuickReply = { target, text -> handleAlertQuickReply(target, text) },
+            onFocusReturn = { onChatMessageSent() },
+            onTextInputFocusChanged = { focused -> view3d?.setTextInputFocused(focused) },
+        )
         alertToastOverlay = toastOverlay
         val liveDocked = dockedWindow
         if (liveDocked != null) {
@@ -6798,6 +6990,7 @@ class SessionWindow(
         alertToastOverlay = null
         alertChimePlayer.close()
         alertCoordinator.reset()
+        chatTranslationEngine.clearCache()
         stopAudio()
         // U-67 (T17): the session flag is cleared with the session.
         // The store key persists — the next login re-pushes it.
@@ -7103,6 +7296,17 @@ class SessionWindow(
                     // ONLINE (same session-local rule as the chat log).
                     if (state == ConnectionState.DISCONNECTED) pcPresenceHost?.onDisconnected()
                     if (state == ConnectionState.DISCONNECTED) parcelMusicPlayer?.stop()
+                    if (state == ConnectionState.DISCONNECTED) {
+                        chatTranslationEngine.clearCache()
+                        outboxReconnectReviewOffered = false
+                    }
+                    if (state == ConnectionState.CONNECTED && !outboxReconnectReviewOffered) {
+                        val scope = currentAccountOutboxScope()
+                        if (PcOfflineOutboxStore.shared.hasPendingItems(scope)) {
+                            outboxReconnectReviewOffered = true
+                            openReconnectOutboxReviewDialog()
+                        }
+                    }
                     if (disconnectDialogGate.onConnectionState(state)) {
                         showDisconnectDialog("Connection to the region was lost.")
                     }
@@ -7244,6 +7448,7 @@ class SessionWindow(
                         presenceStatus = pcPresenceHost?.status ?: PcPresenceStatus.ONLINE,
                         windowFocused = frame.isFocused,
                         nowMs = System.currentTimeMillis(),
+                        canShowNames = rlvaAdapter.canShowNames(),
                     )
                     val groupedOneToOne = groupedOneToOneImConversations(snapshot, groupIds)
                     updateConversationList(groupedOneToOne)
@@ -7512,7 +7717,11 @@ class SessionWindow(
                 }
                 appendLocalLine(parts.body, attrs)
             }
+            if (entry.kind == ChatKind.LOCAL && !entry.outgoing) {
+                maybeAutoTranslateLocalEntry(displayEntry)
+            }
         }
+        localFindBar?.refreshIfVisible()
     }
 
     // ---- IM conversations --------------------------------------------------------
@@ -7860,6 +8069,7 @@ class SessionWindow(
                     }
                 }
             }
+            imFindBar?.refreshIfVisible()
         }
     }
 
@@ -7891,6 +8101,8 @@ class SessionWindow(
         val field = PcAccessibleControls.accessibleTextField("Instant message to $name")
         val win = JFrame("Linkpoint — IM with $name")
         attachChatLinks(pane, win)
+        val findBar = PcTranscriptFindBar(pane)
+        val binder = createAutoReplaceBinder(field, isLocalChat = false)
         val send = JButton(PcStrings.base("common.send"))
         val initiallyConnected = session.state.value == ConnectionState.CONNECTED
         field.isEnabled = initiallyConnected
@@ -7899,7 +8111,7 @@ class SessionWindow(
             if (session.state.value != ConnectionState.CONNECTED) {
                 statusLabel.text = "Not connected to the region."
             } else {
-                val text = field.text
+                val text = binder.expandBeforeSend(field.text)
                 if (text.isNotBlank()) {
                     try {
                         session.sendInstantMessage(partner, text)
@@ -7915,10 +8127,18 @@ class SessionWindow(
         field.addActionListener { sendAction() }
         val south = JPanel(BorderLayout())
         south.add(field, BorderLayout.CENTER)
-        south.add(send, BorderLayout.EAST)
+        val southEast = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0)).apply {
+            isOpaque = false
+            add(binder.undoChipButton)
+            add(send)
+        }
+        south.add(southEast, BorderLayout.EAST)
         win.defaultCloseOperation = JFrame.DISPOSE_ON_CLOSE
+        win.contentPane.add(findBar, BorderLayout.NORTH)
         win.contentPane.add(JScrollPane(pane), BorderLayout.CENTER)
         win.contentPane.add(south, BorderLayout.SOUTH)
+        findBar.bindCtrlF(win.rootPane)
+        findBar.bindCtrlF(pane)
         val imScale = PcUiFontScale.currentScale.multiplier
         win.setSize((420 * imScale).toInt(), (480 * imScale).toInt())
         PcUiFontScale.clampWindowToScreen(win)
@@ -7930,12 +8150,16 @@ class SessionWindow(
                 tornOffSendControls.remove(partner)
                 tornOffAnnouncers.remove(partner)?.stop()
                 tornOffTranscriptStates.remove(partner)
+                tornOffAutoReplaceBinders.remove(partner)
+                tornOffFindBars.remove(partner)
             }
         })
         tornOffFrames[partner] = win
         tornOffPanes[partner] = pane
         tornOffSendControls[partner] = field to send
         tornOffAnnouncers[partner] = paneAnnouncer
+        tornOffAutoReplaceBinders[partner] = binder
+        tornOffFindBars[partner] = findBar
         win.isVisible = true
         renderTornOffTranscripts()
     }
@@ -7967,6 +8191,7 @@ class SessionWindow(
                         pane.caretPosition = doc.length
                     }
                 }
+                tornOffFindBars[partner]?.refreshIfVisible()
             }
         }
     }
@@ -9094,8 +9319,12 @@ class SessionWindow(
             wrapStyleWord = true
             border = BorderFactory.createEmptyBorder(8, 8, 8, 8)
         }
+        val outboxButton = JButton(PcStrings.desktop("Queue Offline Actions…"))
         val relogButton = JButton(PcStrings.desktop("Relog"))
         val dismissButton = JButton(PcStrings.desktop("Dismiss"))
+        outboxButton.addActionListener {
+            openPostDisconnectOutboxDialog(dialog)
+        }
         relogButton.addActionListener {
             dialog.dispose()
             logoutToLogin()
@@ -9110,6 +9339,7 @@ class SessionWindow(
             }
         })
         val buttons = JPanel(FlowLayout(FlowLayout.RIGHT)).apply {
+            add(outboxButton)
             add(relogButton)
             add(dismissButton)
         }
@@ -9830,7 +10060,242 @@ class SessionWindow(
                     statusLabel.text = "Could not copy SLurl to clipboard."
                 }
             },
+            onExtraContextMenu = { menu, event ->
+                val translateItem = JMenuItem(PcStrings.desktop("Translate message"))
+                translateItem.addActionListener {
+                    val sample = extractLineOrSelection(pane, event.point)
+                    if (sample.isBlank()) {
+                        statusLabel.text = PcStrings.desktop("No message text selected to translate.")
+                    } else {
+                        translateChatSnippetOnDemand(sample, parent)
+                    }
+                }
+                val findItem = JMenuItem(PcStrings.desktop("Find in chat (Ctrl+F)"))
+                findItem.addActionListener {
+                    findBarForPane(pane)?.openAndFocus()
+                }
+                menu.add(translateItem)
+                menu.add(findItem)
+            },
         )
+    }
+
+    private fun createAutoReplaceBinder(field: JTextField, isLocalChat: Boolean): PcAutoReplaceComposerBinder =
+        PcAutoReplaceComposerBinder(
+            field = field,
+            isLocalChat = isLocalChat,
+            enabledProvider = { autoReplaceEnabled },
+            listsProvider = { autoReplaceLists },
+            macroPrefixProvider = { session.macroSettings.value.commandPrefix },
+            commandLineEnabledProvider = { cmdLineBox.isSelected },
+            isViewerCommandInput = { raw ->
+                val trimmed = raw.trim()
+                trimmed.startsWith("/") && !trimmed.startsWith("/me ", ignoreCase = true)
+            },
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+
+    private fun currentAccountKey(): PcOfflineAccountKey {
+        val cfg = AppConfig.load()
+        return PcOfflineAccountKey(
+            gridKey = gridKey,
+            gridLabel = gridKey,
+            accountName = cfg.username.ifBlank { loginResult.fullName },
+        )
+    }
+
+    private fun currentAccountOutboxScope(): String {
+        val key = currentAccountKey()
+        return PcOfflineOutboxStore.canonicalScope(key.gridKey, key.accountName)
+    }
+
+    private fun openPostDisconnectOutboxDialog(owner: java.awt.Window = frame) {
+        val key = currentAccountKey()
+        val cachedOutfits: List<PcOfflineOutfit> = runCatching {
+            PcOfflineOutfitStore().load(key.gridKey, key.accountName)
+        }.getOrDefault(emptyList())
+        PcPostDisconnectOutboxDialog.show(
+            owner = owner,
+            account = key,
+            outfits = cachedOutfits,
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+    }
+
+    private fun openReconnectOutboxReviewDialog() {
+        val key = currentAccountKey()
+        PcReconnectOutboxReviewDialog.show(
+            owner = frame,
+            account = key,
+            onSyncApproved = { scope, approvedIds, onDone -> syncOfflineOutbox(scope, approvedIds, onDone) },
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+    }
+
+    private fun syncOfflineOutbox(
+        accountScope: String,
+        approvedIds: Set<String>,
+        onDone: (PcOfflineOutboxSyncReport) -> Unit,
+    ) {
+        val activeScope = currentAccountOutboxScope()
+        val gateway = object : PcOfflineOutboxSyncGateway {
+            override fun isConnected(): Boolean = session.state.value == ConnectionState.CONNECTED
+
+            override fun currentAccountScope(): String = activeScope
+
+            override suspend fun sendInstantMessage(peerId: Uuid, messageBody: String, peerDisplayName: String) {
+                check(session.state.value == ConnectionState.CONNECTED) { "Not connected." }
+                session.sendInstantMessage(peerId, messageBody)
+            }
+
+            override suspend fun createNotecard(title: String, description: String, bodyText: String): Result<Uuid> {
+                val invAdapter = inventoryActionsAdapterRef
+                    ?: return Result.failure(IllegalStateException("Inventory adapter not initialized."))
+                val inv = session.inventory.value
+                val folderId = inv.folders.values.firstOrNull {
+                    it.name.equals("Notecards", ignoreCase = true)
+                }?.id ?: inv.rootId
+                    ?: return Result.failure(IllegalStateException("Inventory root folder not loaded yet."))
+                return invAdapter.createNotecard(
+                    folderId = folderId,
+                    name = title,
+                    body = bodyText,
+                )
+            }
+
+            override suspend fun wearOutfitFolder(folderId: Uuid, replace: Boolean): Result<String> {
+                val outfits = outfitsSessionAdapterRef
+                    ?: return Result.failure(IllegalStateException("Outfits adapter not initialized."))
+                return outfits.wearOutfit(folderId = folderId, replace = replace)
+            }
+        }
+        val coordinator = PcOfflineOutboxSyncCoordinator(PcOfflineOutboxStore.shared, gateway)
+        sessionScope.launch {
+            val report = coordinator.syncApproved(
+                accountScope = accountScope,
+                approvedIds = approvedIds,
+            )
+            SwingUtilities.invokeLater {
+                onDone(report)
+            }
+        }
+    }
+
+    private fun handleAlertQuickReply(target: PcAlertTarget, rawText: String): Boolean {
+        if (session.state.value != ConnectionState.CONNECTED) {
+            statusLabel.text = PcStrings.desktop("Not connected to the region.")
+            return false
+        }
+        val text = PcChatAutoReplaceEngine.expandFinalWordOnSend(
+            text = rawText,
+            lists = if (autoReplaceEnabled) autoReplaceLists else emptyList(),
+            isLocalChat = false,
+            commandLineEnabled = false,
+        ).trim()
+        if (text.isEmpty()) return false
+        return when (target) {
+            is PcAlertTarget.Im -> runCatching {
+                session.sendInstantMessage(target.partnerId, text)
+                statusLabel.text = PcStrings.desktop("Quick reply sent.")
+                true
+            }.getOrElse { e ->
+                AppLog.error("Quick reply IM failed", e)
+                statusLabel.text = PcStrings.desktop("Could not send quick reply.")
+                false
+            }
+            is PcAlertTarget.Group -> runCatching {
+                if (target.groupId !in openGroups) {
+                    session.openGroupChat(target.groupId)
+                    openGroups += target.groupId
+                }
+                session.sendGroupChat(target.groupId, text)
+                statusLabel.text = PcStrings.desktop("Quick reply sent to group.")
+                true
+            }.getOrElse { e ->
+                AppLog.error("Quick reply group chat failed", e)
+                statusLabel.text = PcStrings.desktop("Could not send group quick reply.")
+                false
+            }
+            else -> false
+        }
+    }
+
+    private fun findBarForPane(pane: JTextPane): PcTranscriptFindBar? = when (pane) {
+        localChatPane -> localFindBar
+        imTranscript -> imFindBar
+        groupTranscript -> groupFindBar
+        else -> tornOffPanes.entries.firstOrNull { it.value === pane }?.key?.let { tornOffFindBars[it] }
+    }
+
+    private fun extractLineOrSelection(pane: JTextPane, point: java.awt.Point): String {
+        val selected = pane.selectedText?.trim()
+        if (!selected.isNullOrEmpty()) return selected
+        val doc = pane.document
+        val full = runCatching { doc.getText(0, doc.length) }.getOrDefault("")
+        if (full.isEmpty()) return ""
+        val offset = runCatching { pane.viewToModel2D(point) }.getOrDefault(-1).coerceIn(0, full.length)
+        val lineStart = full.lastIndexOf('\n', (offset - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
+        val lineEnd = full.indexOf('\n', offset).let { if (it < 0) full.length else it }
+        val rawLine = full.substring(lineStart, lineEnd).trim()
+        val colonIdx = rawLine.indexOf(": ")
+        return if (colonIdx >= 0 && colonIdx + 2 < rawLine.length) rawLine.substring(colonIdx + 2).trim() else rawLine
+    }
+
+    private fun translateChatSnippetOnDemand(snippet: String, parent: java.awt.Component?) {
+        val cfg = AppConfig.load()
+        if (!cfg.translationEnabled || cfg.translationEndpointUrl.isBlank()) {
+            statusLabel.text = PcStrings.desktop("Configure an HTTPS translation endpoint in Preferences → Chat & Privacy first.")
+            return
+        }
+        statusLabel.text = PcStrings.desktop("Translating message…")
+        sessionScope.launch {
+            val res = chatTranslationEngine.translate(
+                text = snippet,
+                targetLanguage = cfg.translationTargetLanguage,
+            )
+            SwingUtilities.invokeLater {
+                when (res) {
+                    is PcTranslationResult.Translated -> {
+                        val header = "[${res.sourceLanguage} → ${res.targetLanguage}]"
+                        statusLabel.text = "$header ${res.translatedText.take(120)}"
+                        JOptionPane.showMessageDialog(
+                            parent ?: frame,
+                            "$header\n${res.translatedText}",
+                            PcStrings.desktop("Translated Message"),
+                            JOptionPane.INFORMATION_MESSAGE,
+                        )
+                    }
+                    is PcTranslationResult.Skipped -> {
+                        statusLabel.text = PcStrings.desktopFmt("Translation skipped ({0}).", res.reason.name.lowercase())
+                    }
+                    is PcTranslationResult.Error -> {
+                        statusLabel.text = PcStrings.desktopFmt("Translation failed: {0}", res.message)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun maybeAutoTranslateLocalEntry(entry: ChatEntry) {
+        val cfg = AppConfig.load()
+        if (!cfg.translationEnabled || !cfg.translationAutoLocal || cfg.translationEndpointUrl.isBlank()) return
+        val body = entry.text.trim()
+        if (body.isEmpty()) return
+        sessionScope.launch {
+            val res = chatTranslationEngine.translate(
+                text = body,
+                targetLanguage = cfg.translationTargetLanguage,
+            )
+            if (res is PcTranslationResult.Translated) {
+                SwingUtilities.invokeLater {
+                    appendLocalLine(
+                        "  [${res.sourceLanguage}→${res.targetLanguage}] ${entry.fromName}: ${res.translatedText}",
+                        systemAttrs(),
+                    )
+                    localFindBar?.refreshIfVisible()
+                }
+            }
+        }
     }
 
     private fun say(rangeOverride: LocalChatRange? = null) {
@@ -9839,7 +10304,7 @@ class SessionWindow(
             statusLabel.text = "Not connected to the region."
             return
         }
-        val text = sayField.text
+        val text = sayAutoReplaceBinder?.expandBeforeSend(sayField.text) ?: sayField.text
         val effectiveRange = rangeOverride ?: selectedChatRange()
         val dispatch = LocalChatComposer.parse(
             rawText = text,
@@ -9935,7 +10400,7 @@ class SessionWindow(
             return
         }
         val partner = selectedPartner
-        val text = imField.text
+        val text = imAutoReplaceBinder?.expandBeforeSend(imField.text) ?: imField.text
         if (partner == null) {
             statusLabel.text = "Pick or open a conversation first."
             return
@@ -9960,7 +10425,7 @@ class SessionWindow(
             return
         }
         val group = selectedGroup
-        val text = groupChatField.text
+        val text = groupAutoReplaceBinder?.expandBeforeSend(groupChatField.text) ?: groupChatField.text
         if (group == null) {
             statusLabel.text = "Pick a group first."
             return
@@ -10167,6 +10632,7 @@ class SessionWindow(
                     }
                 }
             }
+            groupFindBar?.refreshIfVisible()
         }
     }
 

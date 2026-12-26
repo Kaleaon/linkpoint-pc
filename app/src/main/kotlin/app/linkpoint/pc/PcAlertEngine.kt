@@ -80,6 +80,8 @@ data class PcAlertEvent(
     val body: String,
     val target: PcAlertTarget,
     val timestampMs: Long,
+    val coalesceKey: String = PcQuickReplyToastStateMachine.defaultCoalesceKey(target),
+    val rawPeerName: String? = null,
 )
 
 /** Concrete delivery actions after applying toggles, BUSY suppression, and rate limits. */
@@ -179,6 +181,7 @@ class PcAlertCoordinator(
         presenceStatus: PcPresenceStatus,
         windowFocused: Boolean,
         nowMs: Long,
+        canShowNames: Boolean = true,
     ): List<PcAlertDispatch> {
         if (!chatSeeded) {
             chatSeeded = true
@@ -203,14 +206,17 @@ class PcAlertCoordinator(
                     groupUnreadById[sid] = (groupUnreadById[sid] ?: 0) + 1
                 }
                 val groupName = groupNames[sid]?.takeIf { it.isNotBlank() } ?: "Group chat"
-                val senderName = e.fromName.ifBlank { "Resident" }
+                val rawSenderName = e.fromName.ifBlank { "Resident" }
+                val displaySender = PcRlvaUiGates.displayResidentName(rawSenderName, canShowNames = canShowNames)
                 val snippet = e.text.trim().take(140)
                 val event = PcAlertEvent(
                     category = PcAlertCategory.GROUP,
                     title = groupName,
-                    body = "$senderName: $snippet",
+                    body = "$displaySender: $snippet",
                     target = PcAlertTarget.Group(sid),
                     timestampMs = nowMs,
+                    coalesceKey = "group:$sid",
+                    rawPeerName = rawSenderName,
                 )
                 evaluateDispatch(event, prefs, presenceStatus, windowFocused, nowMs)?.let { dispatches += it }
             } else if (senderId != null) {
@@ -222,14 +228,17 @@ class PcAlertCoordinator(
                 // If the resident is already focused on this exact conversation in a focused window,
                 // skip redundant toast/chime/flash noise.
                 if (windowFocused && activeImPartnerId == senderId) continue
-                val senderName = e.fromName.ifBlank { senderId.toString() }
+                val rawSenderName = e.fromName.ifBlank { senderId.toString() }
+                val displayTitle = PcRlvaUiGates.displayResidentName(rawSenderName, canShowNames = canShowNames)
                 val snippet = e.text.trim().take(140)
                 val event = PcAlertEvent(
                     category = PcAlertCategory.IM,
-                    title = senderName,
+                    title = displayTitle,
                     body = snippet.ifEmpty { "(empty message)" },
                     target = PcAlertTarget.Im(senderId),
                     timestampMs = nowMs,
+                    coalesceKey = "im:$senderId",
+                    rawPeerName = rawSenderName,
                 )
                 evaluateDispatch(event, prefs, presenceStatus, windowFocused, nowMs)?.let { dispatches += it }
             }

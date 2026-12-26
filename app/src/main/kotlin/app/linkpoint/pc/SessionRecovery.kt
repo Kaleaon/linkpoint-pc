@@ -350,8 +350,10 @@ fun format3dDiagnostics(
 class ConnectionBannerPanel(
     private val onReconnect: () -> Unit,
     private val onReturnToLogin: () -> Unit,
+    private val onReviewOutbox: (() -> Unit)? = null,
 ) : JPanel(BorderLayout(12, 0)) {
     val reasonLabel = JLabel("")
+    val outboxButton = JButton(PcStrings.desktop("Offline Outbox…"))
     val reconnectButton = JButton(PcStrings.desktop("Reconnect"))
     val returnToLoginButton = JButton(PcStrings.desktop("Return to Login"))
 
@@ -367,12 +369,16 @@ class ConnectionBannerPanel(
         reasonLabel.accessibleContext.accessibleName = "Connection status alert"
         val actions = JPanel(FlowLayout(FlowLayout.RIGHT, 8, 0)).apply {
             isOpaque = false
+            if (onReviewOutbox != null) {
+                add(outboxButton)
+            }
             add(reconnectButton)
             add(returnToLoginButton)
         }
         add(reasonLabel, BorderLayout.CENTER)
         add(actions, BorderLayout.EAST)
 
+        outboxButton.addActionListener { onReviewOutbox?.invoke() }
         reconnectButton.addActionListener { onReconnect() }
         returnToLoginButton.addActionListener { onReturnToLogin() }
         isVisible = false

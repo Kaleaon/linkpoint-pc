@@ -66,6 +66,7 @@ enum class PcOfflineHubTab {
     CHAT_LOGS,
     LANDMARKS,
     OUTFITS,
+    OUTBOX,
 }
 
 data class PcOfflineConnectHandoffRequest(
