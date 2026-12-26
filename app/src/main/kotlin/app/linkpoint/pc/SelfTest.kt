@@ -34795,6 +34795,57 @@ object SelfTest {
                 oggStreamPlayer.activeWorkerCount == 0)
         oggStreamPlayer.shutdown()
 
+        // Real MP3 stream decoding end-to-end via JLayer and unified StreamOutput helper
+        val mp3FrameSize = 417 // MPEG-1 Layer III, 128 kbps, 44.1 kHz, stereo, no padding
+        val mp3Bytes = ByteArray(mp3FrameSize * 4)
+        for (f in 0 until 4) {
+            val base = f * mp3FrameSize
+            mp3Bytes[base] = 0xFF.toByte()
+            mp3Bytes[base + 1] = 0xFB.toByte()
+            mp3Bytes[base + 2] = 0x90.toByte()
+            mp3Bytes[base + 3] = 0x00.toByte()
+        }
+        val mp3BytesWritten = java.util.concurrent.atomic.AtomicInteger(0)
+        val mp3OpenedRates = java.util.concurrent.CopyOnWriteArrayList<Float>()
+        val mp3States = java.util.concurrent.CopyOnWriteArrayList<ParcelMusicState>()
+        val mp3StreamPlayer = ParcelMusicPlayer(
+            lineFactory = LineFactory { fmt, _ ->
+                mp3OpenedRates += fmt.sampleRate
+                object : PcmLine {
+                    override fun write(bytes: ByteArray, off: Int, len: Int): Int {
+                        mp3BytesWritten.addAndGet(len)
+                        return len
+                    }
+                    override fun drain() {}
+                    override fun stop() {}
+                    override fun close() {}
+                }
+            },
+            streamOpener = StreamOpener {
+                OpenedAudioStream(
+                    stream = java.io.ByteArrayInputStream(mp3Bytes),
+                    contentType = "audio/mpeg",
+                    stationName = "Linkpoint MP3 Radio",
+                )
+            },
+            sleepFn = {},
+        )
+        mp3StreamPlayer.onStateChanged = { snap -> mp3States += snap.state }
+        mp3StreamPlayer.setGain(0.5f)
+        mp3StreamPlayer.play("https://radio.example.org/live.mp3")
+        val mp3Deadline = System.currentTimeMillis() + 3_000
+        while (mp3StreamPlayer.activeWorkerCount > 0 && System.currentTimeMillis() < mp3Deadline) {
+            Thread.sleep(10)
+        }
+        check(
+            "parcel music: decodes MP3 stream via JLayer to PcmLine and enters PLAYING",
+            mp3BytesWritten.get() > 1_000 &&
+                mp3OpenedRates.any { kotlin.math.abs(it - 44100f) < 1f } &&
+                mp3States.contains(ParcelMusicState.PLAYING) &&
+                mp3StreamPlayer.activeWorkerCount == 0,
+        )
+        mp3StreamPlayer.shutdown()
+
         // 6. OpenAlSoundBackend category gain routing (AMBIENT vs SOUNDS vs UI + live refresh)
         val configuredGains = java.util.concurrent.CopyOnWriteArrayList<Float>()
         val updatedGains = java.util.concurrent.CopyOnWriteArrayList<Float>()
@@ -34854,6 +34905,65 @@ object SelfTest {
                 updatedGains.isNotEmpty() &&
                 kotlin.math.abs(updatedGains.first() - 0.2f) < 0.01f)
         catBackend.shutdown()
+
+        // 6b. OpenAlSoundBackend.playOneShotPcm: pre-scaled gain, non-colliding ephemeral IDs, and buffer cleanup
+        var oneShotPlaying = true
+        val oneShotConfigured = java.util.concurrent.CopyOnWriteArrayList<Float>()
+        val oneShotDeletedBuffers = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val oneShotFinished = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val fakeOneShotAl = object : OpenAlApi {
+            private var nextId = 1
+            override fun enumerateOutputDevices(): List<String> = listOf("FakeDevice")
+            override fun openDevice(deviceName: String?): Long = 1L
+            override fun createContext(device: Long): Long = 2L
+            override fun makeContextCurrent(device: Long, context: Long): Boolean = true
+            override fun destroyContext(context: Long) {}
+            override fun closeDevice(device: Long) {}
+            override fun genBuffer(): Int = nextId++
+            override fun deleteBuffer(buffer: Int) {
+                oneShotDeletedBuffers += buffer
+            }
+            override fun bufferDataFromStereoPcm(buffer: Int, stereoSamples: ShortArray, sampleRate: Int) {}
+            override fun genSource(): Int = nextId++
+            override fun deleteSource(source: Int) {}
+            override fun configureSource(source: Int, buffer: Int, loop: Boolean, gain: Float, posX: Float, posZ: Float) {
+                oneShotConfigured += gain
+            }
+            override fun updateSourceGainPan(source: Int, gain: Float, posX: Float, posZ: Float) {}
+            override fun playSource(source: Int) {}
+            override fun stopSource(source: Int) {}
+            override fun detachBuffer(source: Int) {}
+            override fun isSourcePlaying(source: Int): Boolean = oneShotPlaying
+        }
+        val oneShotBackend = OpenAlSoundBackend(
+            fetcher = fakeFetcher,
+            decoder = VorbisDecoder { DecodedPcm(44100, ShortArray(256) { 5_000 }) },
+            al = fakeOneShotAl,
+            pollIntervalMs = 5_000L,
+            categoryGain = { 0.25f },
+        )
+        oneShotBackend.onFinished = { ch -> oneShotFinished += ch }
+        val rejectedEmpty = oneShotBackend.playOneShotPcm(DecodedPcm(44100, ShortArray(0)), gain = 0.6f)
+        val rejectedMuted = oneShotBackend.playOneShotPcm(DecodedPcm(44100, ShortArray(256) { 4_000 }), gain = 0f)
+        val startedPcm = oneShotBackend.playOneShotPcm(DecodedPcm(44100, ShortArray(256) { 4_000 }), gain = 0.6f)
+        oneShotBackend.playUiSound(byteArrayOf(1, 2, 3), gain = 1f)
+        val bothActive = oneShotBackend.activeCount == 2
+        oneShotPlaying = false
+        oneShotBackend.pollFinished()
+        check(
+            "sound backend: playOneShotPcm uses pre-scaled gain, avoids UI ID collision, and deletes ephemeral buffers",
+            !rejectedEmpty &&
+                !rejectedMuted &&
+                startedPcm &&
+                bothActive &&
+                oneShotConfigured.size == 2 &&
+                kotlin.math.abs(oneShotConfigured[0] - 0.6f) < 0.01f &&
+                kotlin.math.abs(oneShotConfigured[1] - 0.25f) < 0.01f &&
+                oneShotBackend.activeCount == 0 &&
+                oneShotDeletedBuffers.size == 2 &&
+                oneShotFinished.isEmpty(),
+        )
+        oneShotBackend.shutdown()
 
         // 7. WebRtcVoiceEngine playout volume safe fallback when natives are absent
         val voiceFallbackOk = runCatching {
