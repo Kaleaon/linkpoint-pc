@@ -239,6 +239,7 @@ jobs:
         run: |
           python linkpoint-pc\tools\evaluate-benchmarks.py `
             --budgets linkpoint-pc\benchmarks\budgets.json `
+            --platform windows `
             --report "$env:GITHUB_WORKSPACE\release-benchmark-reports\jvm-benchmark-release.json" `
             --report "$env:GITHUB_WORKSPACE\release-benchmark-reports\package-sizes-release.json" `
             --github-summary `
@@ -253,7 +254,26 @@ jobs:
           path: release-benchmark-reports/
           if-no-files-found: ignore
 
+      - name: Upload unsigned test build artifact
+        if: steps.signing.outputs.enabled != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linkpoint-pc-unsigned-${{ steps.ver.outputs.version }}
+          path: |
+            linkpoint-pc/dist/linkpoint-pc-app-${{ steps.ver.outputs.version }}.zip
+            linkpoint-pc/dist/LinkpointPC-*.exe
+          if-no-files-found: warn
+
+      - name: Notice unsigned build publication skipped
+        if: steps.signing.outputs.enabled != 'true'
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          Write-Host "::notice::Unsigned build ($($env:RELEASE_VERSION)): skipped GitHub Release publication and update.json update. Download the 'linkpoint-pc-unsigned-$($env:RELEASE_VERSION)' workflow artifact to inspect the test build."
+
       - name: Publish the GitHub Release
+        if: steps.signing.outputs.enabled == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -268,6 +288,7 @@ jobs:
           gh release create "v$v" $assets --repo $env:GITHUB_REPO --title "Linkpoint PC $v" --notes $notes --target main
 
       - name: Rewrite update.json for the new release
+        if: steps.signing.outputs.enabled == 'true'
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ steps.ver.outputs.version }}
@@ -285,12 +306,14 @@ jobs:
           Set-Content -Path linkpoint-pc\update.json -Value $manifest -Encoding Ascii
 
       - name: Verify release consistency after rewriting update.json
+        if: steps.signing.outputs.enabled == 'true'
         shell: pwsh
         run: |
           python linkpoint-pc\tools\check-release-consistency.py
           if ($LASTEXITCODE -ne 0) { throw "Post-rewrite release consistency check failed ($LASTEXITCODE)" }
 
       - name: Commit and push update.json to main
+        if: steps.signing.outputs.enabled == 'true'
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ steps.ver.outputs.version }}
