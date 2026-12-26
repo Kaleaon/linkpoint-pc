@@ -204,13 +204,14 @@ class DirectorHistory {
 // ---- Recording seam (spec §10) ---------------------------------------------
 
 /**
- * The proposed recording destination (spec §10, O-U66-1): `<Videos>\
- * Linkpoint Viewer` (Aurora parity) — PROPOSED, not decided; Joe /
- * design can rename. The bridge resolves it under the user's Videos
- * folder; nothing is written there until a recorder exists.
+ * The app-local recording destination (spec §10): `<app-dir>/recordings`
+ * (matching [DirectorTrackStore]'s [AtomicFiles.appDir] convention so
+ * moving a portable Linkpoint PC folder keeps recording paths intact).
+ * Does not create the directory on disk; nothing is written there until
+ * a recorder exists.
  */
-fun directorRecordDestination(): File =
-    File(File(System.getProperty("user.home")), "Videos${File.separator}Linkpoint Viewer")
+fun directorRecordDestination(dir: File = AtomicFiles.appDir()): File =
+    File(dir, "recordings")
 
 /** The ffmpeg binary name on this OS (the bridge ships on Windows; the sandbox runs on Linux — the name follows the OS, never a guess). */
 fun ffmpegBinaryName(): String =
@@ -218,25 +219,23 @@ fun ffmpegBinaryName(): String =
 
 /**
  * Resolves the ffmpeg to film with (spec §10): the path the user
- * configured in the Recording section first (validated — it must
- * exist and be a file — never executed here), else the first
- * `ffmpeg` on the PATH. Null when none is configured or found —
- * RECORD stays disabled with the honest line `NO FFMPEG — INSTALL
- * OR PICK ONE`. Never shipped, never downloaded by the viewer.
+ * configured in the Recording section first (absolute paths are used as
+ * given; relative paths resolve against [dir]; validated — it must exist
+ * and be a file — never executed here), else `<dir>/tools/<ffmpeg>`
+ * inside the application directory. Never searches the host OS `PATH`,
+ * never creates `tools/` on disk, and never ships or downloads ffmpeg.
+ * Null when none is configured or found — RECORD stays disabled with the
+ * honest line `NO FFMPEG — PLACE IN tools/ OR PICK ONE`.
  */
-fun resolveFfmpeg(configuredPath: String?): File? {
+fun resolveFfmpeg(configuredPath: String?, dir: File = AtomicFiles.appDir()): File? {
     val configured = configuredPath?.trim().takeIf { !it.isNullOrEmpty() }
     if (configured != null) {
-        val f = File(configured)
+        val candidate = File(configured)
+        val f = if (candidate.isAbsolute) candidate else File(dir, configured)
         return if (f.isFile) f else null
     }
-    val path = System.getenv("PATH") ?: return null
-    val name = ffmpegBinaryName()
-    for (dir in path.split(File.pathSeparator)) {
-        val f = File(dir, name)
-        if (f.isFile) return f
-    }
-    return null
+    val local = File(File(dir, "tools"), ffmpegBinaryName())
+    return if (local.isFile) local else null
 }
 
 // ---- The per-account track store (spec §11, D-U66-7) ------------------------
