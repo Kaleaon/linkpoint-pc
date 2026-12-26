@@ -246,10 +246,10 @@ fun resolveFfmpeg(configuredPath: String?): File? {
  * the core owns the format (`linkpoint-director` v1 LLSD via
  * [DirectorPersistence]), the shell owns the file. One file per
  * track, under `director-<account-slug>/` next to the app (the same
- * home AppConfig, MacroStore and CameraPresetStore use — the
- * `%LOCALAPPDATA%\Linkpoint\director\` home in the spec is the
- * WinUI shape; the bridge's next-to-the-app home is the bridge
- * translation). The track list is the shell's own directory listing
+ * home AppConfig, MacroStore and CameraPresetStore use; the WinUI 3
+ * shell pins the executable-relative `director\` subdirectory beside
+ * `LinkpointWinUI.exe` per `docs/WINUI-TRANSITION-CONTRACT.md` and
+ * `PortableStoragePolicy.h`). The track list is the shell's own directory listing
  * (the U-51 blacklist ruling: no C-ABI call lists tracks). Saving is
  * explicit (SAVE in the window) plus save-on-close with the dirty
  * prompt; there is no autosave. A corrupt file fails safe to "no

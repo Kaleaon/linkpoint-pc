@@ -42,7 +42,7 @@ jobs:
       - name: Check out linkpoint-pc
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Verify all 36 policy headers are registered and included
+      - name: Verify all 37 policy headers are registered and included
         shell: pwsh
         run: python tools/check-winui-policy-headers.py
 
