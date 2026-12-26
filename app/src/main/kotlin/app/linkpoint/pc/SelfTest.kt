@@ -2602,6 +2602,7 @@ object SelfTest {
         runPass2Checks()
         runO6Pass2Checks()
         runAppDataMigrationChecks()
+        runNativeLibraryBootstrapChecks()
         runO3LoginScreenChecks()
         runModernizationChecks()
         runO4NewPanelsChecks()
@@ -27304,7 +27305,9 @@ object SelfTest {
                         "LinkpointPC.bat",
                         "README.txt",
                         "app/linkpoint-pc.jar",
+                        "app/natives/lwjgl.dll",
                         "runtime/bin/java.exe",
+                        "tmp/natives/webrtc-java.dll",
                         "apply-update.bat",
                         "update-apply.log",
                         "update-rollback/LinkpointPC.exe",
@@ -27516,6 +27519,147 @@ object SelfTest {
             })
 
         mig("all 8 appdata-migration vectors ran", migRun == 8)
+    }
+
+    private fun runNativeLibraryBootstrapChecks() {
+        // 1. Creates app-local tmp/natives and pins all six properties when unset or OS-default temp.
+        check(
+            "NativeLibraryBootstrap: creates app-local tmp/natives and pins missing/default properties",
+            run {
+                val root = File.createTempFile("nlb-pin-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val osTemp = File(root, "os-temp").also { it.mkdirs() }
+                    val props = LinkedHashMap<String, String>()
+                    props[NativeLibraryBootstrap.PROP_JAVA_IO_TMPDIR] = osTemp.path
+                    val result = NativeLibraryBootstrap.initialize(
+                        installDir = root,
+                        currentVersion = LINKPOINT_PC_VERSION,
+                        getProperty = { props[it] },
+                        setProperty = { k, v -> props[k] = v },
+                        env = mapOf("TEMP" to osTemp.path),
+                    )
+                    val expectedNatives = File(File(root, "app"), "natives").absolutePath
+                    val expectedTmp = File(File(root, "tmp"), "natives").absolutePath
+                    val expectedLibPath =
+                        "$expectedNatives${File.pathSeparator}${File(root, "app").absolutePath}${File.pathSeparator}${root.absolutePath}"
+                    result.tempDirReady &&
+                        File(expectedTmp).isDirectory &&
+                        props[NativeLibraryBootstrap.PROP_JAVA_IO_TMPDIR] == expectedTmp &&
+                        props[NativeLibraryBootstrap.PROP_LWJGL_EXTRACT_PATH] == expectedTmp &&
+                        props[NativeLibraryBootstrap.PROP_JNA_TMPDIR] == expectedTmp &&
+                        props[NativeLibraryBootstrap.PROP_LWJGL_LIBRARY_PATH] == expectedNatives &&
+                        props[NativeLibraryBootstrap.PROP_JNA_BOOT_LIBRARY_PATH] == expectedNatives &&
+                        props[NativeLibraryBootstrap.PROP_JAVA_LIBRARY_PATH] == expectedLibPath
+                } finally {
+                    root.deleteRecursively()
+                }
+            },
+        )
+
+        // 2. Preserves explicit launcher overrides without overwriting any property or pruning outside installDir.
+        check(
+            "NativeLibraryBootstrap: preserves explicit launcher overrides without overwriting",
+            run {
+                val root = File.createTempFile("nlb-override-", "").also { it.delete(); it.mkdirs() }
+                val externalTmp = File.createTempFile("nlb-ext-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val externalOldVer = File(externalTmp, "6.0.4").also { it.mkdirs() }
+                    val customNatives = File(root, "custom-natives").path
+                    val customLibPath = "$customNatives${File.pathSeparator}${root.path}"
+                    val props = linkedMapOf(
+                        NativeLibraryBootstrap.PROP_JAVA_IO_TMPDIR to externalTmp.path,
+                        NativeLibraryBootstrap.PROP_LWJGL_EXTRACT_PATH to externalTmp.path,
+                        NativeLibraryBootstrap.PROP_JNA_TMPDIR to externalTmp.path,
+                        NativeLibraryBootstrap.PROP_LWJGL_LIBRARY_PATH to customNatives,
+                        NativeLibraryBootstrap.PROP_JNA_BOOT_LIBRARY_PATH to customNatives,
+                        NativeLibraryBootstrap.PROP_JAVA_LIBRARY_PATH to customLibPath,
+                    )
+                    val result = NativeLibraryBootstrap.initialize(
+                        installDir = root,
+                        currentVersion = LINKPOINT_PC_VERSION,
+                        getProperty = { props[it] },
+                        setProperty = { k, v -> props[k] = v },
+                        env = mapOf("TEMP" to "/var/tmp/unrelated"),
+                    )
+                    result.tempDirReady &&
+                        result.pinnedProperties.isEmpty() &&
+                        result.prunedStaleCount == 0 &&
+                        externalOldVer.isDirectory &&
+                        props[NativeLibraryBootstrap.PROP_JAVA_IO_TMPDIR] == externalTmp.path &&
+                        props[NativeLibraryBootstrap.PROP_LWJGL_LIBRARY_PATH] == customNatives &&
+                        props[NativeLibraryBootstrap.PROP_JNA_BOOT_LIBRARY_PATH] == customNatives &&
+                        props[NativeLibraryBootstrap.PROP_JAVA_LIBRARY_PATH] == customLibPath
+                } finally {
+                    root.deleteRecursively()
+                    externalTmp.deleteRecursively()
+                }
+            },
+        )
+
+        // 3. Removes stale version folders and stale extracted native files from older app versions.
+        check(
+            "NativeLibraryBootstrap: prunes stale version folders and old-version native files while keeping current version",
+            run {
+                val root = File.createTempFile("nlb-prune-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val tmpNatives = File(File(root, "tmp"), "natives").also { it.mkdirs() }
+                    val staleDir1 = File(tmpNatives, "6.0.5").also { it.mkdirs() }
+                    File(staleDir1, "webrtc-java.dll").writeText("old")
+                    val staleDir2 = File(tmpNatives, "v6.0.4").also { it.mkdirs() }
+                    File(staleDir2, "old.dll").writeText("old")
+                    val currentDir = File(tmpNatives, LINKPOINT_PC_VERSION).also { it.mkdirs() }
+                    File(currentDir, "keep.dll").writeText("current")
+                    val nonVersionDir = File(tmpNatives, "notes").also { it.mkdirs() }
+                    val staleLooseDll = File(tmpNatives, "webrtc-java-1.0.2.dll").also { it.writeText("stale") }
+                    val unrelatedFile = File(tmpNatives, "readme.txt").also { it.writeText("keep") }
+                    File(tmpNatives, NativeLibraryBootstrap.VERSION_MARKER_NAME).writeText("6.0.5\n")
+
+                    val props = linkedMapOf(NativeLibraryBootstrap.PROP_JAVA_IO_TMPDIR to tmpNatives.path)
+                    val result = NativeLibraryBootstrap.initialize(
+                        installDir = root,
+                        currentVersion = LINKPOINT_PC_VERSION,
+                        getProperty = { props[it] },
+                        setProperty = { k, v -> props[k] = v },
+                        env = emptyMap(),
+                    )
+                    val markerUpdated = File(tmpNatives, NativeLibraryBootstrap.VERSION_MARKER_NAME).readText().trim() ==
+                        LINKPOINT_PC_VERSION
+                    result.tempDirReady &&
+                        result.prunedStaleCount == 3 &&
+                        !staleDir1.exists() &&
+                        !staleDir2.exists() &&
+                        !staleLooseDll.exists() &&
+                        currentDir.isDirectory &&
+                        nonVersionDir.isDirectory &&
+                        unrelatedFile.isFile &&
+                        markerUpdated
+                } finally {
+                    root.deleteRecursively()
+                }
+            },
+        )
+
+        // 4. Never throws even when app-local tmp path is blocked by a regular file.
+        check(
+            "NativeLibraryBootstrap: never throws when tmp directory cannot be created",
+            run {
+                val root = File.createTempFile("nlb-fail-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    File(root, "tmp").writeText("blocker")
+                    val props = LinkedHashMap<String, String>()
+                    val result = NativeLibraryBootstrap.initialize(
+                        installDir = root,
+                        currentVersion = LINKPOINT_PC_VERSION,
+                        getProperty = { props[it] },
+                        setProperty = { k, v -> props[k] = v },
+                        env = emptyMap(),
+                    )
+                    !result.tempDirReady && result.prunedStaleCount == 0
+                } finally {
+                    root.deleteRecursively()
+                }
+            },
+        )
     }
 
     private fun runPass2Checks() {

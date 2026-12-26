@@ -657,6 +657,9 @@ fun main(args: Array<String>) {
     if ("--appcds-warmup" in args) {
         kotlin.system.exitProcess(runAppCdsWarmup())
     }
+    // Pin native library & app-local temp paths before any native loader runs
+    // (JNA DPAPI, LWJGL OpenGL/OpenAL/STB, WebRTC, XInput). Non-throwing by design.
+    val nativeBootstrap = NativeLibraryBootstrap.initialize()
     // User-state root & one-time migration: default to app-relative <installDir>/data/
     // (or explicit override / --os-profile / read-only fallback) and consolidate any
     // flat install-root or prior OS-global PR-#60 state before AppLog, BugReports, or
@@ -677,6 +680,9 @@ fun main(args: Array<String>) {
     // plain log file in the data folder, so a failure after the login
     // window closes is written down instead of vanishing with javaw.
     AppLog.install()
+    if (nativeBootstrap.prunedStaleCount > 0) {
+        AppLog.info("native bootstrap: pruned ${nativeBootstrap.prunedStaleCount} stale native temp item(s)")
+    }
     when (storageResolution.mode) {
         AppDataPaths.StorageMode.OS_PROFILE_OPT_IN ->
             AppLog.info("storage: using OS profile directory (explicit opt-in)")
