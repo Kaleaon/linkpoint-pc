@@ -6202,20 +6202,22 @@ object SelfTest {
                     wasEngaged && !sink.engaged && dispatched.size == 2 &&
                         dispatched[1] == PcJoystickMovement.neutralDispatch(1.0f)
                 })
-            // W5: the Tools menu — Camera/Search/Photo/Gestures raise tabs; Quick-Touch/RLVa are disabled with reasons; Inspect 3D is dev-only.
+            // W5: the Tools menu — Camera/Search/Snapshot/Photo/My Environments/EEP Studio/Gestures raise tabs/floaters; Quick-Touch is disabled with reason; RLVa is enabled; Inspect 3D is dev-only.
             val tools = PcWorldToolsMenu.entries()
-            check("chrome c347: Tools menu lists Camera, Search, Snapshot, Photo, Gestures, Quick-Touch, RLVa (Inspect 3D hidden — no developer mode)",
-                tools.map { it.id } == listOf("camera", "search", "snapshot", "photo", "gestures", "quick_touch", "rlva"))
-            check("chrome c347: Camera/Search/Snapshot/Photo/Gestures raise their tabs (camera/search/snapshot/photo_tools/text_mode)",
+            check("chrome c347: Tools menu lists Camera, Search, Snapshot, Photo, My Environments, EEP Studio, Gestures, Quick-Touch, RLVa (Inspect 3D hidden — no developer mode)",
+                tools.map { it.id } == listOf("camera", "search", "snapshot", "photo", "my_environments", "eep_studio", "gestures", "quick_touch", "rlva"))
+            check("chrome c347: Camera/Search/Snapshot/Photo/My Environments/EEP Studio/Gestures raise their tabs or floaters",
                 tools[0].enabled && tools[0].dockedRegistryId == "camera" && tools[0].tabTitle == "Camera" &&
                     tools[1].enabled && tools[1].dockedRegistryId == "search" && tools[1].tabTitle == "Search" &&
                     tools[2].enabled && tools[2].dockedRegistryId == "snapshot" && tools[2].tabTitle == "Snapshot" &&
                     tools[3].enabled && tools[3].dockedRegistryId == "photo_tools" && tools[3].tabTitle == "Photo tools" &&
-                    tools[4].enabled && tools[4].dockedRegistryId == "text_mode" && tools[4].tabTitle == "Text mode")
+                    tools[4].enabled && tools[4].dockedRegistryId == "my_environments" && tools[4].tabTitle == "My Environments" &&
+                    tools[5].enabled && tools[5].dockedRegistryId == "eep_studio" && tools[5].tabTitle == "EEP Studio" &&
+                    tools[6].enabled && tools[6].dockedRegistryId == "text_mode" && tools[6].tabTitle == "Text mode")
             check("chrome c347: Quick-Touch is disabled with reason; RLVa is enabled in Tools menu",
-                !tools[5].enabled && tools[5].disabledReason != null &&
-                    tools[6].enabled && tools[6].dockedRegistryId == "rlva" &&
-                    tools[6].disabledReason == null && tools[6].tabTitle == "RLVa")
+                !tools[7].enabled && tools[7].disabledReason != null &&
+                    tools[8].enabled && tools[8].dockedRegistryId == "rlva" &&
+                    tools[8].disabledReason == null && tools[8].tabTitle == "RLVa")
             check("chrome c347: Inspect 3D appears only in developer mode (bridge has none, so it is hidden here)",
                 PcWorldToolsMenu.entries(developerMode = false).none { it.id == "inspect_3d" } &&
                     PcWorldToolsMenu.entries(developerMode = true).any { it.id == "inspect_3d" && it.developerOnly })
@@ -9103,29 +9105,34 @@ object SelfTest {
                     pcFormatMaxComplexity(120_000) == "120k ARC" &&
                     pcFormatMaxComplexity(20_000) == "20k ARC" &&
                     pcClampMaxComplexity(999_999) == 350_000)
-            // Sky presets: the five Android presets, verbatim numbers; Region clears.
-            check("quickprefs c344: sky presets carry Android's numbers (Midday/Sunset/Midnight/Portrait)",
-                PcQuickSkyPreset.entries.size == 5 &&
+            // Sky presets: all six Android presets (including Golden Hour), verbatim numbers; Region clears.
+            check("quickprefs c344: sky presets carry Android's numbers (Region/Midday/Golden Hour/Portrait/Sunset/Midnight)",
+                PcQuickSkyPreset.entries.size == 6 &&
                     PcQuickSkyPreset.MIDDAY.azimuthDeg == 20.0 &&
                     PcQuickSkyPreset.MIDDAY.elevationDeg == 76.0 &&
                     PcQuickSkyPreset.MIDDAY.sunlight.contentEquals(doubleArrayOf(0.95, 0.96, 1.0)) &&
                     PcQuickSkyPreset.MIDDAY.starBrightness == 0.0 &&
+                    PcQuickSkyPreset.GOLDEN_HOUR.azimuthDeg == 245.0 &&
+                    PcQuickSkyPreset.GOLDEN_HOUR.elevationDeg == 18.0 &&
+                    PcQuickSkyPreset.GOLDEN_HOUR.sunlight.contentEquals(doubleArrayOf(1.0, 0.72, 0.42)) &&
+                    PcQuickSkyPreset.GOLDEN_HOUR.starBrightness == 20.0 &&
                     PcQuickSkyPreset.SUNSET.starBrightness == 120.0 &&
                     PcQuickSkyPreset.MIDNIGHT.starBrightness == 500.0 &&
                     PcQuickSkyPreset.MIDNIGHT.elevationDeg == -28.0 &&
                     PcQuickSkyPreset.PORTRAIT.ambient.contentEquals(doubleArrayOf(0.56, 0.56, 0.58)) &&
                     PcQuickSkyPreset.REGION.clearsFixedEnvironment &&
+                    !PcQuickSkyPreset.GOLDEN_HOUR.clearsFixedEnvironment &&
                     !PcQuickSkyPreset.MIDDAY.clearsFixedEnvironment)
             // Availability table: what is live vs honestly disabled (see PcQuickPrefs.kt).
-            check("quickprefs c344: presence/movement/camera/graphics live; always-run/fly/hover/sky blocked on base",
+            check("quickprefs c344: presence/movement/camera/graphics/sky live; always-run/fly/hover blocked on base",
                 PcQuickPrefsAvailability.PRESENCE_LIVE &&
                     PcQuickPrefsAvailability.MOVEMENT_LIVE &&
                     PcQuickPrefsAvailability.CAMERA_ORBIT_LIVE &&
                     PcQuickPrefsAvailability.GRAPHICS_LIVE &&
+                    PcQuickPrefsAvailability.SKY_LIVE &&
                     !PcQuickPrefsAvailability.ALWAYS_RUN_LIVE &&
                     !PcQuickPrefsAvailability.FLY_LIVE &&
-                    !PcQuickPrefsAvailability.HOVER_LIVE &&
-                    !PcQuickPrefsAvailability.SKY_LIVE)
+                    !PcQuickPrefsAvailability.HOVER_LIVE)
             // AppConfig: max_avatar_complexity persists under Android's exact key, default 120_000.
             check("quickprefs c344: AppConfig max_avatar_complexity defaults to 120_000 and round-trips clamped",
                 run {
@@ -11317,6 +11324,8 @@ object SelfTest {
                 !LANGUAGE_HONEST_LINE.contains("stays in English"))
         runI18nCatalogAndLiveBindingChecks()
         runAutomationHubAndRestartBannerChecks()
+        runEepStudioAndPresetsChecks()
+        runSpendGuardrailsChecks()
         runGridSearchAndPlacesHubChecks()
         runAvatarHealthChecks()
         runPcAisClipboardLinksThumbnailsChecks()
@@ -34762,15 +34771,15 @@ object SelfTest {
             val skyIdx = labelIndex("Sky & Lighting")
             val compIdx = if (complexitySlider != null) all.indexOf(complexitySlider) else -1
             orderOk = gfxIdx in 0 until camIdx &&
-                camIdx < presenceIdx &&
+                camIdx < skyIdx &&
+                skyIdx < presenceIdx &&
                 presenceIdx < moveIdx &&
                 moveIdx < unavailableIdx &&
-                unavailableIdx < compIdx &&
-                compIdx < skyIdx
+                unavailableIdx < compIdx
         }
         check("quickprefs desktop: draw distance slider spans 16–512 m and syncs bidirectionally", drawOk)
         check("quickprefs desktop: Mesh LOD slider spans 0.01–4.00, writes renderVolumeLodFactor, and Reset restores 1.00", lodOk)
-        check("quickprefs desktop: live Graphics/Camera/Presence/Movement sections precede blocked/stored-only controls", orderOk)
+        check("quickprefs desktop: live Graphics/Camera/Sky/Presence/Movement sections precede blocked/stored-only controls", orderOk)
     }
 
     /** Headless verification for the in-app alert engine: watermarks, friend diffs,
@@ -38173,6 +38182,669 @@ object SelfTest {
         } finally {
             PcLocale.removeListener(listener)
             PcStrings.setLanguage(prevLang, "en-US")
+        }
+    }
+
+    /**
+     * Desktop EEP Studio, My Environments inventory picker, live Quick-Prefs sky presets,
+     * EEP Settings XML serialization, RLVa lock enforcement, and theme contrast checks.
+     */
+    private fun runEepStudioAndPresetsChecks() {
+        // 1. All 6 Quick-Prefs sky presets + Golden Hour + SKY_LIVE == true
+        val builtSkies = PcQuickSkyPreset.entries.associateWith { PcEnvironmentSerializer.buildPresetSky(it) }
+        check(
+            "eep: 6 Quick-Prefs presets with GOLDEN_HOUR (245/18) and SKY_LIVE=true",
+            PcQuickSkyPreset.entries.size == 6 &&
+                PcQuickPrefsAvailability.SKY_LIVE &&
+                builtSkies[PcQuickSkyPreset.REGION] == null &&
+                builtSkies[PcQuickSkyPreset.MIDDAY] != null &&
+                builtSkies[PcQuickSkyPreset.GOLDEN_HOUR] != null &&
+                builtSkies[PcQuickSkyPreset.PORTRAIT] != null &&
+                builtSkies[PcQuickSkyPreset.SUNSET] != null &&
+                builtSkies[PcQuickSkyPreset.MIDNIGHT] != null,
+        )
+
+        // 2. Quaternion <-> azimuth/altitude round-trip
+        val ghSky = builtSkies[PcQuickSkyPreset.GOLDEN_HOUR]!!
+        val (ghAz, ghEl) = PcEnvironmentSerializer.quatToAzimuthAltitudeDeg(ghSky.sunRotation)
+        check(
+            "eep: sun azimuth/elevation quaternion round-trip within 0.5 deg",
+            kotlin.math.abs(ghAz - 245f) < 0.5f && kotlin.math.abs(ghEl - 18f) < 0.5f,
+            "az=$ghAz el=$ghEl",
+        )
+
+        // 3. Draft state serialization & parser round-trip (Sky, Water, 4-Phase Day Cycle)
+        val baseSample = EnvSample(ghSky, app.linkpoint.core.env.Env.DEFAULT_WATER, app.linkpoint.core.env.Env.skyState(ghSky), false)
+        val draft = PcEepDraftState.fromSample(baseSample, cloudScale = 1.75, probeAmbiance = 0.65)
+            .copy(useFourPhaseCycle = true, dayLengthHours = 6f, timeOfDayFraction = 0.75f)
+        val skyXml = draft.toSettingsXml(PcEepSaveTarget.SKY, "Golden Studio Sky")
+        val waterXml = draft.toSettingsXml(PcEepSaveTarget.WATER, "Clear Lagoon Water")
+        val dayXml = draft.toSettingsXml(PcEepSaveTarget.DAY_CYCLE, "4-Phase Studio Day")
+        val parsedSky = PcEnvironmentSettingsParser.parseXml(skyXml) as? PcParsedEnvironmentSettings.SkySettings
+        val parsedWater = PcEnvironmentSettingsParser.parseXml(waterXml) as? PcParsedEnvironmentSettings.WaterSettings
+        val parsedDay = PcEnvironmentSettingsParser.parseXml(dayXml) as? PcParsedEnvironmentSettings.DayCycleSettings
+        check(
+            "eep: PcEepDraftState serializes valid Sky, Water, and 4-Phase Day Cycle XML",
+            parsedSky != null && parsedSky.name == "Golden Studio Sky" &&
+                kotlin.math.abs(parsedSky.cloudScale - 1.75) < 0.01 &&
+                kotlin.math.abs(parsedSky.reflectionProbeAmbiance - 0.65) < 0.01 &&
+                parsedWater != null && parsedWater.name == "Clear Lagoon Water" &&
+                parsedDay != null && parsedDay.name == "4-Phase Studio Day",
+        )
+
+        // 4. Inventory discovery of AssetType=56 and AT_LINK (24), search & kind filters
+        val rootId = Uuid.fromString("00000000-0000-4000-8000-000000000001")
+        val settingsFolderId = Uuid.fromString("00000000-0000-4000-8000-000000000056")
+        val skyItemId = Uuid.fromString("00000000-0000-4000-8000-000000000101")
+        val waterItemId = Uuid.fromString("00000000-0000-4000-8000-000000000102")
+        val dayItemId = Uuid.fromString("00000000-0000-4000-8000-000000000103")
+        val linkItemId = Uuid.fromString("00000000-0000-4000-8000-000000000104")
+        val cycleLinkA = Uuid.fromString("00000000-0000-4000-8000-000000000105")
+        val cycleLinkB = Uuid.fromString("00000000-0000-4000-8000-000000000106")
+        val skyAssetId = Uuid.fromString("00000000-0000-4000-8000-000000000201")
+        val waterAssetId = Uuid.fromString("00000000-0000-4000-8000-000000000202")
+        val dayAssetId = Uuid.fromString("00000000-0000-4000-8000-000000000203")
+        val inv = app.linkpoint.core.model.InventoryState(
+            rootId = rootId,
+            folders = mapOf(
+                rootId to InventoryFolder(rootId, null, "My Inventory", 8, 1),
+                settingsFolderId to InventoryFolder(settingsFolderId, rootId, "Settings", 56, 1),
+            ),
+            items = mapOf(
+                settingsFolderId to listOf(
+                    InventoryItem(skyItemId, settingsFolderId, "Golden Studio Sky", 56, 25, "Warm sky", skyAssetId, flags = 0),
+                    InventoryItem(waterItemId, settingsFolderId, "Tropical Lagoon", 56, 25, "Clear water", waterAssetId, flags = 1),
+                    InventoryItem(dayItemId, settingsFolderId, "24h Island Day Cycle", 56, 25, "Full cycle", dayAssetId, flags = 2),
+                    InventoryItem(linkItemId, settingsFolderId, "Favorite Sky Link", 24, 25, "Link", skyItemId, flags = 0),
+                    InventoryItem(cycleLinkA, settingsFolderId, "Cycle A", 24, 25, "", cycleLinkB),
+                    InventoryItem(cycleLinkB, settingsFolderId, "Cycle B", 24, 25, "", cycleLinkA),
+                ),
+            ),
+        )
+        val allEntries = PcEepInventoryHelper.filterEntries(inv, "", PcMyEnvironmentsFilter.ALL)
+        val skyEntries = PcEepInventoryHelper.filterEntries(inv, "", PcMyEnvironmentsFilter.SKY)
+        val waterEntries = PcEepInventoryHelper.filterEntries(inv, "", PcMyEnvironmentsFilter.WATER)
+        val dayEntries = PcEepInventoryHelper.filterEntries(inv, "", PcMyEnvironmentsFilter.DAY_CYCLE)
+        val searchEntries = PcEepInventoryHelper.filterEntries(inv, "lagoon", PcMyEnvironmentsFilter.ALL)
+        check(
+            "eep: inventory helper discovers AssetType=56 + AT_LINK (cycle-safe) and filters by All/Sky/Water/Day Cycle",
+            allEntries.size == 4 &&
+                skyEntries.size == 2 &&
+                skyEntries.any { it.isLink && it.resolved.assetId == skyAssetId } &&
+                waterEntries.size == 1 && waterEntries[0].item.id == waterItemId &&
+                dayEntries.size == 1 && dayEntries[0].item.id == dayItemId &&
+                searchEntries.size == 1 && searchEntries[0].item.id == waterItemId,
+            "all=${allEntries.size} sky=${skyEntries.size} water=${waterEntries.size} day=${dayEntries.size}",
+        )
+
+        // 5. Fake PcEepEnvironmentSession: RLVa gating, live preview, PcMyEnvironmentsPanel & PcEepEditorPanel UI + theme contrast
+        var rlvaAllowed = true
+        var fixedApplies = 0
+        var clearCalls = 0
+        var previewDayCalls = 0
+        val fakeEepSession = object : PcEepEnvironmentSession {
+            private val _sel = kotlinx.coroutines.flow.MutableStateFlow(PcEnvironmentSelection.REGION)
+            private val _fixedId = kotlinx.coroutines.flow.MutableStateFlow<Uuid?>(null)
+            private val _preset = kotlinx.coroutines.flow.MutableStateFlow(PcQuickSkyPreset.REGION.label)
+            private var current = baseSample
+            override val environmentSelection = _sel
+            override val fixedSkyAssetId = _fixedId
+            override val activePresetLabel = _preset
+            override val inventoryState = inv
+            override val parcelLocalId = 42
+            override val parcelName = "Studio Parcel"
+            override val regionName = "Sandbox"
+            override val hasExtEnvironmentCap = true
+            override val hasNewFileAgentInventoryCap = true
+            override fun canSetEnvironment(): Boolean = rlvaAllowed
+            override fun currentSample(nowSeconds: Double): EnvSample = current
+            override fun peekCachedSettings(assetId: Uuid): PcParsedEnvironmentSettings? = null
+            override fun setFixedEnvironment(sky: app.linkpoint.core.env.Sky, water: app.linkpoint.core.env.Water, sourceAssetId: Uuid?, presetLabel: String): Boolean {
+                if (!rlvaAllowed) return false
+                fixedApplies++
+                current = EnvSample(sky, water, app.linkpoint.core.env.Env.skyState(sky), false)
+                _sel.value = PcEnvironmentSelection.LOCAL
+                _fixedId.value = sourceAssetId
+                _preset.value = presetLabel
+                return true
+            }
+            override fun clearFixedEnvironment(): Boolean {
+                if (!rlvaAllowed) return false
+                clearCalls++
+                _sel.value = PcEnvironmentSelection.REGION
+                _fixedId.value = null
+                _preset.value = PcQuickSkyPreset.REGION.label
+                return true
+            }
+            override fun applyQuickSkyPreset(preset: PcQuickSkyPreset): Boolean {
+                if (preset.clearsFixedEnvironment) return clearFixedEnvironment()
+                val s = PcEnvironmentSerializer.buildPresetSky(preset) ?: return clearFixedEnvironment()
+                return setFixedEnvironment(s, app.linkpoint.core.env.Env.DEFAULT_WATER, null, preset.label)
+            }
+            override fun setPreviewDayCycle(dayCycle: Map<String, Any?>, dayLength: Double, scrubFraction: Double): Boolean {
+                if (!rlvaAllowed) return false
+                previewDayCalls++
+                return true
+            }
+            override suspend fun applySettingsAssetLocally(assetId: Uuid, displayName: String?): PcParsedEnvironmentSettings? =
+                if (!rlvaAllowed) null else parsedSky
+            override suspend fun saveSettingsAsset(name: String, settingsXml: String): PcEepUploadedAsset =
+                PcEepUploadedAsset(skyAssetId, skyItemId, settingsFolderId)
+            override suspend fun applyEnvironmentToGrid(
+                sky: app.linkpoint.core.env.Sky,
+                water: app.linkpoint.core.env.Water,
+                parcelLocalId: Int?,
+                dayLength: Double,
+                dayCycleOverride: Map<String, Any?>?,
+                dayOffset: Double,
+            ) = Unit
+        }
+
+        val testScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        val pickerPanel = PcMyEnvironmentsPanel(fakeEepSession, testScope)
+        val editorPanel = PcEepEditorPanel(fakeEepSession, testScope)
+        javax.swing.SwingUtilities.invokeAndWait {
+            pickerPanel.refresh()
+            editorPanel.refresh()
+        }
+        val unlockedOk = pickerPanel.currentEntries().size == 4 &&
+            pickerPanel.applyButton.isEnabled &&
+            pickerPanel.useSharedButton.isEnabled &&
+            editorPanel.tabbedPane.tabCount == 3 &&
+            editorPanel.boundSliderCount() == 28 &&
+            editorPanel.revertButton.isEnabled &&
+            editorPanel.applyParcelButton.isEnabled &&
+            editorPanel.applyRegionButton.isEnabled
+
+        // Lock via RLVa and verify controls disable
+        rlvaAllowed = false
+        javax.swing.SwingUtilities.invokeAndWait {
+            pickerPanel.refresh()
+            editorPanel.refresh()
+        }
+        val lockedOk = !pickerPanel.applyButton.isEnabled &&
+            !pickerPanel.useSharedButton.isEnabled &&
+            !editorPanel.revertButton.isEnabled &&
+            !editorPanel.fixedModeButton.isEnabled &&
+            !editorPanel.fourPhaseModeButton.isEnabled &&
+            !fakeEepSession.applyQuickSkyPreset(PcQuickSkyPreset.GOLDEN_HOUR)
+        rlvaAllowed = true
+        val presetOk = fakeEepSession.applyQuickSkyPreset(PcQuickSkyPreset.GOLDEN_HOUR) &&
+            fakeEepSession.environmentSelection.value == PcEnvironmentSelection.LOCAL &&
+            fakeEepSession.setPreviewDayCycle(
+                PcEnvironmentSerializer.singleFrameDayCycle(ghSky, app.linkpoint.core.env.Env.DEFAULT_WATER),
+                14400.0,
+                0.5,
+            ) &&
+            fakeEepSession.clearFixedEnvironment() &&
+            fakeEepSession.environmentSelection.value == PcEnvironmentSelection.REGION &&
+            fixedApplies >= 1 && clearCalls >= 1 && previewDayCalls >= 1
+
+        check(
+            "eep: PcMyEnvironmentsPanel and PcEepEditorPanel (28 sliders across 3 tabs) enforce RLVa locks and live presets",
+            unlockedOk && lockedOk && presetOk,
+            "unlocked=$unlockedOk locked=$lockedOk preset=$presetOk sliders=${editorPanel.boundSliderCount()}",
+        )
+
+        // 6. Theme contrast compliance for PcEepEditorPanel and PcMyEnvironmentsPanel across representative palettes
+        var contrastOk = true
+        for (key in listOf("ink", "paper", "lcars", "pipboy", "forest", "obsidian")) {
+            val pal = PcPalettes.byKey(key)
+            val colors = PcTheme.resolve(pal, PcLayoutPacks.POLISHED)
+            val ratio = PcColorContrast.contrastRatio(colors.ink2, colors.bg)
+            if (ratio < PcColorContrast.WCAG_AA_TEXT - 0.01) contrastOk = false
+        }
+        javax.swing.SwingUtilities.invokeAndWait {
+            PcTheme.applyTo(pickerPanel)
+            PcTheme.applyTo(editorPanel)
+        }
+        check("eep: PcEepEditorPanel and PcMyEnvironmentsPanel pass PcTheme application and WCAG AA contrast", contrastOk)
+    }
+
+    /**
+     * Ledger-backed per-account L$ spend guardrails: config clamping & isolation,
+     * local-midnight daily outflow totals, in-flight notice deduplication, rapid
+     * duplicate detection, and Swing dialog enforcement across LindenPaymentDialog,
+     * PcBuyLandDialog, PcSpendGuardrailsConfigDialog, and PcPreferencesPanel.
+     */
+    private fun runSpendGuardrailsChecks() {
+        val zone = java.time.ZoneId.of("America/Los_Angeles")
+        val dayStartMs = java.time.ZonedDateTime.of(2026, 6, 15, 0, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val beforeMidnightMs = dayStartMs - 1_000L
+        val morningMs = dayStartMs + 9 * 3_600_000L
+        val nowMs = dayStartMs + 14 * 3_600_000L
+
+        // 1. Config clamping (0..10_000_000 L$, 0..3_600 seconds)
+        val clampedLow = PcLindenSpendGuardrailConfig(
+            dailyCapLinden = -500,
+            singlePaymentWarningLinden = -1,
+            mode = PcSpendGuardrailMode.HARD_BLOCK,
+            duplicateWindowSeconds = -30,
+        ).normalized()
+        check(
+            "spend guardrails: negative config values clamp to 0",
+            clampedLow.dailyCapLinden == 0 &&
+                clampedLow.singlePaymentWarningLinden == 0 &&
+                clampedLow.duplicateWindowSeconds == 0 &&
+                clampedLow.mode == PcSpendGuardrailMode.HARD_BLOCK,
+        )
+        val clampedHigh = PcLindenSpendGuardrailConfig(
+            dailyCapLinden = 50_000_000,
+            singlePaymentWarningLinden = 25_000_000,
+            mode = PcSpendGuardrailMode.SOFT_WARNING,
+            duplicateWindowSeconds = 9_999,
+        ).normalized()
+        check(
+            "spend guardrails: excessive config values clamp to 10_000_000 L$ and 3_600 seconds",
+            clampedHigh.dailyCapLinden == PcLindenSpendGuardrailConfig.MAX_LINDEN_LIMIT &&
+                clampedHigh.singlePaymentWarningLinden == PcLindenSpendGuardrailConfig.MAX_LINDEN_LIMIT &&
+                clampedHigh.duplicateWindowSeconds == PcLindenSpendGuardrailConfig.MAX_DUPLICATE_WINDOW_SECONDS,
+        )
+
+        // 2. Per-account JSON persistence isolation + corrupt JSON fallback
+        val tmpRoot = java.nio.file.Files.createTempDirectory("lp-spend-guardrails-").toFile()
+        try {
+            val store = PcSpendGuardrailStore(tmpRoot)
+            val aliceCfg = PcLindenSpendGuardrailConfig(
+                dailyCapLinden = 1_000,
+                singlePaymentWarningLinden = 400,
+                mode = PcSpendGuardrailMode.HARD_BLOCK,
+                duplicateWindowSeconds = 90,
+            )
+            val bobCfg = PcLindenSpendGuardrailConfig(
+                dailyCapLinden = 5_000,
+                singlePaymentWarningLinden = 0,
+                mode = PcSpendGuardrailMode.SOFT_WARNING,
+                duplicateWindowSeconds = 30,
+            )
+            val savedAlice = store.save("agni_Alice Resident", aliceCfg)
+            val savedBob = store.save("agni_Bob Resident", bobCfg)
+            val reloadedAlice = store.load("agni_Alice Resident")
+            val reloadedBob = store.load("agni_Bob Resident")
+            val unknownAcct = store.load("aditi_Charlie")
+            check(
+                "spend guardrails: per-account JSON persists and isolates cleanly by account key",
+                savedAlice && savedBob &&
+                    reloadedAlice == aliceCfg &&
+                    reloadedBob == bobCfg &&
+                    unknownAcct == PcLindenSpendGuardrailConfig.DEFAULT &&
+                    store.fileForAccount("agni_Alice Resident").name == PcSpendGuardrailStore.CONFIG_FILE_NAME &&
+                    store.fileForAccount("agni_Alice Resident").parentFile != store.fileForAccount("agni_Bob Resident").parentFile,
+            )
+
+            // Corrupt JSON falls back safely to defaults
+            AtomicFiles.writeText(store.fileForAccount("agni_Corrupt"), "{not valid json")
+            check(
+                "spend guardrails: corrupt JSON falls back cleanly to default config",
+                store.load("agni_Corrupt") == PcLindenSpendGuardrailConfig.DEFAULT,
+            )
+
+            // 3. Daily outflow totals: excludes failed/refused/incoming, respects local midnight, deduplicates in-flight notices
+            val vendorUuid = Uuid.parse("11111111-2222-3333-4444-555555555555")!!
+            val aliceUuid = Uuid.parse("22222222-3333-4444-5555-666666666666")!!
+            val ledgerRecords = listOf(
+                // Yesterday 23:59:59 local time -> excluded from today
+                PcLedgerRecord(beforeMidnightMs, "t1", incoming = false, amountLinden = 900, counterpartyId = vendorUuid.toString(), counterpartyName = "Vendor Bot", type = "PAY_OBJECT", success = true, description = ""),
+                // Today settled outgoing L$ 250 -> included
+                PcLedgerRecord(morningMs, "t2", incoming = false, amountLinden = 250, counterpartyId = vendorUuid.toString(), counterpartyName = "Vendor Bot", type = "PAY_OBJECT", success = true, description = ""),
+                // Today refused outgoing L$ 500 -> excluded
+                PcLedgerRecord(morningMs + 5_000L, "t3", incoming = false, amountLinden = 500, counterpartyId = vendorUuid.toString(), counterpartyName = "Vendor Bot", type = "PAY_OBJECT", success = false, description = "Refused"),
+                // Today incoming L$ 1000 -> excluded
+                PcLedgerRecord(morningMs + 10_000L, "t4", incoming = true, amountLinden = 1_000, counterpartyId = aliceUuid.toString(), counterpartyName = "Alice", type = "GIFT", success = true, description = ""),
+            )
+            val notices = listOf(
+                // Matches settled t2 (L$ 250 at morningMs) -> deduplicated, NOT double-counted
+                PcPaymentNotice(1L, PcPaymentDirection.OUTGOING, PcPaymentStatus.SENT, vendorUuid, "Vendor Bot", false, null, 250, "", "", null, morningMs - 1_500L),
+                // Matches refused t3 (L$ 500) -> deduplicated against refused ledger record, NOT counted
+                PcPaymentNotice(2L, PcPaymentDirection.OUTGOING, PcPaymentStatus.SENT, vendorUuid, "Vendor Bot", false, null, 500, "", "", null, morningMs + 4_000L),
+                // Unconfirmed in-flight L$ 150 -> counted!
+                PcPaymentNotice(3L, PcPaymentDirection.OUTGOING, PcPaymentStatus.SENT, aliceUuid, "Alice", true, null, 150, "", "", null, nowMs - 20_000L),
+                // Failed local notice L$ 300 -> excluded
+                PcPaymentNotice(4L, PcPaymentDirection.OUTGOING, PcPaymentStatus.FAILED, aliceUuid, "Alice", true, null, 300, "", "", null, nowMs - 10_000L),
+            )
+            val mergedOutflows = PcLindenSpendGuardrailEvaluator.mergeOutflows(ledgerRecords, notices)
+            val todayTotal = PcLindenSpendGuardrailEvaluator.todayOutflowTotalLinden(mergedOutflows, nowMs, zone)
+            check(
+                "spend guardrails: daily total excludes yesterday/refused/failed/incoming and deduplicates settled notices",
+                todayTotal == 400,
+                "expected=400 actual=$todayTotal outflows=$mergedOutflows",
+            )
+
+            // 4. Rapid duplicate detection: UUID match, case-insensitive name fallback, ignores failed, expires outside window
+            val dupByUuid = PcLindenSpendGuardrailEvaluator.findRecentDuplicate(
+                outflows = mergedOutflows,
+                proposedAmountLinden = 150,
+                targetId = aliceUuid,
+                targetName = "Renamed Alice",
+                windowSeconds = 60,
+                nowMs = nowMs,
+            )
+            check(
+                "spend guardrails: rapid duplicate matches by target UUID first even if display name differs",
+                dupByUuid != null && dupByUuid.amountLinden == 150 && dupByUuid.secondsAgo == 20L,
+            )
+            val dupByNameFallback = PcLindenSpendGuardrailEvaluator.findRecentDuplicate(
+                outflows = mergedOutflows,
+                proposedAmountLinden = 150,
+                targetId = null,
+                targetName = "  ALICE  ",
+                windowSeconds = 60,
+                nowMs = nowMs,
+            )
+            check(
+                "spend guardrails: rapid duplicate falls back to case-insensitive name when UUID is absent",
+                dupByNameFallback != null && dupByNameFallback.amountLinden == 150,
+            )
+            val dupFailedIgnored = PcLindenSpendGuardrailEvaluator.findRecentDuplicate(
+                outflows = mergedOutflows,
+                proposedAmountLinden = 300,
+                targetId = aliceUuid,
+                targetName = "Alice",
+                windowSeconds = 60,
+                nowMs = nowMs,
+            )
+            check(
+                "spend guardrails: rapid duplicate ignores failed payments",
+                dupFailedIgnored == null,
+            )
+            val dupExpired = PcLindenSpendGuardrailEvaluator.findRecentDuplicate(
+                outflows = mergedOutflows,
+                proposedAmountLinden = 150,
+                targetId = aliceUuid,
+                targetName = "Alice",
+                windowSeconds = 15,
+                nowMs = nowMs,
+            )
+            check(
+                "spend guardrails: rapid duplicate expires outside configured window",
+                dupExpired == null,
+            )
+
+            // 5. Evaluation modes (SOFT_WARNING vs HARD_BLOCK)
+            val softEval = PcLindenSpendGuardrailEvaluator.evaluate(
+                config = PcLindenSpendGuardrailConfig(
+                    dailyCapLinden = 500,
+                    singlePaymentWarningLinden = 200,
+                    mode = PcSpendGuardrailMode.SOFT_WARNING,
+                    duplicateWindowSeconds = 60,
+                ),
+                proposedAmountLinden = 250,
+                targetId = vendorUuid,
+                targetName = "Vendor Bot",
+                ledgerRecords = ledgerRecords,
+                paymentNotices = notices,
+                nowMs = nowMs,
+                zoneId = zone,
+            )
+            check(
+                "spend guardrails: SOFT_WARNING requires explicit confirmation and is not hard-blocked",
+                softEval.exceedsDailyCap &&
+                    softEval.exceedsSinglePaymentThreshold &&
+                    softEval.projectedDailyTotalLinden == 650 &&
+                    !softEval.isHardBlocked &&
+                    softEval.requiresExplicitConfirmation &&
+                    !softEval.canProceed(false) &&
+                    softEval.canProceed(true) &&
+                    !PcLindenPayment.canTransmitMoneyTransfer(PcPaymentStep.CONFIRM, PcPaymentValidationResult.Valid(250), softEval, false) &&
+                    PcLindenPayment.canTransmitMoneyTransfer(PcPaymentStep.CONFIRM, PcPaymentValidationResult.Valid(250), softEval, true),
+            )
+
+            val hardEval = PcLindenSpendGuardrailEvaluator.evaluate(
+                config = PcLindenSpendGuardrailConfig(
+                    dailyCapLinden = 500,
+                    singlePaymentWarningLinden = 0,
+                    mode = PcSpendGuardrailMode.HARD_BLOCK,
+                    duplicateWindowSeconds = 60,
+                ),
+                proposedAmountLinden = 250,
+                targetId = vendorUuid,
+                targetName = "Vendor Bot",
+                ledgerRecords = ledgerRecords,
+                paymentNotices = notices,
+                nowMs = nowMs,
+                zoneId = zone,
+            )
+            check(
+                "spend guardrails: HARD_BLOCK prevents transmission even if acknowledged",
+                hardEval.exceedsDailyCap &&
+                    hardEval.isHardBlocked &&
+                    !hardEval.canProceed(false) &&
+                    !hardEval.canProceed(true) &&
+                    !PcLindenPayment.canTransmitMoneyTransfer(PcPaymentStep.CONFIRM, PcPaymentValidationResult.Valid(250), hardEval, true),
+            )
+
+            // 6. Swing UI verification: PcBuyLandDialog, PcSpendGuardrailsConfigDialog, PcPreferencesPanel
+            if (!java.awt.GraphicsEnvironment.isHeadless()) {
+                val host = PcSpendGuardrailHost(
+                    accountKey = { "agni_Alice Resident" },
+                    ledgerRecordsProvider = { ledgerRecords },
+                    paymentNoticesProvider = { notices },
+                    store = store,
+                    clockMs = { nowMs },
+                    zoneIdProvider = { zone },
+                )
+                host.updateConfig(
+                    PcLindenSpendGuardrailConfig(
+                        dailyCapLinden = 1_000,
+                        singlePaymentWarningLinden = 0,
+                        mode = PcSpendGuardrailMode.HARD_BLOCK,
+                        duplicateWindowSeconds = 60,
+                    ),
+                )
+
+                var buyParcelCalls = 0
+                val stubGateway = object : PcWorldAdminGateway {
+                    private fun ok(msg: String) = PcAdminActionResult(true, msg)
+                    override fun updateParcelProperties(draft: PcParcelEditDraft, updateFlags: Long) = ok("ok")
+                    override fun setAutoReturnMinutes(localId: Int, minutes: Int) = ok("ok")
+                    override fun updateAccessList(localId: Int, isBanList: Boolean, entries: List<PcParcelAccessEntry>) = ok("ok")
+                    override fun returnParcelObjects(localId: Int, returnType: PcParcelReturnType) = ok("ok")
+                    override fun buyParcel(localId: Int, forGroup: Boolean, groupId: Uuid?, price: Int): PcAdminActionResult {
+                        buyParcelCalls++
+                        return ok("Purchased parcel #$localId for L$$price")
+                    }
+                    override fun setParcelSale(localId: Int, forSale: Boolean, salePrice: Int, authBuyerId: Uuid?) = ok("ok")
+                    override fun subdivideParcel(bounds: PcParcelSelectionBounds) = ok("ok")
+                    override fun joinParcels(bounds: PcParcelSelectionBounds) = ok("ok")
+                    override fun applyTerraform(bounds: PcParcelSelectionBounds, brush: PcTerraformBrush) = ok("ok")
+                    override fun updateEstateAccess(kind: PcEstateAccessListKind, targetId: Uuid, add: Boolean) = ok("ok")
+                    override fun kickOrTeleportHomeFromEstate(targetId: Uuid, kick: Boolean) = ok("ok")
+                    override fun applyEstateRegionSettings(draft: PcEstateRegionDraft) = ok("ok")
+                    override fun requestLandStats(reportType: PcLandStatReportType, filter: String) = ok("ok")
+                    override fun returnEstateObject(entry: PcLandStatEntry) = ok("ok")
+                    override fun disableEstateObject(entry: PcLandStatEntry) = ok("ok")
+                    override fun sendEstateMessage(message: String) = ok("ok")
+                    override fun restartRegion(cancel: Boolean) = ok("ok")
+                    override fun updateAgentExperiences(llsdXmlPayload: String, experienceId: Uuid, action: PcAgentExperienceAction) = ok("ok")
+                }
+
+                val testParcel = PcParcelSnapshot(
+                    localId = 42,
+                    name = "Sunset Beach",
+                    description = "Oceanfront",
+                    areaSqm = 1024,
+                    ownerId = vendorUuid,
+                    parcelFlags = PcParcelFlags.FOR_SALE,
+                    salePrice = 750,
+                )
+                val buyDialog = PcBuyLandDialog(
+                    owner = null,
+                    parcel = testParcel,
+                    selfId = aliceUuid,
+                    currentBalance = 5_000,
+                    groups = emptyList(),
+                    covenant = PcEstateCovenantInfo(loaded = true, estateName = "Mainland", covenantText = "Be kind."),
+                    gateway = stubGateway,
+                    onStatus = {},
+                    guardrailHost = host,
+                )
+                try {
+                    buyDialog.acceptCovenantCheckForTest.doClick()
+                    val hardBlockedUi = !buyDialog.confirmButtonForTest.isEnabled &&
+                        buyDialog.guardrailBannerForTest != null &&
+                        buyDialog.guardrailBannerForTest?.adjustButton != null
+                    val blockedProgrammatic = !buyDialog.submitPurchaseProgrammaticallyForTest() && buyParcelCalls == 0
+                    check(
+                        "spend guardrails: PcBuyLandDialog hard-blocks UI and programmatic gateway.buyParcel",
+                        hardBlockedUi && blockedProgrammatic,
+                    )
+
+                    // Switch to SOFT_WARNING -> requires explicit confirmation checkbox
+                    host.updateConfig(host.config().copy(mode = PcSpendGuardrailMode.SOFT_WARNING))
+                    javax.swing.SwingUtilities.invokeAndWait {}
+                    val softDisabledBeforeCheck = !buyDialog.confirmButtonForTest.isEnabled
+                    buyDialog.guardrailBannerForTest?.confirmCheckBox?.doClick()
+                    val softEnabledAfterCheck = buyDialog.confirmButtonForTest.isEnabled
+                    check(
+                        "spend guardrails: PcBuyLandDialog soft warning gates Confirm on explicit confirmation checkbox",
+                        softDisabledBeforeCheck && softEnabledAfterCheck,
+                    )
+
+                    // Raise cap inline -> re-evaluates immediately and clears banner
+                    host.updateConfig(host.config().copy(dailyCapLinden = 5_000, mode = PcSpendGuardrailMode.HARD_BLOCK))
+                    javax.swing.SwingUtilities.invokeAndWait {}
+                    check(
+                        "spend guardrails: PcBuyLandDialog re-evaluates immediately after raising daily cap",
+                        buyDialog.confirmButtonForTest.isEnabled && buyDialog.guardrailBannerForTest == null,
+                    )
+                } finally {
+                    buyDialog.dispose()
+                }
+
+                // LindenPaymentDialog interactive guardrail checks (duplicate alert, soft warning, amount edit reset, hard block, inline adjust)
+                val payStubHttp = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                    override suspend fun post(
+                        url: String,
+                        body: ByteArray,
+                        contentType: String,
+                        headers: Map<String, String>,
+                        timeoutMs: Int,
+                    ): HttpResponse = throw UnsupportedOperationException("selftest stub — no network")
+                }
+                val payScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                val paySession = ViewerSession(payStubHttp, payScope)
+                val dummyOwner = javax.swing.JFrame("Spend Guardrail Test")
+                host.updateConfig(
+                    PcLindenSpendGuardrailConfig(
+                        dailyCapLinden = 1_000,
+                        singlePaymentWarningLinden = 0,
+                        mode = PcSpendGuardrailMode.SOFT_WARNING,
+                        duplicateWindowSeconds = 60,
+                    ),
+                )
+                val payDialog = LindenPaymentDialog(
+                    parent = dummyOwner,
+                    session = paySession,
+                    target = PcPaymentTarget.Resident(aliceUuid, "Alice"),
+                    guardrailHost = host,
+                    balanceProvider = { 5_000 },
+                )
+                try {
+                    // Flush initial session.balance.collect rebuild on EDT before interacting
+                    javax.swing.SwingUtilities.invokeAndWait {}
+                    var dupDisabledInitially = false
+                    var dupEnabledAfterAck = false
+                    var ackResetOnEdit = false
+                    javax.swing.SwingUtilities.invokeAndWait {
+                        // Duplicate payment (L$ 150 to Alice 20s ago) disables Confirm until acknowledged
+                        payDialog.customFieldForTest.text = "150"
+                        payDialog.advanceToConfirmForTest()
+                        dupDisabledInitially = payDialog.confirmButtonForTest?.isEnabled == false &&
+                            payDialog.guardrailBannerForTest?.confirmCheckBox != null
+                        payDialog.guardrailBannerForTest?.confirmCheckBox?.doClick()
+                        dupEnabledAfterAck = payDialog.confirmButtonForTest?.isEnabled == true &&
+                            payDialog.guardrailAcknowledgedForTest
+                        // Editing amount resets acknowledgment
+                        payDialog.customFieldForTest.text = "750"
+                        ackResetOnEdit = !payDialog.guardrailAcknowledgedForTest
+                    }
+                    check(
+                        "spend guardrails: LindenPaymentDialog duplicate alert gates Confirm and amount edit resets acknowledgment",
+                        dupDisabledInitially && dupEnabledAfterAck && ackResetOnEdit,
+                        "dupDisabledInitially=$dupDisabledInitially dupEnabledAfterAck=$dupEnabledAfterAck ackResetOnEdit=$ackResetOnEdit",
+                    )
+
+                    // Switch to HARD_BLOCK with dailyCap 1000 (today 400 + 750 = 1150 > 1000)
+                    host.updateConfig(
+                        PcLindenSpendGuardrailConfig(
+                            dailyCapLinden = 1_000,
+                            singlePaymentWarningLinden = 0,
+                            mode = PcSpendGuardrailMode.HARD_BLOCK,
+                            duplicateWindowSeconds = 60,
+                        ),
+                    )
+                    var payHardBlocked = false
+                    javax.swing.SwingUtilities.invokeAndWait {
+                        payHardBlocked = payDialog.confirmButtonForTest?.isEnabled == false &&
+                            payDialog.guardrailBannerForTest?.adjustButton != null &&
+                            payDialog.guardrailBannerForTest?.confirmCheckBox == null
+                    }
+                    // Raising cap inline re-evaluates immediately and enables Confirm
+                    host.updateConfig(host.config().copy(dailyCapLinden = 5_000))
+                    var payReenabledAfterRaise = false
+                    javax.swing.SwingUtilities.invokeAndWait {
+                        payReenabledAfterRaise = payDialog.confirmButtonForTest?.isEnabled == true &&
+                            payDialog.guardrailBannerForTest == null
+                    }
+                    check(
+                        "spend guardrails: LindenPaymentDialog hard-blocks over-cap payment and re-evaluates after raising cap",
+                        payHardBlocked && payReenabledAfterRaise,
+                        "payHardBlocked=$payHardBlocked payReenabledAfterRaise=$payReenabledAfterRaise",
+                    )
+                } finally {
+                    javax.swing.SwingUtilities.invokeAndWait {
+                        payDialog.dispose()
+                        dummyOwner.dispose()
+                    }
+                    payScope.cancel()
+                }
+
+                // Config dialog round-trip save
+                val cfgDialog = PcSpendGuardrailsConfigDialog(owner = null, guardrailHost = host)
+                try {
+                    cfgDialog.dailyCapSpinner.value = 2_500
+                    cfgDialog.singlePaymentSpinner.value = 600
+                    cfgDialog.modeCombo.selectedItem = PcSpendGuardrailMode.HARD_BLOCK
+                    cfgDialog.duplicateWindowSpinner.value = 120
+                    cfgDialog.saveAndClose()
+                    val persisted = store.load("agni_Alice Resident")
+                    check(
+                        "spend guardrails: PcSpendGuardrailsConfigDialog saves updated settings to per-account store",
+                        persisted.dailyCapLinden == 2_500 &&
+                            persisted.singlePaymentWarningLinden == 600 &&
+                            persisted.mode == PcSpendGuardrailMode.HARD_BLOCK &&
+                            persisted.duplicateWindowSeconds == 120,
+                    )
+                } finally {
+                    cfgDialog.dispose()
+                }
+
+                // Preferences panel searchability
+                val prefRow = PcSpendGuardrailSummaryRow(ownerProvider = { null }, guardrailHost = host)
+                try {
+                    val prefSection = buildPreferenceSection(
+                        id = "spend_guardrails",
+                        category = PcPreferenceCategory.GENERAL,
+                        title = PcStrings.desktop("L$ Spend Guardrails"),
+                        keywords = listOf("spend", "guardrail", "daily cap", "duplicate", "hard block"),
+                    ) {
+                        addRow(prefRow)
+                    }
+                    check(
+                        "spend guardrails: PcPreferencesPanel section matches guardrail, daily cap, and duplicate queries",
+                        prefSection.matches("guardrail") &&
+                            prefSection.matches("daily cap") &&
+                            prefSection.matches("duplicate") &&
+                            !prefSection.matches("xyznonexistenttoken"),
+                    )
+                } finally {
+                    prefRow.disposeBinding()
+                }
+            }
+        } finally {
+            tmpRoot.deleteRecursively()
         }
     }
 

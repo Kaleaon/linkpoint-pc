@@ -60,6 +60,11 @@ interface PcQuickPrefsHost {
     fun setBatterySaverEnabled(on: Boolean)
     val disableCameraConstraints: Boolean get() = false
     fun setDisableCameraConstraints(disabled: Boolean) {}
+    val canSetEnvironment: Boolean get() = true
+    val activeSkyPreset: PcQuickSkyPreset get() = PcQuickSkyPreset.REGION
+    fun applySkyPreset(preset: PcQuickSkyPreset) {}
+    fun openMyEnvironments() {}
+    fun openEepStudio() {}
 }
 
 class PcQuickPrefsPanel(
@@ -70,6 +75,7 @@ class PcQuickPrefsPanel(
 
     private var refreshing = false
     private var activeCameraPreset = PcQuickCameraPreset.REAR
+    private var activeSkyPreset = PcQuickSkyPreset.REGION
     private val quickRoutinesButtonsRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
     private val quickRoutinesStatusLabel = JLabel("")
     private val quickRoutinesCancelBtn = JButton(PcStrings.desktop("Cancel")).apply {
@@ -182,11 +188,49 @@ class PcQuickPrefsPanel(
         }
     }
 
-    // Sky presets (Android testTags quick_prefs_sky_<preset>) — disabled on base.
+    // Sky presets (Android testTags quick_prefs_sky_<preset>) — live via PcEepController.
+    private val rlvaSkyLockedLabel = secondaryNoteLabel(PcStrings.desktop(PcRlvaUiGates.ENV_LOCKED_MESSAGE)).apply {
+        name = "quick_prefs_rlva_env_locked"
+        isVisible = false
+    }
     private val skyButtons = PcQuickSkyPreset.entries.associateWith { preset ->
-        JToggleButton(preset.label).apply {
-            isEnabled = false
-            toolTipText = PcQuickPrefsAvailability.SKY_BLOCKED_REASON
+        JToggleButton(PcStrings.desktop(preset.label)).apply {
+            name = "quick_prefs_sky_${preset.label.lowercase().replace(' ', '_')}"
+            addActionListener {
+                if (!refreshing && isSelected) {
+                    if (!host.canSetEnvironment) {
+                        onStatus(PcRlvaUiGates.ENV_LOCKED_MESSAGE)
+                        refresh()
+                        return@addActionListener
+                    }
+                    activeSkyPreset = preset
+                    host.applySkyPreset(preset)
+                    onStatus(
+                        if (preset.clearsFixedEnvironment) "Sky environment restored to shared region."
+                        else "Sky preset applied: ${preset.label}.",
+                    )
+                }
+            }
+        }
+    }
+    private val myEnvironmentsButton = JButton(PcStrings.desktop("My Environments")).apply {
+        name = "quick_prefs_my_environments"
+        addActionListener {
+            if (!host.canSetEnvironment) {
+                onStatus(PcRlvaUiGates.ENV_LOCKED_MESSAGE)
+            } else {
+                host.openMyEnvironments()
+            }
+        }
+    }
+    private val eepStudioButton = JButton(PcStrings.desktop("EEP Studio")).apply {
+        name = "quick_prefs_eep_studio"
+        addActionListener {
+            if (!host.canSetEnvironment) {
+                onStatus(PcRlvaUiGates.ENV_LOCKED_MESSAGE)
+            } else {
+                host.openEepStudio()
+            }
         }
     }
 
@@ -299,6 +343,9 @@ class PcQuickPrefsPanel(
         body.add(section("Camera Presets"))
         body.add(cameraRow())
         body.add(checkRow(disableCameraConstraintsBox, null))
+        body.add(section("Sky & Lighting"))
+        body.add(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(rlvaSkyLockedLabel) })
+        body.add(skyRow())
         body.add(section("Presence"))
         body.add(chipRow(presenceButtons.values.toList(), "presence"))
         body.add(section("Movement & Controls"))
@@ -315,9 +362,6 @@ class PcQuickPrefsPanel(
         body.add(checkRow(flyBox, PcQuickPrefsAvailability.FLY_BLOCKED_REASON))
         body.add(hoverRow())
         body.add(mouselookRow())
-        body.add(section("Sky & Lighting"))
-        body.add(chipRow(skyButtons.values.toList(), "sky"))
-        body.add(noteLabel(PcQuickPrefsAvailability.SKY_BLOCKED_REASON))
         add(JScrollPane(body), BorderLayout.CENTER)
         refresh()
     }
@@ -377,6 +421,29 @@ class PcQuickPrefsPanel(
                 .forEach { add(it) }
             add(cameraResetButton)
         }
+
+    private fun skyRow(): JPanel {
+        val group = ButtonGroup()
+        skyButtons.values.forEach { group.add(it) }
+        val presets = skyButtons.values.toList()
+        val firstRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2)).apply {
+            presets.take(3).forEach { add(it) }
+        }
+        val secondRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2)).apply {
+            presets.drop(3).forEach { add(it) }
+        }
+        val launcherRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2)).apply {
+            add(myEnvironmentsButton)
+            add(eepStudioButton)
+        }
+        return JPanel().apply {
+            name = "quick_prefs_chip_row_sky"
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            add(firstRow)
+            add(secondRow)
+            add(launcherRow)
+        }
+    }
 
     private fun mouselookRow(): JPanel =
         JPanel(FlowLayout(FlowLayout.LEFT)).apply {
@@ -456,6 +523,18 @@ class PcQuickPrefsPanel(
             axisButtons[host.joystickMode]?.isSelected = true
             cameraButtons[activeCameraPreset]?.isSelected = true
             disableCameraConstraintsBox.isSelected = host.disableCameraConstraints
+            val envAllowed = host.canSetEnvironment
+            rlvaSkyLockedLabel.isVisible = !envAllowed
+            activeSkyPreset = host.activeSkyPreset
+            skyButtons.forEach { (preset, btn) ->
+                btn.isEnabled = envAllowed
+                btn.isSelected = preset == activeSkyPreset
+                btn.toolTipText = if (!envAllowed) PcRlvaUiGates.ENV_LOCKED_MESSAGE else null
+            }
+            myEnvironmentsButton.isEnabled = envAllowed
+            myEnvironmentsButton.toolTipText = if (!envAllowed) PcRlvaUiGates.ENV_LOCKED_MESSAGE else null
+            eepStudioButton.isEnabled = envAllowed
+            eepStudioButton.toolTipText = if (!envAllowed) PcRlvaUiGates.ENV_LOCKED_MESSAGE else null
             val clampedDraw = LodUi.clampDrawDistance(host.drawDistanceMeters)
             drawSlider.value = clampedDraw
             drawValueLabel.text = "$clampedDraw m"

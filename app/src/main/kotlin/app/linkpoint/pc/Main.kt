@@ -2697,6 +2697,9 @@ class SessionWindow(
     private val transactionsExportCsvButton = JButton(PcStrings.desktop("Export CSV"))
     private var transactionsFilteredRecords: List<PcLedgerRecord> = emptyList()
     private var pcTransactionLedgerHost: PcTransactionLedgerHost? = null
+    private var pcSpendGuardrailHost: PcSpendGuardrailHost? = null
+    private var transactionsGuardrailSummaryRow: PcSpendGuardrailSummaryRow? = null
+    private var preferencesGuardrailSummaryRow: PcSpendGuardrailSummaryRow? = null
 
     // Mute tab (U-15): the core's mute list, with add/unmute.
     private val muteModel = DefaultListModel<app.linkpoint.core.mute.MuteEntry>()
@@ -2802,6 +2805,17 @@ class SessionWindow(
         initialEnabled = AppConfig.load().rlvaEnabled,
     )
     private var rlvaStatusDialog: PcRlvaStatusDialog? = null
+    private val eepController: PcEepController = PcEepController(
+        session = session,
+        http = http,
+        scope = appScope,
+        canSetEnvironmentCheck = { rlvaAdapter.canSetEnvironment() },
+        onNotice = { msg -> SwingUtilities.invokeLater { statusLabel.text = msg } },
+    )
+    private var myEnvironmentsDialog: JDialog? = null
+    private var myEnvironmentsPanel: PcMyEnvironmentsPanel? = null
+    private var eepStudioDialog: JDialog? = null
+    private var eepStudioPanel: PcEepEditorPanel? = null
     private var inventoryLockHost: PcRlvaLockedPanelHost? = null
     private var mapLockHost: PcRlvaLockedPanelHost? = null
     private var worldMapLockHost: PcRlvaLockedPanelHost? = null
@@ -4092,16 +4106,24 @@ class SessionWindow(
         // Core social communication stays enabled in both Simplified and Extended modes.
 
         // ---- Transactions tab -------------------------------------------------------
+        val ledgerAccountKey: () -> String = {
+            pcChatLogAccountKey(
+                gridKey,
+                loginResult.fullName.ifBlank { AppConfig.load().username.ifBlank { "resident" } },
+            )
+        }
         val ledgerHost = PcTransactionLedgerHost(
             session = session,
-            accountKey = {
-                pcChatLogAccountKey(
-                    gridKey,
-                    loginResult.fullName.ifBlank { AppConfig.load().username.ifBlank { "resident" } },
-                )
-            },
+            accountKey = ledgerAccountKey,
         )
         pcTransactionLedgerHost = ledgerHost
+        val spendGuardrailHost = PcSpendGuardrailHost(
+            session = session,
+            accountKey = ledgerAccountKey,
+            ledgerHost = ledgerHost,
+            noticeLog = paymentNoticeLog,
+        )
+        pcSpendGuardrailHost = spendGuardrailHost
         transactionsList.selectionMode = ListSelectionModel.SINGLE_SELECTION
         val transactionsFilterBar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 4))
         transactionsFilterBar.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Search:"), transactionsSearchField))
@@ -4111,6 +4133,17 @@ class SessionWindow(
         transactionsFilterBar.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Status:"), transactionsStatusCombo))
         transactionsFilterBar.add(transactionsStatusCombo)
         transactionsFilterBar.add(transactionsExportCsvButton)
+        val transactionsGuardrailRow = PcSpendGuardrailSummaryRow(
+            ownerProvider = { frame },
+            guardrailHost = spendGuardrailHost,
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+        transactionsGuardrailSummaryRow = transactionsGuardrailRow
+        val transactionsTop = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            add(transactionsFilterBar)
+            add(transactionsGuardrailRow)
+        }
         val rerenderTransactions: () -> Unit = {
             rebuildTransactions(session.transactionHistory.entries.value)
         }
@@ -4138,7 +4171,7 @@ class SessionWindow(
             }
         }
         val transactionsTab = JPanel(BorderLayout())
-        transactionsTab.add(transactionsFilterBar, BorderLayout.NORTH)
+        transactionsTab.add(transactionsTop, BorderLayout.NORTH)
         transactionsTab.add(JScrollPane(transactionsList), BorderLayout.CENTER)
         transactionsTab.add(transactionsTotalsLabel, BorderLayout.SOUTH)
         rebuildTransactions(session.transactionHistory.entries.value)
@@ -4601,6 +4634,8 @@ class SessionWindow(
             gridKey,
             poserAccount.username,
             canSetEnvironment = { rlvaAdapter.canSetEnvironment() },
+            onOpenMyEnvironments = { openMyEnvironmentsDialog() },
+            onOpenEepStudio = { openEepStudioDialog() },
         ) { msg -> statusLabel.text = msg }
         photoToolsPanel = photoTools
         val snapshot = SnapshotPanel(
@@ -4688,6 +4723,42 @@ class SessionWindow(
             addRow(modeDefaultsLabel)
             addRow(modeFirstLoginLabel)
             addNote("Simplified keeps chat, Messages, Friends, Groups, and core world tools visible while hiding advanced creator and diagnostic panels. Switching modes updates panels, tabs, and draw distance immediately without relogging.")
+        }
+
+        // ---- General: L$ Spend Guardrails (per-account commerce safety) ----
+        val prefsGuardrailRow = PcSpendGuardrailSummaryRow(
+            ownerProvider = { frame },
+            guardrailHost = spendGuardrailHost,
+            onStatus = { msg -> statusLabel.text = msg },
+            buttonText = PcStrings.desktop("Configure Spend Guardrails…"),
+        )
+        preferencesGuardrailSummaryRow = prefsGuardrailRow
+        preferenceSections += buildPreferenceSection(
+            id = "spend_guardrails",
+            category = PcPreferenceCategory.GENERAL,
+            title = PcStrings.desktop("L$ Spend Guardrails"),
+            keywords = listOf(
+                "spend",
+                "guardrail",
+                "guardrails",
+                "daily cap",
+                "limit",
+                "threshold",
+                "duplicate",
+                "payment",
+                "linden",
+                "l$",
+                "commerce",
+                "hard block",
+                "soft warning",
+            ),
+        ) {
+            addRow(prefsGuardrailRow)
+            addNote(
+                PcStrings.desktop(
+                    "Set per-account daily L$ spend caps, single-payment thresholds, soft-warning or hard-block enforcement, and rapid duplicate-payment alerts across Pay L$ and Buy Land dialogs.",
+                ),
+            )
         }
 
         // ---- General: Appearance — theme & layout (design §7, Android parity) ----
@@ -5822,6 +5893,7 @@ class SessionWindow(
                 http = http,
                 scope = appScope,
                 mediaPlayback = mediaPlayback,
+                environmentOverride = { nowSec -> eepController.sampleOverride(nowSec) },
                 sharedTextureFetcher = sharedTextureFetcher,
                 textureHttp = textureCachingHttp,
                 sculptHttp = sculptCachingHttp,
@@ -5985,6 +6057,23 @@ class SessionWindow(
                 override fun setDisableCameraConstraints(disabled: Boolean) {
                     applyDisableCameraConstraintsSetting(disabled)
                 }
+                override val canSetEnvironment: Boolean
+                    get() = rlvaAdapter.canSetEnvironment()
+                override val activeSkyPreset: PcQuickSkyPreset
+                    get() = PcQuickSkyPreset.entries.firstOrNull {
+                        it.label.equals(eepController.activePresetLabel.value, ignoreCase = true)
+                    } ?: PcQuickSkyPreset.REGION
+                override fun applySkyPreset(preset: PcQuickSkyPreset) {
+                    eepController.applyQuickSkyPreset(preset)
+                    eepStudioPanel?.refresh()
+                    myEnvironmentsPanel?.refresh()
+                }
+                override fun openMyEnvironments() {
+                    openMyEnvironmentsDialog()
+                }
+                override fun openEepStudio() {
+                    openEepStudioDialog()
+                }
             }
             quickPrefsHostRef = quickPrefsHost
             val quickPrefs = PcQuickPrefsPanel(
@@ -6003,14 +6092,17 @@ class SessionWindow(
             // the Quick-Prefs hover value through this provider.
             panel3d.onVoiceChipClick = { selectSessionPanel("voice") }
             panel3d.onToolsMenuEntry = { entry ->
-                if (entry.id == "rlva") {
-                    openRlvaStatusDialog()
-                } else {
-                    val registryId = entry.dockedRegistryId
-                    if (registryId == "snapshot") {
-                        openSnapshotFloater()
-                    } else if (registryId != null) {
-                        selectSessionPanel(registryId)
+                when (entry.id) {
+                    "rlva" -> openRlvaStatusDialog()
+                    "my_environments" -> openMyEnvironmentsDialog()
+                    "eep_studio" -> openEepStudioDialog()
+                    else -> {
+                        val registryId = entry.dockedRegistryId
+                        if (registryId == "snapshot") {
+                            openSnapshotFloater()
+                        } else if (registryId != null) {
+                            selectSessionPanel(registryId)
+                        }
                     }
                 }
             }
@@ -6314,6 +6406,7 @@ class SessionWindow(
             },
             onStopMusic = { parcelAudioPlayer?.stopMusic() },
             liveAudioComponent = liveAudioPanel,
+            guardrailHost = spendGuardrailHost,
         )
         parcelPanelComp = parcelPanel
         val outfitsPanel = PcOutfitsPanel(
@@ -7982,6 +8075,13 @@ class SessionWindow(
         view3d?.stop()
         rlvaStatusDialog?.dispose()
         rlvaStatusDialog = null
+        myEnvironmentsDialog?.dispose()
+        myEnvironmentsDialog = null
+        myEnvironmentsPanel = null
+        eepStudioDialog?.dispose()
+        eepStudioDialog = null
+        eepStudioPanel = null
+        eepController.resetForLogout()
         rlvaAdapter.clearAll()
         inventoryPanel?.stop()
         searchPanel?.stop()
@@ -11109,8 +11209,11 @@ class SessionWindow(
             target,
             noticeLog = paymentNoticeLog,
             gridKey = gridKey,
+            guardrailHost = pcSpendGuardrailHost,
         ) { msg ->
             statusLabel.text = msg
+            transactionsGuardrailSummaryRow?.refresh()
+            preferencesGuardrailSummaryRow?.refresh()
         }.isVisible = true
     }
 
@@ -11121,9 +11224,61 @@ class SessionWindow(
             paymentNoticeLog,
             gridKey = gridKey,
             ledgerHost = pcTransactionLedgerHost,
+            guardrailHost = pcSpendGuardrailHost,
         ) { target ->
             openPaymentDialog(target)
         }.isVisible = true
+    }
+
+    private fun openMyEnvironmentsDialog() {
+        val existing = myEnvironmentsDialog
+        if (existing != null && existing.isDisplayable) {
+            myEnvironmentsPanel?.refresh()
+            existing.isVisible = true
+            existing.toFront()
+            return
+        }
+        val panel = PcMyEnvironmentsPanel(
+            eepSession = eepController,
+            scope = appScope,
+            showUseSharedButton = true,
+            onStatus = { msg -> SwingUtilities.invokeLater { statusLabel.text = msg } },
+        )
+        myEnvironmentsPanel = panel
+        val dlg = JDialog(frame, PcStrings.desktop("My Environments"), false).apply {
+            defaultCloseOperation = javax.swing.WindowConstants.HIDE_ON_CLOSE
+            contentPane.add(panel, BorderLayout.CENTER)
+            PcTheme.applyTo(this)
+            pack()
+            setLocationRelativeTo(frame)
+        }
+        myEnvironmentsDialog = dlg
+        dlg.isVisible = true
+    }
+
+    private fun openEepStudioDialog() {
+        val existing = eepStudioDialog
+        if (existing != null && existing.isDisplayable) {
+            eepStudioPanel?.refresh()
+            existing.isVisible = true
+            existing.toFront()
+            return
+        }
+        val panel = PcEepEditorPanel(
+            eepSession = eepController,
+            scope = appScope,
+            onStatus = { msg -> SwingUtilities.invokeLater { statusLabel.text = msg } },
+        )
+        eepStudioPanel = panel
+        val dlg = JDialog(frame, PcStrings.desktop("EEP Studio"), false).apply {
+            defaultCloseOperation = javax.swing.WindowConstants.HIDE_ON_CLOSE
+            contentPane.add(panel, BorderLayout.CENTER)
+            PcTheme.applyTo(this)
+            pack()
+            setLocationRelativeTo(frame)
+        }
+        eepStudioDialog = dlg
+        dlg.isVisible = true
     }
 
     private fun openRlvaStatusDialog() {
@@ -11175,6 +11330,10 @@ class SessionWindow(
         updateOfferDetail()
         nearbyList.repaint()
         rlvaStatusDialog?.refresh()
+        pcQuickPrefsPanel?.refresh()
+        photoToolsPanel?.refresh()
+        myEnvironmentsPanel?.refresh()
+        eepStudioPanel?.refresh()
     }
 
     private fun updateHeader() {
@@ -11977,6 +12136,8 @@ class SessionWindow(
             "This session: earned L\$${sessionTotals.earned}, spent L\$${sessionTotals.spent} (${sessionTotals.count} settled)  |  " +
                 "Local archive: earned L\$${storedTotals.earned}, spent L\$${storedTotals.spent} (${storedTotals.count} settled, ${allRecords.size} total)  |  " +
                 "Showing ${filtered.size} (earned L\$${filteredTotals.earned}, spent L\$${filteredTotals.spent})."
+        transactionsGuardrailSummaryRow?.refresh()
+        preferencesGuardrailSummaryRow?.refresh()
     }
 
     private fun rebuildMute(entries: List<app.linkpoint.core.mute.MuteEntry>) {

@@ -228,6 +228,7 @@ class PcParcelAdminPanel(
     private val onOpenMediaUrl: (java.net.URI) -> Unit = { uri -> openExternalBrowserAsync(uri, "parcel admin panel") },
     private val onCopyText: (String) -> Unit = { text -> BugReports.copyToClipboard(text) },
     private val liveAudioComponent: java.awt.Component? = null,
+    private val guardrailHost: PcSpendGuardrailHost? = null,
 ) : JPanel(BorderLayout(8, 8)) {
 
     constructor(
@@ -242,6 +243,7 @@ class PcParcelAdminPanel(
         onOpenMediaUrl: (java.net.URI) -> Unit = { uri -> openExternalBrowserAsync(uri, "parcel admin panel") },
         onCopyText: (String) -> Unit = { text -> BugReports.copyToClipboard(text) },
         liveAudioComponent: java.awt.Component? = null,
+        guardrailHost: PcSpendGuardrailHost? = null,
     ) : this(
         owner = owner,
         connectionStateProvider = { session.state.value },
@@ -260,6 +262,7 @@ class PcParcelAdminPanel(
         onOpenMediaUrl = onOpenMediaUrl,
         onCopyText = onCopyText,
         liveAudioComponent = liveAudioComponent,
+        guardrailHost = guardrailHost,
     )
 
     private var draft: PcParcelEditDraft? = null
@@ -1097,6 +1100,7 @@ class PcParcelAdminPanel(
             covenant = covenant.copy(estateName = regionProvider()?.name.orEmpty()),
             gateway = gateway,
             onStatus = onStatus,
+            guardrailHost = guardrailHost,
         ).isVisible = true
     }
 
