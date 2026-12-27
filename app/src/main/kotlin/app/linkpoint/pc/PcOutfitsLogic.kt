@@ -380,9 +380,16 @@ object PcPinnedOutfitsStore {
         AtomicFiles.writeText(file(dir), serialize(ids))
 }
 
-/** Local viewport snapshot cache for lookbook outfit thumbnails. */
+/**
+ * Local viewport snapshot + synced AISv3 thumbnail asset UUID cache for
+ * lookbook outfit cards and inventory items/folders.
+ *
+ * Persists synced thumbnail asset UUIDs via [AtomicFiles] until `linkpoint-base`
+ * exposes `thumbnailId` fields directly on [InventoryItem] and [InventoryFolder].
+ */
 class PcOutfitThumbnailCache {
     private val thumbnails = ConcurrentHashMap<Uuid, BufferedImage>()
+    private val assetIds = ConcurrentHashMap<Uuid, Uuid>()
 
     fun put(folderId: Uuid, image: BufferedImage) {
         thumbnails[folderId] = image
@@ -395,6 +402,75 @@ class PcOutfitThumbnailCache {
     }
 
     fun size(): Int = thumbnails.size
+
+    /** Record or clear a server-synced AISv3 thumbnail texture UUID for [targetId]. */
+    fun putAssetId(targetId: Uuid, assetId: Uuid?) {
+        val normalized = PcAisProtocol.normalizeThumbnailAssetId(assetId)
+        if (normalized == null) {
+            assetIds.remove(targetId)
+            thumbnails.remove(targetId)
+        } else {
+            val previous = assetIds.put(targetId, normalized)
+            if (previous != normalized) {
+                thumbnails.remove(targetId)
+            }
+        }
+    }
+
+    fun getAssetId(targetId: Uuid): Uuid? = assetIds[targetId]
+
+    fun removeAssetId(targetId: Uuid) {
+        assetIds.remove(targetId)
+        thumbnails.remove(targetId)
+    }
+
+    fun allAssetIds(): Map<Uuid, Uuid> = LinkedHashMap(assetIds)
+
+    fun assetIdCount(): Int = assetIds.size
+
+    fun clearAll() {
+        thumbnails.clear()
+        assetIds.clear()
+    }
+
+    fun save(dir: File = AppDataPaths.dataDir()): Boolean =
+        AtomicFiles.writeText(file(dir), serializeAssetIds(assetIds))
+
+    fun load(dir: File = AppDataPaths.dataDir()): Int {
+        val parsed = runCatching { parseAssetIds(file(dir).takeIf { it.isFile }?.readText()) }
+            .getOrDefault(emptyMap())
+        assetIds.clear()
+        assetIds.putAll(parsed)
+        return assetIds.size
+    }
+
+    companion object {
+        fun file(dir: File = AppDataPaths.dataDir()): File = File(dir, "linkpoint-thumbnail-cache.txt")
+
+        fun serializeAssetIds(entries: Map<Uuid, Uuid>): String = buildString {
+            appendLine("# linkpoint-thumbnail-cache v1")
+            for ((targetId, assetId) in entries.entries.sortedBy { it.key.toString() }) {
+                val normalized = PcAisProtocol.normalizeThumbnailAssetId(assetId) ?: continue
+                appendLine("$targetId=$normalized")
+            }
+        }
+
+        fun parseAssetIds(text: String?): Map<Uuid, Uuid> {
+            if (text.isNullOrBlank()) return emptyMap()
+            val out = LinkedHashMap<Uuid, Uuid>()
+            for (rawLine in text.lineSequence()) {
+                val line = rawLine.trim()
+                if (line.isEmpty() || line.startsWith("#")) continue
+                val eq = line.indexOf('=')
+                if (eq <= 0 || eq >= line.lastIndex) continue
+                val targetId = runCatching { Uuid.parse(line.substring(0, eq).trim()) }.getOrNull() ?: continue
+                val assetId = runCatching { Uuid.parse(line.substring(eq + 1).trim()) }.getOrNull() ?: continue
+                val normalized = PcAisProtocol.normalizeThumbnailAssetId(assetId) ?: continue
+                out[targetId] = normalized
+            }
+            return out
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
