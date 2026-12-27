@@ -276,6 +276,8 @@ object LpLayoutModel {
         extraDef("body_shape", "BODY SHAPE STUDIO"),
         extraDef("animation_explorer", "ANIMATION EXPLORER"),
         extraDef("gestures", "GESTURES"),
+        extraDef("recent_people", "RECENT PEOPLE"),
+        extraDef("calendar", "CALENDAR"),
     )
 
     /** Catalog-only bridge extras not in REGISTRY. Since chat_logs, ao_client,
@@ -302,6 +304,7 @@ object LpLayoutModel {
         LpPanelCatalogEntry("camera", "Camera", LpPanelCategory.WORLD),
         LpPanelCatalogEntry("snapshot", "Snapshot", LpPanelCategory.WORLD),
         LpPanelCatalogEntry("photo_tools", "Photo tools", LpPanelCategory.WORLD, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("calendar", "Calendar", LpPanelCategory.WORLD),
         // Communication
         LpPanelCatalogEntry("chat", "Local chat", LpPanelCategory.COMMUNICATION),
         LpPanelCatalogEntry("chat.im", "Messages", LpPanelCategory.COMMUNICATION),
@@ -313,6 +316,7 @@ object LpLayoutModel {
         LpPanelCatalogEntry("friends", "Friends", LpPanelCategory.PEOPLE),
         LpPanelCatalogEntry("groups", "Groups", LpPanelCategory.PEOPLE),
         LpPanelCatalogEntry("profile", "Profile", LpPanelCategory.PEOPLE),
+        LpPanelCatalogEntry("recent_people", "Recent People", LpPanelCategory.PEOPLE),
         LpPanelCatalogEntry("mute_list", "Mute", LpPanelCategory.PEOPLE),
         LpPanelCatalogEntry("transactions", "Transactions", LpPanelCategory.PEOPLE),
         // Avatar

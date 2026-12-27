@@ -473,7 +473,8 @@ object Updater {
             it in PROTECTED_STATE_FILE_NAMES ||
                 it.startsWith("linkpoint-pc.log.") ||
                 it.startsWith("update-apply.log.") ||
-                it.startsWith("chat-history-")
+                it.startsWith("chat-history-") ||
+                it == "webview2"
         }
     }
 
