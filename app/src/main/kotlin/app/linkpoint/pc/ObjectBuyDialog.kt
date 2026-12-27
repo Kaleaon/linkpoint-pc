@@ -3,6 +3,9 @@ package app.linkpoint.pc
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.scene.ObjectProperties
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Dimension
@@ -19,9 +22,6 @@ import javax.swing.JList
 import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.SwingUtilities
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /**
  * Pure validation, formatting, and affordability logic for in-world object purchasing
@@ -203,7 +203,7 @@ class ObjectBuyDialog(
                     activeProps = fetched
                     SwingUtilities.invokeLater { refreshFromState() }
                 }
-                for (attempt in 0 until 8) {
+                repeat(8) {
                     val items = session.taskInventoryFor(resolvedId)
                     if (items != null) {
                         SwingUtilities.invokeLater { populateContents(items) }
