@@ -8,27 +8,117 @@
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d">
 
-    <StackPanel Orientation="Vertical"
-                HorizontalAlignment="Center"
-                VerticalAlignment="Center"
-                Spacing="12">
-        <!-- 457B: title resolves via x:Uid -> MainTitle.Text in
-             Strings/en/Resources.resw; no hardcoded UI text. -->
-        <TextBlock x:Uid="MainTitle"
-                   FontSize="32"
-                   FontWeight="SemiBold"
-                   HorizontalAlignment="Center" />
-        <TextBlock x:Name="GreetingText"
-                   FontSize="16"
-                   HorizontalAlignment="Center" />
-        <TextBlock x:Name="CatalogueText"
-                   Text=""
-                   FontSize="16"
-                   HorizontalAlignment="Center" />
-        <TextBlock x:Name="StatusText"
-                   Text=""
-                   FontSize="12"
-                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                   HorizontalAlignment="Center" />
-    </StackPanel>
+    <Grid RowDefinitions="Auto,Auto,*" Padding="16" RowSpacing="12">
+        <!-- Top header bar: title resolves declaratively via x:Uid -> MainTitle.Text -->
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+            <StackPanel Orientation="Vertical" Spacing="2">
+                <TextBlock x:Uid="MainTitle"
+                           FontSize="24"
+                           FontWeight="SemiBold" />
+                <TextBlock x:Name="GreetingText"
+                           FontSize="12"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                <TextBlock x:Name="StatusText"
+                           Text=""
+                           FontSize="12"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Spacing="8">
+                <Button x:Name="DisconnectButton"
+                        Visibility="Collapsed"
+                        Click="OnDisconnectClicked" />
+            </StackPanel>
+        </Grid>
+
+        <!-- Network recovery banner (NetworkRecoveryPolicy.h) -->
+        <InfoBar Grid.Row="1"
+                 x:Name="RecoveryInfoBar"
+                 IsOpen="False"
+                 IsClosable="False"
+                 Severity="Warning" />
+
+        <!-- Stage 1 Login & MFA surface -->
+        <ScrollViewer Grid.Row="2" x:Name="LoginPanel" Visibility="Visible">
+            <StackPanel MaxWidth="460"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        Spacing="10"
+                        Padding="12">
+                <ComboBox x:Name="GridComboBox"
+                          HorizontalAlignment="Stretch"
+                          SelectionChanged="OnGridSelectionChanged" />
+                <TextBox x:Name="CustomGridUriBox"
+                         Visibility="Collapsed" />
+                <TextBox x:Name="AvatarNameBox"
+                         TextChanged="OnLoginInputChanged" />
+                <PasswordBox x:Name="PasswordInputBox"
+                             PasswordChanged="OnPasswordChanged" />
+                <TextBox x:Name="MfaCodeBox"
+                         TextChanged="OnMfaCodeChanged" />
+                <ComboBox x:Name="StartLocationComboBox"
+                          HorizontalAlignment="Stretch" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="SignInButton"
+                            Style="{StaticResource AccentButtonStyle}"
+                            Click="OnSignInClicked" />
+                    <Button x:Name="CancelLoginButton"
+                            Visibility="Collapsed"
+                            Click="OnCancelLoginClicked" />
+                </StackPanel>
+                <TextBlock x:Name="LoginFeedbackText"
+                           TextWrapping="Wrap"
+                           Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+                <TextBlock x:Name="CatalogueText"
+                           FontSize="12"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Stage 1 + Stage 2 Interactive Session Workspace -->
+        <Grid Grid.Row="2" x:Name="SessionWorkspace" Visibility="Collapsed" RowDefinitions="Auto,*" RowSpacing="8">
+            <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="8">
+                <Button x:Name="TabWorldButton" Click="OnTabWorldClicked" />
+                <Button x:Name="TabChatButton" Click="OnTabChatClicked" />
+                <Button x:Name="TabImButton" Click="OnTabImClicked" />
+                <Button x:Name="TabFriendsButton" Click="OnTabFriendsClicked" />
+            </StackPanel>
+
+            <!-- Stage 2 Filament/Vulkan 3D Viewport Host -->
+            <Grid Grid.Row="1" x:Name="World3DPanel" Visibility="Visible">
+                <SwapChainPanel x:Name="ViewportSwapChainPanel"
+                                SizeChanged="OnViewportSizeChanged"
+                                Unloaded="OnViewportUnloaded" />
+                <TextBlock x:Name="ViewportTelemetryText"
+                           Margin="12"
+                           VerticalAlignment="Top"
+                           HorizontalAlignment="Left"
+                           FontSize="12" />
+            </Grid>
+
+            <!-- Stage 1 Local Chat -->
+            <Grid Grid.Row="1" x:Name="LocalChatPanel" Visibility="Collapsed" RowDefinitions="*,Auto" RowSpacing="8">
+                <ListView Grid.Row="0" x:Name="LocalChatList" SelectionMode="None" />
+                <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBox Grid.Column="0" x:Name="LocalChatInput" />
+                    <Button Grid.Column="1" x:Name="SendLocalChatButton" Click="OnSendLocalChatClicked" />
+                </Grid>
+            </Grid>
+
+            <!-- Stage 1 IM Conversations -->
+            <Grid Grid.Row="1" x:Name="ImPanel" Visibility="Collapsed" RowDefinitions="Auto,*,Auto" RowSpacing="8">
+                <ComboBox Grid.Row="0" x:Name="ImPeerComboBox" HorizontalAlignment="Stretch" SelectionChanged="OnImPeerChanged" />
+                <ListView Grid.Row="1" x:Name="ImTranscriptList" SelectionMode="None" />
+                <Grid Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBox Grid.Column="0" x:Name="ImMessageInput" />
+                    <Button Grid.Column="1" x:Name="SendImButton" Click="OnSendImClicked" />
+                </Grid>
+            </Grid>
+
+            <!-- Stage 1 Friends Presence -->
+            <Grid Grid.Row="1" x:Name="FriendsPanel" Visibility="Collapsed" RowDefinitions="Auto,*" RowSpacing="8">
+                <TextBox Grid.Row="0" x:Name="FriendsFilterBox" TextChanged="OnFriendsFilterChanged" />
+                <ListView Grid.Row="1" x:Name="FriendsList" SelectionMode="Single" />
+            </Grid>
+        </Grid>
+    </Grid>
 </Window>

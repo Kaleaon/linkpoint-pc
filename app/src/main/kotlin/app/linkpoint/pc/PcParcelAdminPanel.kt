@@ -500,6 +500,12 @@ class PcParcelAdminPanel(
         tabs.addTab(PcStrings.desktop("Experiences"), buildExperiencesTab())
     }
 
+    /** Switch directly to the Experiences management tab (used by Avatar Health). */
+    fun selectExperiencesTab() {
+        val idx = tabs.indexOfTab(PcStrings.desktop("Experiences"))
+        if (idx >= 0) tabs.selectedIndex = idx
+    }
+
     private fun buildGeneralTab(): JPanel {
         val p = JPanel(GridBagLayout())
         val gc = GridBagConstraints().apply {

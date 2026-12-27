@@ -230,6 +230,32 @@ jobs:
           path: release-benchmark-reports/
           if-no-files-found: ignore
 
+      - name: Add MSBuild to PATH (opt-in WinUI 3 preview channel)
+        if: matrix.arch == 'x64'
+        uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
+
+      - name: Build and package opt-in WinUI 3 preview zip (non-default channel)
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          $v = $env:RELEASE_VERSION
+          msbuild linkpoint-pc\winui\PolicyTests\PolicyTests.vcxproj -m -p:Configuration=Release -p:Platform=x64
+          if ($LASTEXITCODE -ne 0) { throw "WinUI PolicyTests build failed ($LASTEXITCODE)" }
+          & linkpoint-pc\winui\PolicyTests\bin\x64\Release\PolicyTests.exe
+          if ($LASTEXITCODE -ne 0) { throw "WinUI PolicyTests failed ($LASTEXITCODE)" }
+          msbuild linkpoint-pc\winui\LinkpointWinUI.sln -t:Restore -p:Configuration=Release -p:Platform=x64
+          if ($LASTEXITCODE -ne 0) { throw "WinUI NuGet restore failed ($LASTEXITCODE)" }
+          msbuild linkpoint-pc\winui\LinkpointWinUI.sln -m -p:Configuration=Release -p:Platform=x64
+          if ($LASTEXITCODE -ne 0) { throw "WinUI build failed ($LASTEXITCODE)" }
+          $out = "linkpoint-pc\winui\LinkpointWinUI\bin\x64\Release"
+          $previewZip = "linkpoint-pc\dist\linkpoint-winui-preview-$v-x64.zip"
+          Compress-Archive -Path (Join-Path $out "*") -DestinationPath $previewZip -Force
+          $sha = (Get-FileHash -Path $previewZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha  linkpoint-winui-preview-$v-x64.zip" | Set-Content -Path "$previewZip.sha256" -Encoding Ascii
+          Write-Host "Packaged opt-in WinUI preview: $previewZip ($sha)"
+
       - name: Upload unsigned test build artifact (${{ matrix.arch }})
         if: steps.signing.outputs.enabled != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -239,6 +265,8 @@ jobs:
             linkpoint-pc/dist/linkpoint-pc-portable-${{ steps.ver.outputs.version }}-${{ matrix.arch }}.zip
             linkpoint-pc/dist/linkpoint-pc-app-${{ steps.ver.outputs.version }}-${{ matrix.arch }}.zip
             linkpoint-pc/dist/SHA256SUMS.txt
+            linkpoint-pc/dist/linkpoint-winui-preview-${{ steps.ver.outputs.version }}-${{ matrix.arch }}.zip
+            linkpoint-pc/dist/linkpoint-winui-preview-${{ steps.ver.outputs.version }}-${{ matrix.arch }}.zip.sha256
           if-no-files-found: warn
 
       - name: Notice unsigned build publication skipped (${{ matrix.arch }})
@@ -258,6 +286,8 @@ jobs:
           path: |
             linkpoint-pc/dist/linkpoint-pc-portable-${{ steps.ver.outputs.version }}-${{ matrix.arch }}.zip
             linkpoint-pc/dist/linkpoint-pc-app-${{ steps.ver.outputs.version }}-${{ matrix.arch }}.zip
+            linkpoint-pc/dist/linkpoint-winui-preview-${{ steps.ver.outputs.version }}-${{ matrix.arch }}.zip
+            linkpoint-pc/dist/linkpoint-winui-preview-${{ steps.ver.outputs.version }}-${{ matrix.arch }}.zip.sha256
           if-no-files-found: error
           retention-days: 7
 
@@ -341,13 +371,15 @@ jobs:
           x64_portable_zip="release-assets/linkpoint-pc-portable-${v}-x64.zip"
           arm64_zip="release-assets/linkpoint-pc-app-${v}-arm64.zip"
           arm64_portable_zip="release-assets/linkpoint-pc-portable-${v}-arm64.zip"
+          preview_zip="release-assets/linkpoint-winui-preview-${v}-x64.zip"
+          preview_sha="release-assets/linkpoint-winui-preview-${v}-x64.zip.sha256"
           checksums="release-assets/SHA256SUMS.txt"
           if [ ! -f "$checksums" ]; then
             echo "ERROR: expected checksum manifest not found: $checksums" >&2
             exit 1
           fi
           notes="$(cat <<EOF
-          Built on GitHub Actions (Windows x64 + Windows ARM64). First install (recommended): download linkpoint-pc-portable-${v}-x64.zip (or linkpoint-pc-portable-${v}-arm64.zip for ARM64), extract it to any folder or drive, and run LinkpointPC.exe. The portable archive includes portable.txt so all settings, caches, and logs stay inside the extracted folder with zero Windows Installer registration; move or back up the installation anytime by moving or copying that folder. Existing installations can upgrade in place using Check for Updates (served via update.json from linkpoint-pc-app-${v}-<arch>.zip).
+          Built on GitHub Actions (Windows x64 + Windows ARM64). First install (recommended): download linkpoint-pc-portable-${v}-x64.zip (or linkpoint-pc-portable-${v}-arm64.zip for ARM64), extract it to any folder or drive, and run LinkpointPC.exe. The portable archive includes portable.txt so all settings, caches, and logs stay inside the extracted folder with zero Windows Installer registration; move or back up the installation anytime by moving or copying that folder. Existing installations can upgrade in place using Check for Updates (served via update.json from linkpoint-pc-app-${v}-<arch>.zip). Opt-in native preview: linkpoint-winui-preview-${v}-x64.zip (unpackaged, self-contained WinUI 3 shell; does not replace update.json until Stage 3 parity gates pass).
 
           ### Verify downloads
           - Checksums (\`SHA256SUMS.txt\`): \`(Get-FileHash <file> -Algorithm SHA256).Hash.ToLower()\`
@@ -369,6 +401,12 @@ jobs:
           gh release upload "v${v}" "$arm64_zip" --repo "${GITHUB_REPO}"
           gh release upload "v${v}" "$arm64_portable_zip" --repo "${GITHUB_REPO}"
           gh release upload "v${v}" "$checksums" --repo "${GITHUB_REPO}"
+          if [ -f "$preview_zip" ]; then
+            gh release upload "v${v}" "$preview_zip" --repo "${GITHUB_REPO}"
+          fi
+          if [ -f "$preview_sha" ]; then
+            gh release upload "v${v}" "$preview_sha" --repo "${GITHUB_REPO}"
+          fi
           gh release edit "v${v}" --draft=false --repo "${GITHUB_REPO}"
 
       - name: Check out linkpoint-pc (main)

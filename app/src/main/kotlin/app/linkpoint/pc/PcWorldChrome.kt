@@ -351,3 +351,10 @@ object PcChatBarFocus {
     /** The onMessageSent steps, in order. */
     val MESSAGE_SENT_FOCUS_STEPS: List<String> = listOf("clearComposerFocus", "requestViewportFocus")
 }
+
+/** 3D viewport toolbar shortcut descriptor for the dockable Avatar Health panel. */
+object PcWorldAvatarHealthShortcut {
+    const val CHIP_ID: String = "world_avatar_health_chip"
+    const val PANEL_ID: String = "avatar_health"
+    const val LABEL: String = "Avatar Health"
+}
