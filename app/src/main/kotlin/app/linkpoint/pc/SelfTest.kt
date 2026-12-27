@@ -11316,6 +11316,7 @@ object SelfTest {
                 "Visible labels update immediately when you click Apply." &&
                 !LANGUAGE_HONEST_LINE.contains("stays in English"))
         runI18nCatalogAndLiveBindingChecks()
+        runSpendGuardrailsChecks()
         runGridSearchAndPlacesHubChecks()
         runAvatarHealthChecks()
         runPcAisClipboardLinksThumbnailsChecks()
@@ -38172,6 +38173,453 @@ object SelfTest {
         } finally {
             PcLocale.removeListener(listener)
             PcStrings.setLanguage(prevLang, "en-US")
+        }
+    }
+
+    /**
+     * Ledger-backed per-account L$ spend guardrails: config clamping & isolation,
+     * local-midnight daily outflow totals, in-flight notice deduplication, rapid
+     * duplicate detection, and Swing dialog enforcement across LindenPaymentDialog,
+     * PcBuyLandDialog, PcSpendGuardrailsConfigDialog, and PcPreferencesPanel.
+     */
+    private fun runSpendGuardrailsChecks() {
+        val zone = java.time.ZoneId.of("America/Los_Angeles")
+        val dayStartMs = java.time.ZonedDateTime.of(2026, 6, 15, 0, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val beforeMidnightMs = dayStartMs - 1_000L
+        val morningMs = dayStartMs + 9 * 3_600_000L
+        val nowMs = dayStartMs + 14 * 3_600_000L
+
+        // 1. Config clamping (0..10_000_000 L$, 0..3_600 seconds)
+        val clampedLow = PcLindenSpendGuardrailConfig(
+            dailyCapLinden = -500,
+            singlePaymentWarningLinden = -1,
+            mode = PcSpendGuardrailMode.HARD_BLOCK,
+            duplicateWindowSeconds = -30,
+        ).normalized()
+        check(
+            "spend guardrails: negative config values clamp to 0",
+            clampedLow.dailyCapLinden == 0 &&
+                clampedLow.singlePaymentWarningLinden == 0 &&
+                clampedLow.duplicateWindowSeconds == 0 &&
+                clampedLow.mode == PcSpendGuardrailMode.HARD_BLOCK,
+        )
+        val clampedHigh = PcLindenSpendGuardrailConfig(
+            dailyCapLinden = 50_000_000,
+            singlePaymentWarningLinden = 25_000_000,
+            mode = PcSpendGuardrailMode.SOFT_WARNING,
+            duplicateWindowSeconds = 9_999,
+        ).normalized()
+        check(
+            "spend guardrails: excessive config values clamp to 10_000_000 L$ and 3_600 seconds",
+            clampedHigh.dailyCapLinden == PcLindenSpendGuardrailConfig.MAX_LINDEN_LIMIT &&
+                clampedHigh.singlePaymentWarningLinden == PcLindenSpendGuardrailConfig.MAX_LINDEN_LIMIT &&
+                clampedHigh.duplicateWindowSeconds == PcLindenSpendGuardrailConfig.MAX_DUPLICATE_WINDOW_SECONDS,
+        )
+
+        // 2. Per-account JSON persistence isolation + corrupt JSON fallback
+        val tmpRoot = java.nio.file.Files.createTempDirectory("lp-spend-guardrails-").toFile()
+        try {
+            val store = PcSpendGuardrailStore(tmpRoot)
+            val aliceCfg = PcLindenSpendGuardrailConfig(
+                dailyCapLinden = 1_000,
+                singlePaymentWarningLinden = 400,
+                mode = PcSpendGuardrailMode.HARD_BLOCK,
+                duplicateWindowSeconds = 90,
+            )
+            val bobCfg = PcLindenSpendGuardrailConfig(
+                dailyCapLinden = 5_000,
+                singlePaymentWarningLinden = 0,
+                mode = PcSpendGuardrailMode.SOFT_WARNING,
+                duplicateWindowSeconds = 30,
+            )
+            val savedAlice = store.save("agni_Alice Resident", aliceCfg)
+            val savedBob = store.save("agni_Bob Resident", bobCfg)
+            val reloadedAlice = store.load("agni_Alice Resident")
+            val reloadedBob = store.load("agni_Bob Resident")
+            val unknownAcct = store.load("aditi_Charlie")
+            check(
+                "spend guardrails: per-account JSON persists and isolates cleanly by account key",
+                savedAlice && savedBob &&
+                    reloadedAlice == aliceCfg &&
+                    reloadedBob == bobCfg &&
+                    unknownAcct == PcLindenSpendGuardrailConfig.DEFAULT &&
+                    store.fileForAccount("agni_Alice Resident").name == PcSpendGuardrailStore.CONFIG_FILE_NAME &&
+                    store.fileForAccount("agni_Alice Resident").parentFile != store.fileForAccount("agni_Bob Resident").parentFile,
+            )
+
+            // Corrupt JSON falls back safely to defaults
+            AtomicFiles.writeText(store.fileForAccount("agni_Corrupt"), "{not valid json")
+            check(
+                "spend guardrails: corrupt JSON falls back cleanly to default config",
+                store.load("agni_Corrupt") == PcLindenSpendGuardrailConfig.DEFAULT,
+            )
+
+            // 3. Daily outflow totals: excludes failed/refused/incoming, respects local midnight, deduplicates in-flight notices
+            val vendorUuid = Uuid.parse("11111111-2222-3333-4444-555555555555")!!
+            val aliceUuid = Uuid.parse("22222222-3333-4444-5555-666666666666")!!
+            val ledgerRecords = listOf(
+                // Yesterday 23:59:59 local time -> excluded from today
+                PcLedgerRecord(beforeMidnightMs, "t1", incoming = false, amountLinden = 900, counterpartyId = vendorUuid.toString(), counterpartyName = "Vendor Bot", type = "PAY_OBJECT", success = true, description = ""),
+                // Today settled outgoing L$ 250 -> included
+                PcLedgerRecord(morningMs, "t2", incoming = false, amountLinden = 250, counterpartyId = vendorUuid.toString(), counterpartyName = "Vendor Bot", type = "PAY_OBJECT", success = true, description = ""),
+                // Today refused outgoing L$ 500 -> excluded
+                PcLedgerRecord(morningMs + 5_000L, "t3", incoming = false, amountLinden = 500, counterpartyId = vendorUuid.toString(), counterpartyName = "Vendor Bot", type = "PAY_OBJECT", success = false, description = "Refused"),
+                // Today incoming L$ 1000 -> excluded
+                PcLedgerRecord(morningMs + 10_000L, "t4", incoming = true, amountLinden = 1_000, counterpartyId = aliceUuid.toString(), counterpartyName = "Alice", type = "GIFT", success = true, description = ""),
+            )
+            val notices = listOf(
+                // Matches settled t2 (L$ 250 at morningMs) -> deduplicated, NOT double-counted
+                PcPaymentNotice(1L, PcPaymentDirection.OUTGOING, PcPaymentStatus.SENT, vendorUuid, "Vendor Bot", false, null, 250, "", "", null, morningMs - 1_500L),
+                // Matches refused t3 (L$ 500) -> deduplicated against refused ledger record, NOT counted
+                PcPaymentNotice(2L, PcPaymentDirection.OUTGOING, PcPaymentStatus.SENT, vendorUuid, "Vendor Bot", false, null, 500, "", "", null, morningMs + 4_000L),
+                // Unconfirmed in-flight L$ 150 -> counted!
+                PcPaymentNotice(3L, PcPaymentDirection.OUTGOING, PcPaymentStatus.SENT, aliceUuid, "Alice", true, null, 150, "", "", null, nowMs - 20_000L),
+                // Failed local notice L$ 300 -> excluded
+                PcPaymentNotice(4L, PcPaymentDirection.OUTGOING, PcPaymentStatus.FAILED, aliceUuid, "Alice", true, null, 300, "", "", null, nowMs - 10_000L),
+            )
+            val mergedOutflows = PcLindenSpendGuardrailEvaluator.mergeOutflows(ledgerRecords, notices)
+            val todayTotal = PcLindenSpendGuardrailEvaluator.todayOutflowTotalLinden(mergedOutflows, nowMs, zone)
+            check(
+                "spend guardrails: daily total excludes yesterday/refused/failed/incoming and deduplicates settled notices",
+                todayTotal == 400,
+                "expected=400 actual=$todayTotal outflows=$mergedOutflows",
+            )
+
+            // 4. Rapid duplicate detection: UUID match, case-insensitive name fallback, ignores failed, expires outside window
+            val dupByUuid = PcLindenSpendGuardrailEvaluator.findRecentDuplicate(
+                outflows = mergedOutflows,
+                proposedAmountLinden = 150,
+                targetId = aliceUuid,
+                targetName = "Renamed Alice",
+                windowSeconds = 60,
+                nowMs = nowMs,
+            )
+            check(
+                "spend guardrails: rapid duplicate matches by target UUID first even if display name differs",
+                dupByUuid != null && dupByUuid.amountLinden == 150 && dupByUuid.secondsAgo == 20L,
+            )
+            val dupByNameFallback = PcLindenSpendGuardrailEvaluator.findRecentDuplicate(
+                outflows = mergedOutflows,
+                proposedAmountLinden = 150,
+                targetId = null,
+                targetName = "  ALICE  ",
+                windowSeconds = 60,
+                nowMs = nowMs,
+            )
+            check(
+                "spend guardrails: rapid duplicate falls back to case-insensitive name when UUID is absent",
+                dupByNameFallback != null && dupByNameFallback.amountLinden == 150,
+            )
+            val dupFailedIgnored = PcLindenSpendGuardrailEvaluator.findRecentDuplicate(
+                outflows = mergedOutflows,
+                proposedAmountLinden = 300,
+                targetId = aliceUuid,
+                targetName = "Alice",
+                windowSeconds = 60,
+                nowMs = nowMs,
+            )
+            check(
+                "spend guardrails: rapid duplicate ignores failed payments",
+                dupFailedIgnored == null,
+            )
+            val dupExpired = PcLindenSpendGuardrailEvaluator.findRecentDuplicate(
+                outflows = mergedOutflows,
+                proposedAmountLinden = 150,
+                targetId = aliceUuid,
+                targetName = "Alice",
+                windowSeconds = 15,
+                nowMs = nowMs,
+            )
+            check(
+                "spend guardrails: rapid duplicate expires outside configured window",
+                dupExpired == null,
+            )
+
+            // 5. Evaluation modes (SOFT_WARNING vs HARD_BLOCK)
+            val softEval = PcLindenSpendGuardrailEvaluator.evaluate(
+                config = PcLindenSpendGuardrailConfig(
+                    dailyCapLinden = 500,
+                    singlePaymentWarningLinden = 200,
+                    mode = PcSpendGuardrailMode.SOFT_WARNING,
+                    duplicateWindowSeconds = 60,
+                ),
+                proposedAmountLinden = 250,
+                targetId = vendorUuid,
+                targetName = "Vendor Bot",
+                ledgerRecords = ledgerRecords,
+                paymentNotices = notices,
+                nowMs = nowMs,
+                zoneId = zone,
+            )
+            check(
+                "spend guardrails: SOFT_WARNING requires explicit confirmation and is not hard-blocked",
+                softEval.exceedsDailyCap &&
+                    softEval.exceedsSinglePaymentThreshold &&
+                    softEval.projectedDailyTotalLinden == 650 &&
+                    !softEval.isHardBlocked &&
+                    softEval.requiresExplicitConfirmation &&
+                    !softEval.canProceed(false) &&
+                    softEval.canProceed(true) &&
+                    !PcLindenPayment.canTransmitMoneyTransfer(PcPaymentStep.CONFIRM, PcPaymentValidationResult.Valid(250), softEval, false) &&
+                    PcLindenPayment.canTransmitMoneyTransfer(PcPaymentStep.CONFIRM, PcPaymentValidationResult.Valid(250), softEval, true),
+            )
+
+            val hardEval = PcLindenSpendGuardrailEvaluator.evaluate(
+                config = PcLindenSpendGuardrailConfig(
+                    dailyCapLinden = 500,
+                    singlePaymentWarningLinden = 0,
+                    mode = PcSpendGuardrailMode.HARD_BLOCK,
+                    duplicateWindowSeconds = 60,
+                ),
+                proposedAmountLinden = 250,
+                targetId = vendorUuid,
+                targetName = "Vendor Bot",
+                ledgerRecords = ledgerRecords,
+                paymentNotices = notices,
+                nowMs = nowMs,
+                zoneId = zone,
+            )
+            check(
+                "spend guardrails: HARD_BLOCK prevents transmission even if acknowledged",
+                hardEval.exceedsDailyCap &&
+                    hardEval.isHardBlocked &&
+                    !hardEval.canProceed(false) &&
+                    !hardEval.canProceed(true) &&
+                    !PcLindenPayment.canTransmitMoneyTransfer(PcPaymentStep.CONFIRM, PcPaymentValidationResult.Valid(250), hardEval, true),
+            )
+
+            // 6. Swing UI verification: PcBuyLandDialog, PcSpendGuardrailsConfigDialog, PcPreferencesPanel
+            if (!java.awt.GraphicsEnvironment.isHeadless()) {
+                val host = PcSpendGuardrailHost(
+                    accountKey = { "agni_Alice Resident" },
+                    ledgerRecordsProvider = { ledgerRecords },
+                    paymentNoticesProvider = { notices },
+                    store = store,
+                    clockMs = { nowMs },
+                    zoneIdProvider = { zone },
+                )
+                host.updateConfig(
+                    PcLindenSpendGuardrailConfig(
+                        dailyCapLinden = 1_000,
+                        singlePaymentWarningLinden = 0,
+                        mode = PcSpendGuardrailMode.HARD_BLOCK,
+                        duplicateWindowSeconds = 60,
+                    ),
+                )
+
+                var buyParcelCalls = 0
+                val stubGateway = object : PcWorldAdminGateway {
+                    private fun ok(msg: String) = PcAdminActionResult(true, msg)
+                    override fun updateParcelProperties(draft: PcParcelEditDraft, updateFlags: Long) = ok("ok")
+                    override fun setAutoReturnMinutes(localId: Int, minutes: Int) = ok("ok")
+                    override fun updateAccessList(localId: Int, isBanList: Boolean, entries: List<PcParcelAccessEntry>) = ok("ok")
+                    override fun returnParcelObjects(localId: Int, returnType: PcParcelReturnType) = ok("ok")
+                    override fun buyParcel(localId: Int, forGroup: Boolean, groupId: Uuid?, price: Int): PcAdminActionResult {
+                        buyParcelCalls++
+                        return ok("Purchased parcel #$localId for L$$price")
+                    }
+                    override fun setParcelSale(localId: Int, forSale: Boolean, salePrice: Int, authBuyerId: Uuid?) = ok("ok")
+                    override fun subdivideParcel(bounds: PcParcelSelectionBounds) = ok("ok")
+                    override fun joinParcels(bounds: PcParcelSelectionBounds) = ok("ok")
+                    override fun applyTerraform(bounds: PcParcelSelectionBounds, brush: PcTerraformBrush) = ok("ok")
+                    override fun updateEstateAccess(kind: PcEstateAccessListKind, targetId: Uuid, add: Boolean) = ok("ok")
+                    override fun kickOrTeleportHomeFromEstate(targetId: Uuid, kick: Boolean) = ok("ok")
+                    override fun applyEstateRegionSettings(draft: PcEstateRegionDraft) = ok("ok")
+                    override fun requestLandStats(reportType: PcLandStatReportType, filter: String) = ok("ok")
+                    override fun returnEstateObject(entry: PcLandStatEntry) = ok("ok")
+                    override fun disableEstateObject(entry: PcLandStatEntry) = ok("ok")
+                    override fun sendEstateMessage(message: String) = ok("ok")
+                    override fun restartRegion(cancel: Boolean) = ok("ok")
+                    override fun updateAgentExperiences(llsdXmlPayload: String, experienceId: Uuid, action: PcAgentExperienceAction) = ok("ok")
+                }
+
+                val testParcel = PcParcelSnapshot(
+                    localId = 42,
+                    name = "Sunset Beach",
+                    description = "Oceanfront",
+                    areaSqm = 1024,
+                    ownerId = vendorUuid,
+                    parcelFlags = PcParcelFlags.FOR_SALE,
+                    salePrice = 750,
+                )
+                val buyDialog = PcBuyLandDialog(
+                    owner = null,
+                    parcel = testParcel,
+                    selfId = aliceUuid,
+                    currentBalance = 5_000,
+                    groups = emptyList(),
+                    covenant = PcEstateCovenantInfo(loaded = true, estateName = "Mainland", covenantText = "Be kind."),
+                    gateway = stubGateway,
+                    onStatus = {},
+                    guardrailHost = host,
+                )
+                try {
+                    buyDialog.acceptCovenantCheckForTest.doClick()
+                    val hardBlockedUi = !buyDialog.confirmButtonForTest.isEnabled &&
+                        buyDialog.guardrailBannerForTest != null &&
+                        buyDialog.guardrailBannerForTest?.adjustButton != null
+                    val blockedProgrammatic = !buyDialog.submitPurchaseProgrammaticallyForTest() && buyParcelCalls == 0
+                    check(
+                        "spend guardrails: PcBuyLandDialog hard-blocks UI and programmatic gateway.buyParcel",
+                        hardBlockedUi && blockedProgrammatic,
+                    )
+
+                    // Switch to SOFT_WARNING -> requires explicit confirmation checkbox
+                    host.updateConfig(host.config().copy(mode = PcSpendGuardrailMode.SOFT_WARNING))
+                    javax.swing.SwingUtilities.invokeAndWait {}
+                    val softDisabledBeforeCheck = !buyDialog.confirmButtonForTest.isEnabled
+                    buyDialog.guardrailBannerForTest?.confirmCheckBox?.doClick()
+                    val softEnabledAfterCheck = buyDialog.confirmButtonForTest.isEnabled
+                    check(
+                        "spend guardrails: PcBuyLandDialog soft warning gates Confirm on explicit confirmation checkbox",
+                        softDisabledBeforeCheck && softEnabledAfterCheck,
+                    )
+
+                    // Raise cap inline -> re-evaluates immediately and clears banner
+                    host.updateConfig(host.config().copy(dailyCapLinden = 5_000, mode = PcSpendGuardrailMode.HARD_BLOCK))
+                    javax.swing.SwingUtilities.invokeAndWait {}
+                    check(
+                        "spend guardrails: PcBuyLandDialog re-evaluates immediately after raising daily cap",
+                        buyDialog.confirmButtonForTest.isEnabled && buyDialog.guardrailBannerForTest == null,
+                    )
+                } finally {
+                    buyDialog.dispose()
+                }
+
+                // LindenPaymentDialog interactive guardrail checks (duplicate alert, soft warning, amount edit reset, hard block, inline adjust)
+                val payStubHttp = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                    override suspend fun post(
+                        url: String,
+                        body: ByteArray,
+                        contentType: String,
+                        headers: Map<String, String>,
+                        timeoutMs: Int,
+                    ): HttpResponse = throw UnsupportedOperationException("selftest stub — no network")
+                }
+                val payScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                val paySession = ViewerSession(payStubHttp, payScope)
+                val dummyOwner = javax.swing.JFrame("Spend Guardrail Test")
+                host.updateConfig(
+                    PcLindenSpendGuardrailConfig(
+                        dailyCapLinden = 1_000,
+                        singlePaymentWarningLinden = 0,
+                        mode = PcSpendGuardrailMode.SOFT_WARNING,
+                        duplicateWindowSeconds = 60,
+                    ),
+                )
+                val payDialog = LindenPaymentDialog(
+                    parent = dummyOwner,
+                    session = paySession,
+                    target = PcPaymentTarget.Resident(aliceUuid, "Alice"),
+                    guardrailHost = host,
+                    balanceProvider = { 5_000 },
+                )
+                try {
+                    // Flush initial session.balance.collect rebuild on EDT before interacting
+                    javax.swing.SwingUtilities.invokeAndWait {}
+                    var dupDisabledInitially = false
+                    var dupEnabledAfterAck = false
+                    var ackResetOnEdit = false
+                    javax.swing.SwingUtilities.invokeAndWait {
+                        // Duplicate payment (L$ 150 to Alice 20s ago) disables Confirm until acknowledged
+                        payDialog.customFieldForTest.text = "150"
+                        payDialog.advanceToConfirmForTest()
+                        dupDisabledInitially = payDialog.confirmButtonForTest?.isEnabled == false &&
+                            payDialog.guardrailBannerForTest?.confirmCheckBox != null
+                        payDialog.guardrailBannerForTest?.confirmCheckBox?.doClick()
+                        dupEnabledAfterAck = payDialog.confirmButtonForTest?.isEnabled == true &&
+                            payDialog.guardrailAcknowledgedForTest
+                        // Editing amount resets acknowledgment
+                        payDialog.customFieldForTest.text = "750"
+                        ackResetOnEdit = !payDialog.guardrailAcknowledgedForTest
+                    }
+                    check(
+                        "spend guardrails: LindenPaymentDialog duplicate alert gates Confirm and amount edit resets acknowledgment",
+                        dupDisabledInitially && dupEnabledAfterAck && ackResetOnEdit,
+                        "dupDisabledInitially=$dupDisabledInitially dupEnabledAfterAck=$dupEnabledAfterAck ackResetOnEdit=$ackResetOnEdit",
+                    )
+
+                    // Switch to HARD_BLOCK with dailyCap 1000 (today 400 + 750 = 1150 > 1000)
+                    host.updateConfig(
+                        PcLindenSpendGuardrailConfig(
+                            dailyCapLinden = 1_000,
+                            singlePaymentWarningLinden = 0,
+                            mode = PcSpendGuardrailMode.HARD_BLOCK,
+                            duplicateWindowSeconds = 60,
+                        ),
+                    )
+                    var payHardBlocked = false
+                    javax.swing.SwingUtilities.invokeAndWait {
+                        payHardBlocked = payDialog.confirmButtonForTest?.isEnabled == false &&
+                            payDialog.guardrailBannerForTest?.adjustButton != null &&
+                            payDialog.guardrailBannerForTest?.confirmCheckBox == null
+                    }
+                    // Raising cap inline re-evaluates immediately and enables Confirm
+                    host.updateConfig(host.config().copy(dailyCapLinden = 5_000))
+                    var payReenabledAfterRaise = false
+                    javax.swing.SwingUtilities.invokeAndWait {
+                        payReenabledAfterRaise = payDialog.confirmButtonForTest?.isEnabled == true &&
+                            payDialog.guardrailBannerForTest == null
+                    }
+                    check(
+                        "spend guardrails: LindenPaymentDialog hard-blocks over-cap payment and re-evaluates after raising cap",
+                        payHardBlocked && payReenabledAfterRaise,
+                        "payHardBlocked=$payHardBlocked payReenabledAfterRaise=$payReenabledAfterRaise",
+                    )
+                } finally {
+                    javax.swing.SwingUtilities.invokeAndWait {
+                        payDialog.dispose()
+                        dummyOwner.dispose()
+                    }
+                    payScope.cancel()
+                }
+
+                // Config dialog round-trip save
+                val cfgDialog = PcSpendGuardrailsConfigDialog(owner = null, guardrailHost = host)
+                try {
+                    cfgDialog.dailyCapSpinner.value = 2_500
+                    cfgDialog.singlePaymentSpinner.value = 600
+                    cfgDialog.modeCombo.selectedItem = PcSpendGuardrailMode.HARD_BLOCK
+                    cfgDialog.duplicateWindowSpinner.value = 120
+                    cfgDialog.saveAndClose()
+                    val persisted = store.load("agni_Alice Resident")
+                    check(
+                        "spend guardrails: PcSpendGuardrailsConfigDialog saves updated settings to per-account store",
+                        persisted.dailyCapLinden == 2_500 &&
+                            persisted.singlePaymentWarningLinden == 600 &&
+                            persisted.mode == PcSpendGuardrailMode.HARD_BLOCK &&
+                            persisted.duplicateWindowSeconds == 120,
+                    )
+                } finally {
+                    cfgDialog.dispose()
+                }
+
+                // Preferences panel searchability
+                val prefRow = PcSpendGuardrailSummaryRow(ownerProvider = { null }, guardrailHost = host)
+                try {
+                    val prefSection = buildPreferenceSection(
+                        id = "spend_guardrails",
+                        category = PcPreferenceCategory.GENERAL,
+                        title = PcStrings.desktop("L$ Spend Guardrails"),
+                        keywords = listOf("spend", "guardrail", "daily cap", "duplicate", "hard block"),
+                    ) {
+                        addRow(prefRow)
+                    }
+                    check(
+                        "spend guardrails: PcPreferencesPanel section matches guardrail, daily cap, and duplicate queries",
+                        prefSection.matches("guardrail") &&
+                            prefSection.matches("daily cap") &&
+                            prefSection.matches("duplicate") &&
+                            !prefSection.matches("xyznonexistenttoken"),
+                    )
+                } finally {
+                    prefRow.disposeBinding()
+                }
+            }
+        } finally {
+            tmpRoot.deleteRecursively()
         }
     }
 
