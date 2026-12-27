@@ -25,7 +25,7 @@
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
     <WindowsTargetPlatformMinVersion>10.0.17763.0</WindowsTargetPlatformMinVersion>
     <UseWinUI>true</UseWinUI>
-    <RuntimeIdentifiers>win10-x64</RuntimeIdentifiers>
+    <RuntimeIdentifiers>win10-x64;win10-arm64</RuntimeIdentifiers>
     <!-- D1/D2: unpackaged + self-contained. No Package.appxmanifest exists
          or is wanted; AppxPackage=false switches the MSIX tooling off. -->
     <EnableMsixTooling>true</EnableMsixTooling>
@@ -33,11 +33,7 @@
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <AppxPackage>false</AppxPackage>
   </PropertyGroup>
-  <ItemGroup>
-    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.0" />
-    <PackageReference Include="Microsoft.Windows.CppWinRT" Version="2.0.250303.1" />
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3719.77" />
-  </ItemGroup>
+  <Import Project="..\NuGetPackages.props" />
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|x64">
@@ -47,6 +43,14 @@
     <ProjectConfiguration Include="Release|x64">
       <Configuration>Release</Configuration>
       <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|ARM64">
+      <Configuration>Debug</Configuration>
+      <Platform>ARM64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|ARM64">
+      <Configuration>Release</Configuration>
+      <Platform>ARM64</Platform>
     </ProjectConfiguration>
   </ItemGroup>
   <PropertyGroup Label="Configuration">
@@ -65,24 +69,27 @@
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <LinkIncremental>false</LinkIncremental>
   </PropertyGroup>
-  <!-- Deterministic output layout: bin\<Platform>\<Configuration>\ beside
-       the project, so CI can assert exact paths. -->
-  <PropertyGroup>
-    <OutDir>$(ProjectDir)bin\$(Platform)\$(Configuration)\</OutDir>
-    <IntDir>$(ProjectDir)obj\$(Platform)\$(Configuration)\</IntDir>
-  </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <ImportGroup Label="ExtensionSettings">
   </ImportGroup>
   <ImportGroup Label="PropertySheets">
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
+  <!-- Deterministic output layout: bin\<Platform>\<Configuration>\ beside
+       the project, so CI can assert exact paths. Placed after
+       Microsoft.Cpp.props and PropertySheets so Windows Store props do not
+       override OutDir to $(SolutionDir)$(Platform)\$(Configuration)\$(MSBuildProjectName)\. -->
+  <PropertyGroup>
+    <OutDir>$(ProjectDir)bin\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)obj\$(Platform)\$(Configuration)\</IntDir>
+  </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
       <PrecompiledHeader>Use</PrecompiledHeader>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
       <PrecompiledHeaderOutputFile>$(IntDir)pch.pch</PrecompiledHeaderOutputFile>
       <WarningLevel>Level4</WarningLevel>
+      <TreatWarningAsError>true</TreatWarningAsError>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <ConformanceMode>true</ConformanceMode>
       <!-- /utf-8: sources are UTF-8 (one em dash literal). /bigobj: XAML
@@ -93,8 +100,11 @@
            (6 headers, plain two-arg calls) and break MSVC compiles
            the moment one is included after pch.h. No source uses the
            bare macros. Session 852 audit proved the trap by macro
-           simulation; keep this defined for every configuration. -->
-      <PreprocessorDefinitions>NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+           simulation; keep this defined for every configuration.
+           DISABLE_XAML_GENERATED_MAIN: App.xaml.cpp defines a custom
+           wWinMain (to parse smoke-mode CLI flags), so suppress the
+           XAML-generated wWinMain in XamlTypeInfo.g.cpp. -->
+      <PreprocessorDefinitions>NOMINMAX;DISABLE_XAML_GENERATED_MAIN;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -158,6 +168,7 @@
     <ClInclude Include="HttpResponseCapPolicy.h" />
     <ClInclude Include="RlvaPolicy.h" />
     <ClInclude Include="LocalizationCatalogPolicy.h" />
+    <ClInclude Include="PortableStoragePolicy.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>
@@ -183,7 +194,6 @@
     <ClCompile Include="$(GeneratedFilesDir)module.g.cpp" />
   </ItemGroup>
   <ItemGroup>
-    <Midl Include="App.idl" />
     <Midl Include="MainWindow.idl" />
   </ItemGroup>
   <!-- The unified U-63 + app-shell catalogue for en, fr, and ja.

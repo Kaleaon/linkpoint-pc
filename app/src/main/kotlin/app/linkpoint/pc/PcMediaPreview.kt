@@ -3,23 +3,6 @@ package app.linkpoint.pc
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.audio.SoundFetcher
 import app.linkpoint.core.model.InventoryItem
-import java.awt.BorderLayout
-import java.awt.Dimension
-import java.awt.FlowLayout
-import java.awt.Window
-import java.awt.event.WindowAdapter
-import java.awt.event.WindowEvent
-import java.util.concurrent.atomic.AtomicLong
-import javax.sound.sampled.AudioFormat
-import javax.swing.BorderFactory
-import javax.swing.BoxLayout
-import javax.swing.JButton
-import javax.swing.JCheckBox
-import javax.swing.JDialog
-import javax.swing.JLabel
-import javax.swing.JPanel
-import javax.swing.SwingUtilities
-import javax.swing.WindowConstants
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,19 +11,31 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.max
-import kotlin.math.min
+import java.awt.BorderLayout
+import java.awt.Dimension
+import java.awt.FlowLayout
+import java.awt.Window
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
+import java.util.concurrent.atomic.AtomicLong
+import javax.swing.BorderFactory
+import javax.swing.BoxLayout
+import javax.swing.JButton
+import javax.swing.JCheckBox
+import javax.swing.JDialog
+import javax.swing.JPanel
+import javax.swing.SwingUtilities
+import javax.swing.WindowConstants
 
 /**
  * Local-only inventory sound preview controller + non-modal media preview
  * dialog (sound audition, animation preview, and gesture playback).
  *
  * [PcSoundPreviewController] decodes Ogg Vorbis bytes via [StbVorbisDecoder]
- * and streams PCM over a dedicated non-spatial Java Sound [PcmLine]
- * (shared from `ParcelMusicPlayer.kt`) decoupled from
- * [app.linkpoint.core.audio.SoundScene]. It emits ZERO Second Life simulator
- * packets and stops cleanly when muted, closed, or superseded by another
- * preview request.
+ * and plays PCM on a non-spatial stereo channel on the shared
+ * [OpenAlSoundBackend], respecting master mute and output device switching.
+ * It emits ZERO Second Life simulator packets and stops cleanly when muted,
+ * closed, or superseded by another preview request.
  */
 
 sealed class PcSoundPreviewState {
@@ -55,24 +50,43 @@ fun interface PcSoundByteProvider {
     suspend fun fetchOggBytes(assetId: Uuid): ByteArray?
 }
 
+/** Non-spatial audio preview sink abstraction (OpenAL Soft in production, injectable in `--selftest`). */
+interface PcSoundPreviewSink {
+    /** Starts non-spatial playback of [pcm], returning a non-zero handle or `0` if unavailable/muted. */
+    fun playPreview(pcm: DecodedPcm, onComplete: () -> Unit): Int
+
+    /** Stops an active preview started with [playPreview]. */
+    fun stopPreview(handle: Int)
+}
+
+/** Default [PcSoundPreviewSink] routing previews through the shared [OpenAlSoundBackend]. */
+class OpenAlSoundPreviewSink(
+    private val backendProvider: () -> OpenAlSoundBackend?,
+) : PcSoundPreviewSink {
+    override fun playPreview(pcm: DecodedPcm, onComplete: () -> Unit): Int =
+        backendProvider()?.playPreviewPcm(pcm, gain = 1f, onComplete = onComplete) ?: 0
+
+    override fun stopPreview(handle: Int) {
+        if (handle != 0) backendProvider()?.stopPreview(handle)
+    }
+}
+
 class PcSoundPreviewController(
     private val scope: CoroutineScope,
     private val byteProvider: PcSoundByteProvider,
     private val decoder: VorbisDecoder = StbVorbisDecoder(),
-    private val lineFactory: LineFactory = JavaSoundLineFactory(),
-    private val outputDevice: () -> String? = { null },
+    private val previewSink: PcSoundPreviewSink,
 ) {
     constructor(
         scope: CoroutineScope,
         fetcher: SoundFetcher,
+        backendProvider: () -> OpenAlSoundBackend?,
         decoder: VorbisDecoder = StbVorbisDecoder(),
-        lineFactory: LineFactory = JavaSoundLineFactory(),
-        outputDevice: () -> String? = { null },
     ) : this(
         scope = scope,
         byteProvider = PcSoundByteProvider { assetId ->
             fetcher.request(assetId)
-            for (attempt in 0 until 60) {
+            repeat(60) {
                 fetcher.peek(assetId)?.let { return@PcSoundByteProvider it.bytes }
                 fetcher.failure(assetId)?.let { throw it }
                 delay(100L)
@@ -80,8 +94,7 @@ class PcSoundPreviewController(
             fetcher.peek(assetId)?.bytes
         },
         decoder = decoder,
-        lineFactory = lineFactory,
-        outputDevice = outputDevice,
+        previewSink = OpenAlSoundPreviewSink(backendProvider),
     )
 
     private val epoch = AtomicLong(0L)
@@ -99,7 +112,7 @@ class PcSoundPreviewController(
     private var activeJob: Job? = null
 
     @Volatile
-    private var activeLine: PcmLine? = null
+    private var activeHandle: Int = 0
 
     @Volatile
     private var activeAssetId: Uuid? = null
@@ -142,35 +155,23 @@ class PcSoundPreviewController(
                     setState(PcSoundPreviewState.Stopped(assetId))
                     return@launch
                 }
-                val format = AudioFormat(pcm.sampleRate.toFloat(), 16, 2, true, false)
-                val line = lineFactory.create(format, outputDevice())
-                activeLine = line
-                setState(PcSoundPreviewState.Playing(assetId, pcm.sampleRate, pcm.frames))
-                try {
-                    val chunkFrames = max(256, pcm.sampleRate / 10)
-                    val chunk = ShortArray(chunkFrames * 2)
-                    val bytes = ByteArray(chunkFrames * 4)
-                    var frame = 0
-                    while (frame < pcm.frames && epoch.get() == myEpoch && !muted) {
-                        val nFrames = min(chunkFrames, pcm.frames - frame)
-                        val shorts = nFrames * 2
-                        System.arraycopy(pcm.samples, frame * 2, chunk, 0, shorts)
-                        PcmMath.applyStereoGain(chunk, 1f, 1f)
-                        PcmMath.toBytes(chunk, 0, shorts, bytes)
-                        line.write(bytes, 0, shorts * 2)
-                        frame += nFrames
+                val handle = previewSink.playPreview(pcm) {
+                    if (epoch.get() == myEpoch) {
+                        activeHandle = 0
+                        setState(PcSoundPreviewState.Stopped(assetId))
                     }
-                    if (epoch.get() == myEpoch && !muted) {
-                        line.drain()
-                    }
-                } finally {
-                    runCatching { line.stop() }
-                    runCatching { line.close() }
-                    if (activeLine === line) activeLine = null
                 }
-                if (epoch.get() == myEpoch) {
+                if (epoch.get() != myEpoch || muted) {
+                    if (handle != 0) previewSink.stopPreview(handle)
                     setState(PcSoundPreviewState.Stopped(assetId))
+                    return@launch
                 }
+                if (handle == 0) {
+                    setState(PcSoundPreviewState.Stopped(assetId))
+                    return@launch
+                }
+                activeHandle = handle
+                setState(PcSoundPreviewState.Playing(assetId, pcm.sampleRate, pcm.frames))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -198,11 +199,11 @@ class PcSoundPreviewController(
         epoch.incrementAndGet()
         activeJob?.cancel()
         activeJob = null
-        activeLine?.let { line ->
-            runCatching { line.stop() }
-            runCatching { line.close() }
+        val handle = activeHandle
+        activeHandle = 0
+        if (handle != 0) {
+            runCatching { previewSink.stopPreview(handle) }
         }
-        activeLine = null
         val prev = activeAssetId
         activeAssetId = null
         if (emitStopped && prev != null) {

@@ -14,45 +14,112 @@ name: winui-ci
 
 on:
   push:
+    branches: ["main"]
     paths:
       - "winui/**"
       - "benchmarks/budgets.json"
       - "tools/evaluate-benchmarks.py"
+      - "tools/check-winui-policy-headers.py"
+      - "docs/WINUI-POLICY-TRIAGE.md"
       - ".github/workflows/winui-ci.yml"
   pull_request:
-    paths:
-      - "winui/**"
-      - "benchmarks/budgets.json"
-      - "tools/evaluate-benchmarks.py"
-      - ".github/workflows/winui-ci.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: winui-ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: winui-ci-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  build:
-    runs-on: windows-latest
-    timeout-minutes: 45
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      winui: ${{ steps.filter.outputs.winui }}
     steps:
       - name: Check out linkpoint-pc
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Verify all 36 policy headers are registered and included
+      - name: Detect WinUI and policy changes
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" != "pull_request" ]; then
+            echo "Non-pull_request event (${EVENT_NAME}); enabling WinUI build."
+            echo "winui=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          if [ -z "${BASE_SHA}" ]; then
+            echo "Pull request base SHA is empty; defaulting to winui=true."
+            echo "winui=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "${BASE_SHA}"
+          fi
+
+          changed="false"
+          while IFS= read -r file; do
+            case "${file}" in
+              winui/* | \
+              benchmarks/budgets.json | \
+              tools/evaluate-benchmarks.py | \
+              tools/check-winui-policy-headers.py | \
+              docs/WINUI-POLICY-TRIAGE.md | \
+              .github/workflows/winui-ci.yml)
+                echo "Matched WinUI CI watched path: ${file}"
+                changed="true"
+                break
+                ;;
+            esac
+          done < <(git -c core.quotepath=false diff --name-only --no-renames "${BASE_SHA}" HEAD)
+
+          echo "winui=${changed}" >> "${GITHUB_OUTPUT}"
+          echo "WinUI change filter result: winui=${changed}"
+
+  build:
+    needs: changes
+    if: needs.changes.outputs.winui == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: x64
+            artifact: linkpoint-winui-helloworld-x64
+          - platform: ARM64
+            artifact: linkpoint-winui-helloworld-arm64
+    steps:
+      - name: Check out linkpoint-pc
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify all 37 policy headers are registered and included
         shell: pwsh
         run: python tools/check-winui-policy-headers.py
 
       - name: Add MSBuild to PATH
-        uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
+        uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
 
-      - name: Build WinUI policy header tests (Release, x64)
-        run: msbuild winui\PolicyTests\PolicyTests.vcxproj -m -p:Configuration=Release -p:Platform=x64
+      - name: Build WinUI policy header tests (Release, ${{ matrix.platform }})
+        run: msbuild winui\PolicyTests\PolicyTests.vcxproj -m -p:Configuration=Release -p:Platform=${{ matrix.platform }}
 
-      - name: Run WinUI policy header self-tests and native C++20 microbenchmarks
+      - name: Run WinUI policy header self-tests and native C++20 microbenchmarks (native x64 host)
+        if: matrix.platform == 'x64'
         shell: pwsh
         run: |
           $exe = "winui\PolicyTests\bin\x64\Release\PolicyTests.exe"
@@ -62,27 +129,30 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "WinUI PolicyTests failed ($LASTEXITCODE)" }
 
       - name: Cache NuGet packages
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/nuget-packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('winui/LinkpointWinUI/LinkpointWinUI.vcxproj') }}
+          key: ${{ runner.os }}-${{ matrix.platform }}-nuget-${{ hashFiles('winui/NuGetPackages.props') }}
           restore-keys: |
+            ${{ runner.os }}-${{ matrix.platform }}-nuget-
             ${{ runner.os }}-nuget-
 
-      - name: Restore NuGet packages (Windows App SDK + C++/WinRT)
+      - name: Restore NuGet packages (Windows App SDK + C++/WinRT, ${{ matrix.platform }})
         env:
           NUGET_PACKAGES: ${{ runner.temp }}/nuget-packages
-        run: msbuild winui\LinkpointWinUI.sln -t:Restore -p:Configuration=Release -p:Platform=x64
+        run: msbuild winui\LinkpointWinUI.sln -t:Restore -p:Configuration=Release -p:Platform=${{ matrix.platform }}
 
-      - name: Build LinkpointWinUI and policy header check (Release, x64, /W4, NOMINMAX)
+      - name: Build LinkpointWinUI and policy header check (Release, ${{ matrix.platform }}, /W4, NOMINMAX)
         env:
           NUGET_PACKAGES: ${{ runner.temp }}/nuget-packages
-        run: msbuild winui\LinkpointWinUI.sln -m -p:Configuration=Release -p:Platform=x64
+        run: msbuild winui\LinkpointWinUI.sln -m -p:Configuration=Release -p:Platform=${{ matrix.platform }}
 
       - name: Verify PolicyHeaderCheck compiled cleanly under /W4 and NOMINMAX
         shell: pwsh
+        env:
+          TARGET_PLATFORM: ${{ matrix.platform }}
         run: |
-          $obj = "winui\LinkpointWinUI\obj\x64\Release\PolicyHeaderCheck.obj"
+          $obj = "winui\LinkpointWinUI\obj\$env:TARGET_PLATFORM\Release\PolicyHeaderCheck.obj"
           if (-not (Test-Path $obj)) {
             throw "PolicyHeaderCheck.obj was not produced - policy headers were not compiled"
           }
@@ -90,14 +160,17 @@ jobs:
 
       - name: Verify the self-contained output
         shell: pwsh
+        env:
+          TARGET_PLATFORM: ${{ matrix.platform }}
         run: |
-          $out = "winui\LinkpointWinUI\bin\x64\Release"
+          $out = "winui\LinkpointWinUI\bin\$env:TARGET_PLATFORM\Release"
           foreach ($f in @("LinkpointWinUI.exe", "LinkpointWinUI.pri", "Microsoft.UI.Xaml.dll")) {
             if (-not (Test-Path (Join-Path $out $f))) { throw "missing build output: $f" }
-            Write-Host "found $f"
+            Write-Host "found $f ($env:TARGET_PLATFORM)"
           }
 
       - name: Launch LinkpointWinUI.exe in headless smoke mode (--smoke-exit)
+        if: matrix.platform == 'x64'
         shell: pwsh
         run: |
           $exe = Resolve-Path "winui\LinkpointWinUI\bin\x64\Release\LinkpointWinUI.exe"
@@ -116,10 +189,12 @@ jobs:
           Get-Content $smokeJson
 
       - name: Enforce WinUI native benchmark, smoke startup, and output size budgets
+        if: matrix.platform == 'x64'
         shell: pwsh
         run: |
           python tools\evaluate-benchmarks.py `
             --budgets benchmarks\budgets.json `
+            --platform windows `
             --report "winui-benchmark-reports\native-benchmark-winui.json" `
             --report "winui-benchmark-reports\winui-smoke.json" `
             --measure-size "winui_output_mb=winui\LinkpointWinUI\bin\x64\Release" `
@@ -129,15 +204,52 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "WinUI benchmark/size budget gate failed ($LASTEXITCODE)" }
 
       - name: Upload WinUI benchmark and smoke reports
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && matrix.platform == 'x64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: winui-benchmarks-x64
           path: winui-benchmark-reports/
           if-no-files-found: ignore
 
       - name: Upload the run-proof artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linkpoint-winui-helloworld-x64
-          path: winui/LinkpointWinUI/bin/x64/Release/
+          name: ${{ matrix.artifact }}
+          path: winui/LinkpointWinUI/bin/${{ matrix.platform }}/Release/
+
+  winui-ci-gate:
+    name: winui-ci-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [changes, build]
+    if: always()
+    steps:
+      - name: Evaluate WinUI CI gate
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          WINUI_CHANGED: ${{ needs.changes.outputs.winui }}
+        run: |
+          set -euo pipefail
+          echo "changes result: ${CHANGES_RESULT}"
+          echo "winui changed: ${WINUI_CHANGED}"
+          echo "build result: ${BUILD_RESULT}"
+
+          if [ "${CHANGES_RESULT}" != "success" ]; then
+            echo "::error::WinUI change filter job did not succeed (result=${CHANGES_RESULT})."
+            exit 1
+          fi
+
+          if [ "${BUILD_RESULT}" = "success" ]; then
+            echo "WinUI CI gate passed (changes=${CHANGES_RESULT}, build=${BUILD_RESULT})."
+            exit 0
+          fi
+
+          if [ "${BUILD_RESULT}" = "skipped" ] && [ "${WINUI_CHANGED}" = "false" ]; then
+            echo "WinUI CI gate passed (no WinUI changes; build skipped)."
+            exit 0
+          fi
+
+          echo "::error::WinUI CI gate failed (changes=${CHANGES_RESULT}, winui=${WINUI_CHANGED}, build=${BUILD_RESULT})."
+          exit 1

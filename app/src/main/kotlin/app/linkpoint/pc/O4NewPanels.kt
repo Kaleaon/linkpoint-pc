@@ -7,7 +7,6 @@ import app.linkpoint.core.net.WearableEntry
 import app.linkpoint.core.scene.PCode
 import app.linkpoint.core.scene.SimObject
 import java.awt.BorderLayout
-import java.awt.Color
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Font
@@ -234,8 +233,8 @@ class PcParcelPanel(
     private val musicSnapshotProvider: () -> ParcelMusicSnapshot = { ParcelMusicSnapshot() },
     private val onPlayMusic: (String) -> Unit = {},
     private val onStopMusic: () -> Unit = {},
-    private val onOpenMediaUrl: (java.net.URI) -> Unit = { uri -> openExternalBrowser(uri) },
-    private val onCopyText: (String) -> Unit = { text -> copyToClipboard(text) },
+    private val onOpenMediaUrl: (java.net.URI) -> Unit = { uri -> openExternalBrowserAsync(uri, "parcel panel") },
+    private val onCopyText: (String) -> Unit = { text -> BugReports.copyToClipboard(text) },
     private val onStatus: (String) -> Unit = {},
     private val audioPlayer: PcParcelAudioPlayer? = null,
     private val onCustomUrlSaved: (String) -> Unit = {},
@@ -270,6 +269,22 @@ class PcParcelPanel(
     private val mediaToggleButton = JButton(PcStrings.desktop("Play Media"))
     private val mediaResetOverrideButton = JButton(PcStrings.desktop("Follow Simulator"))
     private val runtimeNoticeLabel = SwingSafeText.disableHtml(JLabel(""))
+    private val musicMediaController = ParcelMusicMediaController(
+        musicPlayStopButton = musicPlayStopButton,
+        copyMusicUrlButton = copyMusicUrlButton,
+        openMediaButton = openMediaButton,
+        copyMediaUrlButton = copyMediaUrlButton,
+        streamStatusLabel = streamStatusLabel,
+        musicUrlProvider = { parcelProvider()?.musicUrl?.trim().orEmpty() },
+        mediaUrlProvider = { parcelProvider()?.mediaUrl?.trim().orEmpty() },
+        musicSnapshotProvider = musicSnapshotProvider,
+        onPlayMusic = onPlayMusic,
+        onStopMusic = onStopMusic,
+        onOpenMediaUrl = onOpenMediaUrl,
+        onCopyText = onCopyText,
+        onStatus = onStatus,
+        onAfterMusicToggle = { refresh() },
+    )
 
     init {
         area.isEditable = false
@@ -371,51 +386,7 @@ class PcParcelPanel(
 
         add(south, BorderLayout.SOUTH)
 
-        musicPlayStopButton.addActionListener {
-            val snap = musicSnapshotProvider()
-            val active = snap.state == ParcelMusicState.PLAYING ||
-                snap.state == ParcelMusicState.CONNECTING ||
-                snap.state == ParcelMusicState.BUFFERING ||
-                snap.state == ParcelMusicState.RECONNECTING
-            if (active) {
-                onStopMusic()
-            } else {
-                val url = parcelProvider()?.musicUrl?.trim().orEmpty()
-                if (StreamUrlValidator.isValid(url)) {
-                    onPlayMusic(url)
-                } else {
-                    onStatus("Parcel music URL is missing or not an HTTP/HTTPS stream.")
-                }
-            }
-            refresh()
-        }
-
-        copyMusicUrlButton.addActionListener {
-            val url = parcelProvider()?.musicUrl?.trim().orEmpty()
-            if (url.isNotEmpty()) {
-                onCopyText(url)
-                onStatus("Copied parcel music URL to clipboard.")
-            }
-        }
-
-        openMediaButton.addActionListener {
-            val url = parcelProvider()?.mediaUrl?.trim().orEmpty()
-            val validated = StreamUrlValidator.validate(url)
-            if (validated.isSuccess) {
-                onOpenMediaUrl(validated.getOrThrow())
-                onStatus("Opening parcel media URL in browser…")
-            } else {
-                onStatus("Blocked parcel media URL: ${validated.exceptionOrNull()?.message ?: "invalid URL"}")
-            }
-        }
-
-        copyMediaUrlButton.addActionListener {
-            val url = parcelProvider()?.mediaUrl?.trim().orEmpty()
-            if (url.isNotEmpty()) {
-                onCopyText(url)
-                onStatus("Copied parcel media URL to clipboard.")
-            }
-        }
+        musicMediaController.bind()
 
         refreshButton.addActionListener { refresh() }
         refresh()
@@ -432,39 +403,12 @@ class PcParcelPanel(
         area.text = lines.joinToString("\n")
         area.caretPosition = 0
 
-        val musicUrl = parcel?.musicUrl?.trim().orEmpty()
-        val validMusic = StreamUrlValidator.isValid(musicUrl)
-        val active = snap.state == ParcelMusicState.PLAYING ||
-            snap.state == ParcelMusicState.CONNECTING ||
-            snap.state == ParcelMusicState.BUFFERING ||
-            snap.state == ParcelMusicState.RECONNECTING
-        musicPlayStopButton.text = if (active) "Stop Music" else "Play Music"
-        musicPlayStopButton.isEnabled = active || validMusic
-        musicPlayStopButton.toolTipText = when {
-            active -> "Stop parcel music stream"
-            validMusic -> "Play parcel music stream: $musicUrl"
-            musicUrl.isBlank() -> "This parcel has no music stream URL"
-            else -> "Blocked non-HTTP(S) music URL"
-        }
-        copyMusicUrlButton.isEnabled = musicUrl.isNotEmpty()
-
-        val mediaUrl = parcel?.mediaUrl?.trim().orEmpty()
-        val validMedia = StreamUrlValidator.isValid(mediaUrl)
-        openMediaButton.isEnabled = validMedia
-        openMediaButton.toolTipText = when {
-            validMedia -> "Open parcel media URL in your system browser"
-            mediaUrl.isBlank() -> "This parcel has no media URL"
-            else -> "Blocked non-HTTP(S) media URL"
-        }
-        copyMediaUrlButton.isEnabled = mediaUrl.isNotEmpty()
-
-        streamStatusLabel.text = formatStreamStatus(snap)
-        streamStatusLabel.toolTipText = snap.displayTitle.takeIf { it.isNotBlank() } ?: snap.errorMessage.takeIf { it.isNotBlank() }
+        musicMediaController.refresh()
 
         val player = audioPlayer ?: return
         val st = player.state.value
         val banner = st.nowPlayingBanner
-        val stationBitrate = st.musicMeta.bitrateKbps?.let { " (${it} kbps)" }.orEmpty()
+        val stationBitrate = st.musicMeta.bitrateKbps?.let { " ($it kbps)" }.orEmpty()
         nowPlayingLabel.text = "Now Playing: ${banner ?: "—"}$stationBitrate"
         nowPlayingLabel.toolTipText = nowPlayingLabel.text
         val urlSummary = st.activeMusicUrl?.ifBlank { null } ?: "none"
@@ -519,28 +463,6 @@ class PcParcelPanel(
             ParcelMusicState.PAUSED -> "Music paused"
             ParcelMusicState.ERROR -> "Music error: ${snap.errorMessage.ifBlank { "stream unavailable" }}"
             ParcelMusicState.STOPPED -> if (snap.url.isNotBlank()) "Music stopped" else "Music: none"
-        }
-
-        private fun copyToClipboard(text: String) {
-            runCatching {
-                val sel = java.awt.datatransfer.StringSelection(text)
-                java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(sel, null)
-            }
-        }
-
-        private fun openExternalBrowser(uri: java.net.URI) {
-            Thread({
-                runCatching {
-                    if (java.awt.Desktop.isDesktopSupported()) {
-                        val desktop = java.awt.Desktop.getDesktop()
-                        if (desktop.isSupported(java.awt.Desktop.Action.BROWSE)) {
-                            desktop.browse(uri)
-                        }
-                    }
-                }.onFailure { e ->
-                    AppLog.error("parcel panel: failed to open media URL in browser", e)
-                }
-            }, "linkpoint-open-media-browser").apply { isDaemon = true }.start()
         }
     }
 }
@@ -1052,76 +974,5 @@ class PcTeleportPanel(
     fun stop() {
         elapsedTimer.stop()
         coordinator.removeListener(coordinatorListener)
-    }
-}
-
-/**
- * Interactive Objects panel (1060): shows region objects and lets the resident open Shared Media
- * (MOAP) for any selected object that carries media entries.
- */
-class PcObjectsPanel(
-    private val objectsProvider: () -> List<SimObject>,
-    private val tracker: ObjectMediaTracker,
-    private val onOpenSharedMedia: (app.linkpoint.base.Uuid, Int) -> Unit,
-) : JPanel(BorderLayout(6, 6)) {
-
-    private val listModel = DefaultListModel<String>()
-    private val list = JList(listModel).apply { selectionMode = ListSelectionModel.SINGLE_SELECTION }
-    private val headerLabel = SwingSafeText.disableHtml(JLabel(PcStrings.desktop("OBJECTS · 1060")))
-    private val openMediaButton = JButton(PcStrings.desktop("Open Shared Media")).apply { isEnabled = false }
-    private val refreshButton = JButton(PcStrings.desktop("Refresh"))
-    private var displayedObjects: List<SimObject> = emptyList()
-
-    init {
-        border = BorderFactory.createEmptyBorder(6, 6, 6, 6)
-        add(headerLabel, BorderLayout.NORTH)
-        add(JScrollPane(list), BorderLayout.CENTER)
-        val bar = JPanel(FlowLayout(FlowLayout.RIGHT)).apply {
-            add(openMediaButton)
-            add(refreshButton)
-        }
-        add(bar, BorderLayout.SOUTH)
-
-        list.addListSelectionListener { updateSelectionButton() }
-        openMediaButton.addActionListener {
-            val obj = displayedObjects.getOrNull(list.selectedIndex) ?: return@addActionListener
-            val fullId = obj.fullId ?: return@addActionListener
-            val face = PcSharedMediaLogic.listMediaFaces(tracker, fullId).firstOrNull()?.first ?: 0
-            onOpenSharedMedia(fullId, face)
-        }
-        refreshButton.addActionListener { refresh() }
-        refresh()
-    }
-
-    private fun updateSelectionButton() {
-        val obj = displayedObjects.getOrNull(list.selectedIndex)
-        val fullId = obj?.fullId
-        openMediaButton.isEnabled = fullId != null && PcSharedMediaLogic.listMediaFaces(tracker, fullId).isNotEmpty()
-    }
-
-    fun refresh() {
-        val objects = objectsProvider()
-        val roots = objects.count { it.parentId == 0L }
-        headerLabel.text = if (objects.isEmpty()) {
-            "OBJECTS · 1060 — No objects have arrived from the simulator yet."
-        } else {
-            "OBJECTS · 1060 — ${objects.size} objects ($roots roots)"
-        }
-        displayedObjects = objects.sortedWith(compareBy({ it.parentId != 0L }, { it.localId })).take(200)
-        listModel.clear()
-        for (o in displayedObjects) {
-            val p = o.position
-            val fullId = o.fullId
-            val mediaTag = if (fullId != null && PcSharedMediaLogic.listMediaFaces(tracker, fullId).isNotEmpty()) {
-                " [MOAP]"
-            } else {
-                ""
-            }
-            val childTag = if (o.parentId != 0L) " (child of #${o.parentId})" else ""
-            listModel.addElement(
-                "#${o.localId} ${objectKindLabel(o.pcode)} at ${"%.1f".format(p.x)}, ${"%.1f".format(p.y)}, ${"%.1f".format(p.z)}$childTag$mediaTag",
-            )
-        }
-        updateSelectionButton()
     }
 }

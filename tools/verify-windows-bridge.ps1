@@ -3,6 +3,10 @@
 #
 # Expects app/build/linkpoint-pc.jar and app/.deps/*.jar to exist
 # (produced by app/build-windows.ps1).
+param(
+    [ValidateSet("x64", "arm64")]
+    [string]$Arch = "x64"
+)
 $ErrorActionPreference = "Stop"
 
 trap {
@@ -16,13 +20,22 @@ $RepoDir = Split-Path -Parent $ToolsDir
 $AppDir = Join-Path $RepoDir "app"
 $JarPath = Join-Path $AppDir "build\linkpoint-pc.jar"
 $DepsDir = Join-Path $AppDir ".deps"
+$ArchDepsDir = Join-Path $DepsDir $Arch
 $HelperJava = Join-Path $ToolsDir "VerifyWindowsNtfs.java"
 
 if (-not (Test-Path $JarPath)) {
     throw "Built jar not found at $JarPath - run app/build-windows.ps1 first"
 }
 
-$depJars = Get-ChildItem (Join-Path $DepsDir "*.jar") | ForEach-Object { $_.FullName }
+$commonJars = Get-ChildItem (Join-Path $DepsDir "*.jar") |
+    Where-Object { $_.Name -notlike "*-natives-windows*.jar" -and $_.Name -notlike "*-windows-*.jar" } |
+    ForEach-Object { $_.FullName }
+$archJars = if (Test-Path $ArchDepsDir) {
+    Get-ChildItem (Join-Path $ArchDepsDir "*.jar") | ForEach-Object { $_.FullName }
+} else {
+    @()
+}
+$depJars = @($commonJars) + @($archJars)
 $cp = (@($JarPath) + $depJars) -join ";"
 
 Write-Host "=== 1/2: NTFS AtomicFiles and AppConfig persistence checks ==="
@@ -55,6 +68,7 @@ exit 0
     $newBat = @"
 @echo off
 echo relaunched-new >> "%~dp0relaunch-marker.txt"
+echo 9.9.9> "%~dp0linkpoint-first-run-9.9.9.marker"
 exit 0
 "@
     Set-Content -Path (Join-Path $stagingDir "LinkpointPC.bat") -Value $newBat -Encoding Ascii
@@ -117,6 +131,9 @@ exit 0
     if ($applyLog -notmatch "update applied and relaunched") {
         throw "update-apply.log missing completion line: $applyLog"
     }
+    if ($applyLog -notmatch "watchdog saw linkpoint-first-run-9\.9\.9\.marker") {
+        throw "update-apply.log missing watchdog verification line: $applyLog"
+    }
     if (Test-Path $applyBat) {
         throw "apply-update.bat did not self-delete after completion"
     }
@@ -164,3 +181,32 @@ exit 0
         Remove-Item -Recurse -Force $sandbox -ErrorAction SilentlyContinue
     }
 }
+
+Write-Host "=== 3/3: Windows DPAPI (.NET ProtectedData <-> JNA Crypt32Util) interop check ==="
+Add-Type -AssemblyName System.Security
+$scopeKey = "4:agni|46:https://login.agni.lindenlab.com/cgi-bin/login.cgi|19:windows ci resident"
+$plainToken = "mfa-dotnet-to-jna-interop-token-2026"
+$entropyBytes = [System.Text.Encoding]::UTF8.GetBytes($scopeKey)
+$plainBytes = [System.Text.Encoding]::UTF8.GetBytes($plainToken)
+$dotNetProtected = [System.Security.Cryptography.ProtectedData]::Protect(
+    $plainBytes,
+    $entropyBytes,
+    [System.Security.Cryptography.DataProtectionScope]::CurrentUser
+)
+$dotNetB64 = [Convert]::ToBase64String($dotNetProtected)
+$interopOutput = & java -cp $cp $HelperJava --dpapi-interop $scopeKey $plainToken $dotNetB64
+if ($LASTEXITCODE -ne 0) { throw "VerifyWindowsNtfs --dpapi-interop failed ($LASTEXITCODE)" }
+$interopOutput | ForEach-Object { Write-Host $_ }
+$jnaLine = $interopOutput | Where-Object { $_ -like "JNA_DPAPI_B64=*" } | Select-Object -First 1
+if (-not $jnaLine) { throw "VerifyWindowsNtfs --dpapi-interop did not emit JNA_DPAPI_B64" }
+$jnaBytes = [Convert]::FromBase64String($jnaLine.Substring("JNA_DPAPI_B64=".Length).Trim())
+$dotNetRecoveredBytes = [System.Security.Cryptography.ProtectedData]::Unprotect(
+    $jnaBytes,
+    $entropyBytes,
+    [System.Security.Cryptography.DataProtectionScope]::CurrentUser
+)
+$dotNetRecovered = [System.Text.Encoding]::UTF8.GetString($dotNetRecoveredBytes)
+if ($dotNetRecovered -ne $plainToken) {
+    throw "DPAPI JNA -> .NET round-trip mismatch: expected '$plainToken', got '$dotNetRecovered'"
+}
+Write-Host "PASS: Bidirectional .NET ProtectedData <-> JNA Crypt32Util DPAPI interop verified."

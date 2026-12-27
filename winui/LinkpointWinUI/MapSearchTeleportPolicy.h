@@ -139,9 +139,11 @@ inline int clampInt(int v, int lo, int hi) {
 // --- Coordinates ----------------------------------------------------
 inline std::uint64_t regionHandle(int gridX, int gridY) {
     return (static_cast<std::uint64_t>(
-                static_cast<std::int64_t>(gridX) * 256) << 32) |
+                static_cast<std::int64_t>(gridX) * 256)
+            << 32) |
            (static_cast<std::uint64_t>(
-                static_cast<std::int64_t>(gridY) * 256) & 0xFFFFFFFFULL);
+                static_cast<std::int64_t>(gridY) * 256) &
+            0xFFFFFFFFULL);
 }
 inline int gridFromGlobal(double global) {
     // Kotlin Double.toInt() truncates toward zero.
@@ -172,12 +174,18 @@ inline const char* maturityLabel(std::uint64_t flags) {
 inline const char* ratingName(std::optional<int> access) {
     if (!access) return "Unknown";
     switch (*access) {
-        case 13: return "General";
-        case 21: return "Moderate";
-        case 42: return "Adult";
-        case 254: return "Offline";
-        case 255: return "Water";
-        default: return "Unknown";
+    case 13:
+        return "General";
+    case 21:
+        return "Moderate";
+    case 42:
+        return "Adult";
+    case 254:
+        return "Offline";
+    case 255:
+        return "Water";
+    default:
+        return "Unknown";
     }
 }
 
@@ -269,7 +277,8 @@ inline int mergeMapBlocks(std::vector<MapBlock>& store,
                                [&](const MapBlock& s) {
                                    return s.x == b.x && s.y == b.y;
                                });
-        if (it == store.end()) store.push_back(b); else *it = b;
+        if (it == store.end()) store.push_back(b);
+        else *it = b;
         ++stored;
     }
     return stored;
@@ -377,7 +386,7 @@ inline Viewport panByPixels(Viewport v, float panX, float panY) {
     return v;
 }
 struct TapResult {
-    bool online = false;  // false = OfflineWater
+    bool online = false; // false = OfflineWater
     int gridX = 0, gridY = 0;
     float localX = 0, localY = 0;
     std::string regionName;
@@ -416,10 +425,10 @@ inline TapResult resolveTap(float worldX, float worldY,
 
 // --- Safe slash teleport ----------------------------------------------
 enum class SlashTeleportAction {
-    NotHandled,        // unconnected
-    AsyncTeleport,     // scope present: guarded async teleport
-    LocalTeleport,     // no scope, same region
-    CouldNotStart,     // no scope, other/unknown region
+    NotHandled,    // unconnected
+    AsyncTeleport, // scope present: guarded async teleport
+    LocalTeleport, // no scope, same region
+    CouldNotStart, // no scope, other/unknown region
 };
 inline SlashTeleportAction slashTeleportAction(
     bool connected, bool hasScope,
@@ -492,13 +501,17 @@ inline SelfTestResult mapSearchTeleportSelfTest() {
     MapBlock online{10, 10, "Here", 21, 0, 20, 1, true};
     check(isBlockOnline(online));
     check(!isBlockOnline(std::nullopt));
-    MapBlock blank = online; blank.name = "  ";
+    MapBlock blank = online;
+    blank.name = "  ";
     check(!isBlockOnline(blank));
-    MapBlock off = online; off.access = 254;
+    MapBlock off = online;
+    off.access = 254;
     check(!isBlockOnline(off));
-    MapBlock water = online; water.access = 255;
+    MapBlock water = online;
+    water.access = 255;
     check(!isBlockOnline(water));
-    MapBlock unknown = online; unknown.access = 0;
+    MapBlock unknown = online;
+    unknown.access = 0;
     check(isBlockOnline(unknown));
     // Tile URL: grid-aware, never Agni fallback.
     check(!tileUrl(1000, 1000, std::nullopt));
@@ -531,7 +544,8 @@ inline SelfTestResult mapSearchTeleportSelfTest() {
     MapBlock sentinel{0, 0, "", 255, 0, 0, 0, true};
     check(mergeMapBlocks(store, {sentinel, online}) == 1);
     check(store.size() == 1 && store[0].name == "Here");
-    MapBlock renamed = online; renamed.name = "There";
+    MapBlock renamed = online;
+    renamed.name = "There";
     check(mergeMapBlocks(store, {renamed}) == 1);
     check(store.size() == 1 && store[0].name == "There");
     MapBlock neg{-1, 5, "Neg", 13, 0, 20, 0, true};
@@ -551,10 +565,12 @@ inline SelfTestResult mapSearchTeleportSelfTest() {
     // Seeding.
     check(!seedCurrentRegionBlock(0, 1, 2, std::string("A"),
                                   std::nullopt, std::nullopt, 0,
-                                  std::nullopt).seed);
+                                  std::nullopt)
+               .seed);
     check(!seedCurrentRegionBlock(9, 1, 2, std::string(" "),
                                   std::nullopt, std::nullopt, 0,
-                                  std::nullopt).seed);
+                                  std::nullopt)
+               .seed);
     auto seed = seedCurrentRegionBlock(9, 1, 2, std::string("A"),
                                        std::nullopt, std::nullopt, 300,
                                        std::nullopt);
@@ -562,7 +578,8 @@ inline SelfTestResult mapSearchTeleportSelfTest() {
           seed.block.waterHeight == 20 && seed.block.agents == 255 &&
           seed.block.mapImageIsNull);
     check(!seedCurrentRegionBlock(9, 1, 2, std::string("A"), 42, 30.0f,
-                                  0, seed.block).seed);
+                                  0, seed.block)
+               .seed);
     auto reseed = seedCurrentRegionBlock(9, 1, 2, std::string("B"), 42,
                                          300.0f, 2, seed.block);
     check(reseed.seed && reseed.block.access == 42 &&
@@ -649,4 +666,4 @@ inline SelfTestResult mapSearchTeleportSelfTest() {
     return r;
 }
 
-}  // namespace linkpoint::map_search_teleport
+} // namespace linkpoint::map_search_teleport

@@ -43,8 +43,8 @@ namespace linkpoint::wearable_resolution {
 inline constexpr std::int32_t kAssetClothing = 5;
 inline constexpr std::int32_t kAssetObject = 6;
 inline constexpr std::int32_t kAssetBodyPart = 13;
-inline constexpr std::int32_t kAssetLink = 24;        // AT_LINK
-inline constexpr std::int32_t kAssetLinkFolder = 25;  // AT_LINK_FOLDER
+inline constexpr std::int32_t kAssetLink = 24;       // AT_LINK
+inline constexpr std::int32_t kAssetLinkFolder = 25; // AT_LINK_FOLDER
 inline constexpr std::int32_t kAssetMesh = 49;
 inline constexpr std::int32_t kInvTypeWearableLink = 18;
 inline constexpr std::int32_t kFtCurrentOutfit = 46;
@@ -53,10 +53,23 @@ inline constexpr std::int32_t kFtMyOutfits = 48;
 inline constexpr std::int32_t kOutfitAttachmentPoint = 0x80;
 
 enum class WearableType : std::int32_t {
-    Shape = 0, Skin = 1, Hair = 2, Eyes = 3, Shirt = 4, Pants = 5,
-    Shoes = 6, Socks = 7, Jacket = 8, Gloves = 9, Undershirt = 10,
-    Underpants = 11, Skirt = 12, Alpha = 13, Tattoo = 14,
-    Physics = 15, Universal = 16,
+    Shape = 0,
+    Skin = 1,
+    Hair = 2,
+    Eyes = 3,
+    Shirt = 4,
+    Pants = 5,
+    Shoes = 6,
+    Socks = 7,
+    Jacket = 8,
+    Gloves = 9,
+    Undershirt = 10,
+    Underpants = 11,
+    Skirt = 12,
+    Alpha = 13,
+    Tattoo = 14,
+    Physics = 15,
+    Universal = 16,
 };
 
 inline std::optional<WearableType> wearableTypeFromCode(std::int32_t code) {
@@ -68,27 +81,46 @@ inline std::int32_t wearableCode(WearableType t) {
 }
 inline const char* wearableLabel(WearableType t) {
     switch (t) {
-        case WearableType::Shape: return "Shape";
-        case WearableType::Skin: return "Skin";
-        case WearableType::Hair: return "Hair";
-        case WearableType::Eyes: return "Eyes";
-        case WearableType::Shirt: return "Shirt";
-        case WearableType::Pants: return "Pants";
-        case WearableType::Shoes: return "Shoes";
-        case WearableType::Socks: return "Socks";
-        case WearableType::Jacket: return "Jacket";
-        case WearableType::Gloves: return "Gloves";
-        case WearableType::Undershirt: return "Undershirt";
-        case WearableType::Underpants: return "Underpants";
-        case WearableType::Skirt: return "Skirt";
-        case WearableType::Alpha: return "Alpha Mask";
-        case WearableType::Tattoo: return "Tattoo";
-        case WearableType::Physics: return "Physics";
-        case WearableType::Universal: return "Universal BoM";
+    case WearableType::Shape:
+        return "Shape";
+    case WearableType::Skin:
+        return "Skin";
+    case WearableType::Hair:
+        return "Hair";
+    case WearableType::Eyes:
+        return "Eyes";
+    case WearableType::Shirt:
+        return "Shirt";
+    case WearableType::Pants:
+        return "Pants";
+    case WearableType::Shoes:
+        return "Shoes";
+    case WearableType::Socks:
+        return "Socks";
+    case WearableType::Jacket:
+        return "Jacket";
+    case WearableType::Gloves:
+        return "Gloves";
+    case WearableType::Undershirt:
+        return "Undershirt";
+    case WearableType::Underpants:
+        return "Underpants";
+    case WearableType::Skirt:
+        return "Skirt";
+    case WearableType::Alpha:
+        return "Alpha Mask";
+    case WearableType::Tattoo:
+        return "Tattoo";
+    case WearableType::Physics:
+        return "Physics";
+    case WearableType::Universal:
+        return "Universal BoM";
     }
     return "";
 }
-inline bool isBodyPart(WearableType t) { return wearableCode(t) <= 3; }
+inline bool isBodyPart(WearableType t) {
+    return wearableCode(t) <= 3;
+}
 inline bool isBomLayer(WearableType t) {
     return t == WearableType::Alpha || t == WearableType::Tattoo ||
            t == WearableType::Universal;
@@ -96,23 +128,40 @@ inline bool isBomLayer(WearableType t) {
 // RLVa layer name: slot.name.lowercase() in Kotlin.
 inline std::string wearableLayerName(WearableType t) {
     switch (t) {
-        case WearableType::Shape: return "shape";
-        case WearableType::Skin: return "skin";
-        case WearableType::Hair: return "hair";
-        case WearableType::Eyes: return "eyes";
-        case WearableType::Shirt: return "shirt";
-        case WearableType::Pants: return "pants";
-        case WearableType::Shoes: return "shoes";
-        case WearableType::Socks: return "socks";
-        case WearableType::Jacket: return "jacket";
-        case WearableType::Gloves: return "gloves";
-        case WearableType::Undershirt: return "undershirt";
-        case WearableType::Underpants: return "underpants";
-        case WearableType::Skirt: return "skirt";
-        case WearableType::Alpha: return "alpha";
-        case WearableType::Tattoo: return "tattoo";
-        case WearableType::Physics: return "physics";
-        case WearableType::Universal: return "universal";
+    case WearableType::Shape:
+        return "shape";
+    case WearableType::Skin:
+        return "skin";
+    case WearableType::Hair:
+        return "hair";
+    case WearableType::Eyes:
+        return "eyes";
+    case WearableType::Shirt:
+        return "shirt";
+    case WearableType::Pants:
+        return "pants";
+    case WearableType::Shoes:
+        return "shoes";
+    case WearableType::Socks:
+        return "socks";
+    case WearableType::Jacket:
+        return "jacket";
+    case WearableType::Gloves:
+        return "gloves";
+    case WearableType::Undershirt:
+        return "undershirt";
+    case WearableType::Underpants:
+        return "underpants";
+    case WearableType::Skirt:
+        return "skirt";
+    case WearableType::Alpha:
+        return "alpha";
+    case WearableType::Tattoo:
+        return "tattoo";
+    case WearableType::Physics:
+        return "physics";
+    case WearableType::Universal:
+        return "universal";
     }
     return "";
 }
@@ -124,7 +173,7 @@ struct InventoryItem {
     std::int32_t assetType = 0;
     std::int32_t invType = 0;
     std::string description;
-    std::optional<std::string> assetId;  // link target id for AT_LINK
+    std::optional<std::string> assetId; // link target id for AT_LINK
     std::int32_t flags = 0;
     bool isLink() const {
         return assetType == kAssetLink || assetType == kAssetLinkFolder;
@@ -140,7 +189,7 @@ struct InventoryItem {
 struct WornWearable {
     WearableType wearableType = WearableType::Shape;
     std::string itemId;
-    std::string assetId;  // NULL_UUID == "" here by caller convention
+    std::string assetId; // NULL_UUID == "" here by caller convention
     std::string name;
     bool isMandatoryBodyPart() const { return isBodyPart(wearableType); }
 };
@@ -162,7 +211,7 @@ inline bool contains(const std::vector<std::string>& v, const std::string& s) {
         if (x == s) return true;
     return false;
 }
-}  // namespace detail
+} // namespace detail
 
 // InventoryState.resolveItem: follow AT_LINK while target is loaded;
 // cycle-safe via visited ids; stops at missing assetId/target.
@@ -203,25 +252,40 @@ inline std::int32_t effectiveAssetType(const Inventory& inv,
     const InventoryItem resolved = resolveItem(inv, item);
     if (resolved.assetType != kAssetLink) return resolved.assetType;
     switch (resolved.invType) {
-        case 0: case 15: return 0;
-        case 1: return 1;
-        case 2: return 2;
-        case 3: return 3;
-        case 6: case 17: return 6;
-        case 7: return 7;
-        case 10: return 10;
-        case 18: {
-            const auto wt = wearableTypeFromCode(resolved.flags & 0xFF);
-            return (wt && isBodyPart(*wt) && (resolved.flags & 0xFF) != 0)
-                       ? kAssetBodyPart
-                       : kAssetClothing;
-        }
-        case 19: return 20;
-        case 20: return 21;
-        case 22: return 49;
-        case 25: return 56;
-        case 26: return 57;
-        default: return resolved.assetType;
+    case 0:
+    case 15:
+        return 0;
+    case 1:
+        return 1;
+    case 2:
+        return 2;
+    case 3:
+        return 3;
+    case 6:
+    case 17:
+        return 6;
+    case 7:
+        return 7;
+    case 10:
+        return 10;
+    case 18: {
+        const auto wt = wearableTypeFromCode(resolved.flags & 0xFF);
+        return (wt && isBodyPart(*wt) && (resolved.flags & 0xFF) != 0)
+                   ? kAssetBodyPart
+                   : kAssetClothing;
+    }
+    case 19:
+        return 20;
+    case 20:
+        return 21;
+    case 22:
+        return 49;
+    case 25:
+        return 56;
+    case 26:
+        return 57;
+    default:
+        return resolved.assetType;
     }
 }
 
@@ -357,7 +421,9 @@ inline bool alreadyLinkedInCof(const std::vector<InventoryItem>& cof,
     return false;
 }
 
-enum class FolderItemKind { Wearable, Attachment, Ignored };
+enum class FolderItemKind { Wearable,
+                            Attachment,
+                            Ignored };
 // wearOutfitFolder classification: slot wins first; else effective
 // object (6) / mesh (49) is an attachment; else ignored.
 inline FolderItemKind classifyFolderItem(
@@ -382,7 +448,9 @@ inline std::vector<InventoryItem> cofSnapshotEntries(
     return out;
 }
 
-enum class CofReplaceAction { Keep, RemoveStaleLink, DetachAndRemove };
+enum class CofReplaceAction { Keep,
+                              RemoveStaleLink,
+                              DetachAndRemove };
 // Replace-mode COF sweep, in d9639795 order: link-folder stale;
 // body part ALWAYS kept; incoming target kept (link id intact);
 // slot-resolved or effective-clothing stale; effective object/mesh
@@ -408,7 +476,9 @@ inline CofReplaceAction cofReplaceAction(
 // Wearing into an occupied slot: previous item id is marked removed
 // only when it differs from the incoming target id; re-wearing the
 // same target un-marks it.
-enum class WornReplacement { NoPrevious, MarkPreviousRemoved, UnmarkSame };
+enum class WornReplacement { NoPrevious,
+                             MarkPreviousRemoved,
+                             UnmarkSame };
 inline WornReplacement wornReplacement(
     const std::optional<WornWearable>& prev, const std::string& targetId) {
     if (!prev) return WornReplacement::NoPrevious;
@@ -433,7 +503,8 @@ inline WornWearable appliedWornWearable(WearableType slot,
     return w;
 }
 
-enum class AttachRoute { Wear, RezAttachment };
+enum class AttachRoute { Wear,
+                         RezAttachment };
 // attachInventoryItem: effective clothing/body-part wears; else rez
 // single attachment by link target id (RLVa gate is caller's).
 inline AttachRoute attachRoute(const Inventory& inv,
@@ -621,14 +692,14 @@ inline int runWearableResolutionPolicySelfTest() {
     check(effectiveAssetType(inv, item("l", 24, 22, 0)) == 49);
     check(effectiveAssetType(inv, item("l", 24, 6, 0)) == 6);
     check(effectiveAssetType(inv, item("l", 24, 18, 1)) == 13);
-    check(effectiveAssetType(inv, item("l", 24, 18, 0)) == 5);  // SHAPE guard
+    check(effectiveAssetType(inv, item("l", 24, 18, 0)) == 5); // SHAPE guard
     check(effectiveAssetType(inv, item("l", 24, 18, 4)) == 5);
     check(effectiveAssetType(inv, item("l", 24, 99, 0)) == 24);
 
     // stateResolveWearableType: raw, 1..16 link guard.
     check(stateResolveWearableType(inv, shirt) == WearableType::Shirt);
     check(stateResolveWearableType(inv, item("c", 5, 18, 1)) ==
-          WearableType::Skin);  // unguarded at this layer
+          WearableType::Skin); // unguarded at this layer
     check(stateResolveWearableType(inv, deadLink) == WearableType::Socks);
     check(!stateResolveWearableType(inv, item("l", 24, 18, 0)));
     check(!stateResolveWearableType(inv, object));
@@ -660,13 +731,13 @@ inline int runWearableResolutionPolicySelfTest() {
 
     // isWearableItem / isBodyPartItem.
     check(isWearableItem(inv, noWorn, shirtLink));
-    check(isWearableItem(inv, noWorn, deadLink));  // eff 5 via invType 18
+    check(isWearableItem(inv, noWorn, deadLink)); // eff 5 via invType 18
     check(!isWearableItem(inv, noWorn, object));
-    check(isWearableItem(inv, worn, item("shirt", 6, 6, 0)));  // worn match
+    check(isWearableItem(inv, worn, item("shirt", 6, 6, 0))); // worn match
     check(isBodyPartItem(inv, noWorn, skin));
     check(!isBodyPartItem(inv, noWorn, shirt));
     check(isBodyPartItem(inv, worn, item("skin", 6, 6, 0)));
-    check(!isBodyPartItem(inv, noWorn, item("l", 24, 18, 0)));  // eff 5
+    check(!isBodyPartItem(inv, noWorn, item("l", 24, 18, 0))); // eff 5
 
     // COF link decisions.
     check(linkInvTypeFor(inv, shirtLink) == 18);
@@ -707,7 +778,7 @@ inline int runWearableResolutionPolicySelfTest() {
     check(applied.itemId == "shirt" && applied.name == "Tee");
     check(appliedWornWearable(WearableType::Pants, "p",
                               item("p", 5, 18, 5))
-                  .name == "Pants");
+              .name == "Pants");
     check(attachRoute(inv, shirtLink) == AttachRoute::Wear);
     check(attachRoute(inv, object) == AttachRoute::RezAttachment);
     check(kOutfitAttachmentPoint == 0x80);
@@ -749,8 +820,7 @@ inline int runWearableResolutionPolicySelfTest() {
     check(!sessionResolveWearableType(
         inv, noWorn, item("lo", 24, 6, 0, std::string("gone"))));
     // Multi-hop link chain resolves through resolveItem (d5c).
-    const Inventory chain{{shirt, item("mid", 24, 18, 0,
-                                       std::string("shirt")),
+    const Inventory chain{{shirt, item("mid", 24, 18, 0, std::string("shirt")),
                            item("top", 24, 18, 0, std::string("mid"))}};
     check(sessionResolveWearableType(chain, noWorn, chain.items[2]) ==
           WearableType::Shirt);
@@ -803,7 +873,7 @@ inline int runWearableResolutionPolicySelfTest() {
     check(appliedWornWearable(WearableType::Shirt, "shirt",
                               item("shirt", 5, 18, 4,
                                    std::string("asset-1"), "Tee"))
-                  .assetId == "asset-1");
+              .assetId == "asset-1");
 
     // COF snapshot scan: only entries parented to the COF folder,
     // from the snapshot passed in.
@@ -834,4 +904,4 @@ inline int runWearableResolutionPolicySelfTest() {
     return failures;
 }
 
-}  // namespace linkpoint::wearable_resolution
+} // namespace linkpoint::wearable_resolution

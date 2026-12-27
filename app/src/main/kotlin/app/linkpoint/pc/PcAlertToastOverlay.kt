@@ -13,7 +13,6 @@ import javax.swing.Box
 import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JComponent
-import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.Timer
 
@@ -208,5 +207,6 @@ class PcAlertToastOverlay(
         PcAlertCategory.OFFER -> Color(0xE6, 0xA2, 0x3C)
         PcAlertCategory.FRIEND_ONLINE -> Color(0x3F, 0xB9, 0x50)
         PcAlertCategory.FRIEND_OFFLINE -> colors.ink2
+        PcAlertCategory.EVENT_REMINDER -> Color(0x58, 0xA6, 0xFF)
     }
 }

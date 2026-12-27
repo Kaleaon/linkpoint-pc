@@ -29,19 +29,24 @@ inline constexpr std::size_t kMfaTokenMaxLength = 32;
 
 inline bool isStrippedWhitespace(char16_t c) {
     switch (c) {
-        case u' ': case u'\t': case u'\n': case u'\r': case u'\v': case u'\f':
-        case 0x0085:  // next line
-        case 0x00A0:  // no-break space
-        case 0x1680:  // ogham space mark
-        case 0x2007:  // figure space
-        case 0x2028:  // line separator
-        case 0x2029:  // paragraph separator
-        case 0x202F:  // narrow no-break space
-        case 0x205F:  // medium mathematical space
-        case 0x3000:  // ideographic space
-            return true;
-        default:
-            return c >= 0x2000 && c <= 0x200A;  // en/em/thin/hair spaces etc.
+    case u' ':
+    case u'\t':
+    case u'\n':
+    case u'\r':
+    case u'\v':
+    case u'\f':
+    case 0x0085: // next line
+    case 0x00A0: // no-break space
+    case 0x1680: // ogham space mark
+    case 0x2007: // figure space
+    case 0x2028: // line separator
+    case 0x2029: // paragraph separator
+    case 0x202F: // narrow no-break space
+    case 0x205F: // medium mathematical space
+    case 0x3000: // ideographic space
+        return true;
+    default:
+        return c >= 0x2000 && c <= 0x200A; // en/em/thin/hair spaces etc.
     }
 }
 
@@ -101,7 +106,7 @@ inline std::u16string resolveFailureReason(
     if (!errorCode.empty() && known(errorCode)) return errorCode;
     if (!errorCode.empty() && reason.empty()) return errorCode;
     if (!reason.empty() && !known(reason) && !errorCode.empty()) {
-        return errorCode;  // unknown reason: error_code is the fallback
+        return errorCode; // unknown reason: error_code is the fallback
     }
     return reason;
 }
@@ -324,7 +329,7 @@ inline int runLoginMfaPolicySelfTest() {
     MfaUiState cleared = onAccountOrGridChange(challenged, true);
     check(cleared.input.empty());
     check(cleared.phase == LoginPhase::Idle);
-    check(cleared.error);  // rejected && sanitised empty
+    check(cleared.error); // rejected && sanitised empty
     MfaUiState failed{u"1", LoginPhase::Failed, false};
     check(onAccountOrGridChange(failed, false).phase == LoginPhase::Idle);
     check(!onAccountOrGridChange(failed, false).error);
@@ -341,4 +346,4 @@ inline int runLoginMfaPolicySelfTest() {
     return failures;
 }
 
-}  // namespace linkpoint::login_mfa
+} // namespace linkpoint::login_mfa

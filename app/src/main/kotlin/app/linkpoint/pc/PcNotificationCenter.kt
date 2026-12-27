@@ -353,8 +353,8 @@ object PcNotificationPolicy {
         val info = LinkedHashMap<String, String>()
         if (reader.remaining() > 0) {
             val count = reader.u8()
-            for (i in 0 until count) {
-                if (reader.remaining() <= 0) break
+            var remaining = count
+            while (remaining-- > 0 && reader.remaining() > 0) {
                 val key = reader.str1()
                 val value = if (reader.remaining() > 0) reader.str1() else ""
                 if (key.isNotEmpty()) info[key] = value
@@ -604,7 +604,7 @@ data class PcNotificationRestoreResult(
  * `notifications_<sanitizedAgentId>.json` under [rootDir].
  */
 class PcNotificationStore(
-    private val rootDir: File = File(File(System.getProperty("user.dir")), "notifications"),
+    private val rootDir: File = AppDataPaths.file("notifications"),
 ) {
     fun fileForAgent(agentId: String): File {
         val safeKey = PcChatLogStore.sanitizeKey(PcNotificationPolicy.storeKey(agentId))

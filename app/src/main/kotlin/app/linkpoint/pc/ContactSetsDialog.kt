@@ -1,6 +1,5 @@
 package app.linkpoint.pc
 
-import app.linkpoint.base.Uuid
 import app.linkpoint.core.model.Friend
 import java.awt.BorderLayout
 import java.awt.Color
@@ -69,7 +68,7 @@ class ContactSetsDialog(
         override fun getColumnName(column: Int): String = cols[column]
 
         override fun getColumnClass(columnIndex: Int): Class<*> = when (columnIndex) {
-            0 -> java.lang.Boolean::class.java
+            0 -> Boolean::class.javaObjectType
             else -> String::class.java
         }
 

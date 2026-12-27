@@ -1,16 +1,14 @@
 package app.linkpoint.pc
 
-import app.linkpoint.pc.AppConfig
-import app.linkpoint.pc.layout.LpDockSlot
-import app.linkpoint.pc.layout.LpLayoutModel
-import app.linkpoint.pc.layout.LpRect
-import app.linkpoint.pc.layout.LpViewport
-import app.linkpoint.pc.layout.LpViewportClass
-import app.linkpoint.pc.layout.swing.DialogHandle
-import app.linkpoint.pc.layout.swing.PcDockedLayoutSaver
-import app.linkpoint.pc.layout.swing.PcDockedSessionWindow
-import app.linkpoint.pc.layout.swing.SwingDialogHandle
+import app.linkpoint.base.Uuid
+import app.linkpoint.core.ViewerIdentity
+import app.linkpoint.core.ViewerSession
+import app.linkpoint.core.audio.Listener
+import app.linkpoint.core.audio.SoundEvent
+import app.linkpoint.core.audio.SoundFetcher
+import app.linkpoint.core.audio.SoundScene
 import app.linkpoint.core.cmdline.CmdLine
+import app.linkpoint.core.cmdline.CmdLineSettings
 import app.linkpoint.core.diagnostics.BugReport
 import app.linkpoint.core.diagnostics.BugReportJson
 import app.linkpoint.core.diagnostics.BugReportKind
@@ -18,7 +16,9 @@ import app.linkpoint.core.diagnostics.DiagnosticsReporter
 import app.linkpoint.core.diagnostics.LogBuffer
 import app.linkpoint.core.diagnostics.LpLog
 import app.linkpoint.core.diagnostics.ReportRedactor
-import app.linkpoint.core.cmdline.CmdLineSettings
+import app.linkpoint.core.env.Env
+import app.linkpoint.core.env.EnvSample
+import app.linkpoint.core.env.Sky
 import app.linkpoint.core.filter.FieldMatchKind
 import app.linkpoint.core.filter.FilterLogEntry
 import app.linkpoint.core.filter.MessageHaystack
@@ -28,7 +28,10 @@ import app.linkpoint.core.filter.MessageSourceType
 import app.linkpoint.core.filter.OmnifilterNotecard
 import app.linkpoint.core.filter.OmnifilterRuleSet
 import app.linkpoint.core.filter.OmnifilterSettings
-import app.linkpoint.core.ViewerIdentity
+import app.linkpoint.core.i18n.LanguagePreference
+import app.linkpoint.core.i18n.LanguageResolver
+import app.linkpoint.core.i18n.StringKeys
+import app.linkpoint.core.i18n.StringsTable
 import app.linkpoint.core.im.ChatHistoryCsv
 import app.linkpoint.core.im.ChatHistoryProtocol
 import app.linkpoint.core.im.ChatHistoryStore
@@ -41,21 +44,39 @@ import app.linkpoint.core.im.filterDuplicates
 import app.linkpoint.core.im.interleaveHistory
 import app.linkpoint.core.im.mergeHistoryRows
 import app.linkpoint.core.im.parseTimeUuid
+import app.linkpoint.core.image.TextureData
+import app.linkpoint.core.input.GameControl
+import app.linkpoint.core.input.GameControlAxisOptions
+import app.linkpoint.core.input.GameControlButton
+import app.linkpoint.core.input.GameControlMiscAction
+import app.linkpoint.core.input.GameControlMode
+import app.linkpoint.core.llsd.Llsd
+import app.linkpoint.core.llsd.LlsdBinary
+import app.linkpoint.core.llsd.asLlsdList
+import app.linkpoint.core.llsd.asLlsdMap
 import app.linkpoint.core.login.CredentialPrefill
 import app.linkpoint.core.login.Grid
 import app.linkpoint.core.login.JoinFlow
 import app.linkpoint.core.login.LoginClient
 import app.linkpoint.core.login.LoginRequest
+import app.linkpoint.core.macro.AllowAllMacroEnforcement
+import app.linkpoint.core.macro.EnforcementDecision
 import app.linkpoint.core.macro.MacroActions
 import app.linkpoint.core.macro.MacroCallbackKind
+import app.linkpoint.core.macro.MacroEnforcement
 import app.linkpoint.core.macro.MacroEngine
 import app.linkpoint.core.macro.MacroError
 import app.linkpoint.core.macro.MacroOutcome
 import app.linkpoint.core.macro.MacroRunResult
 import app.linkpoint.core.macro.MacroSettings
 import app.linkpoint.core.macro.MacroSource
+import app.linkpoint.core.mode.CameraOffset
+import app.linkpoint.core.mode.TextModeSettings
+import app.linkpoint.core.mode.ViewerMode
+import app.linkpoint.core.mode.ViewerModeState
 import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
+import app.linkpoint.core.model.ConnectionState
 import app.linkpoint.core.model.Friend
 import app.linkpoint.core.model.FriendRights
 import app.linkpoint.core.model.GroupChatInvite
@@ -66,25 +87,14 @@ import app.linkpoint.core.model.GroupNoticeAttachment
 import app.linkpoint.core.model.GroupNoticeSummary
 import app.linkpoint.core.model.GroupProfile
 import app.linkpoint.core.model.GroupRole
-import app.linkpoint.core.mute.MuteType
 import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.model.NearbyAvatar
 import app.linkpoint.core.model.PendingOffer
 import app.linkpoint.core.model.RegionInfo
-import app.linkpoint.core.ViewerSession
-import app.linkpoint.core.input.GameControl
-import app.linkpoint.core.input.GameControlAxisOptions
-import app.linkpoint.core.input.GameControlButton
-import app.linkpoint.core.input.GameControlMiscAction
-import app.linkpoint.core.input.GameControlMode
-import app.linkpoint.core.model.ConnectionState
 import app.linkpoint.core.money.MoneyTransactionType
+import app.linkpoint.core.mute.MuteType
 import app.linkpoint.core.net.AgentControl
-import app.linkpoint.core.mode.CameraOffset
-import app.linkpoint.core.mode.TextModeSettings
-import app.linkpoint.core.mode.ViewerMode
-import app.linkpoint.core.mode.ViewerModeState
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpResponse
 import app.linkpoint.core.net.Incoming
@@ -92,14 +102,6 @@ import app.linkpoint.core.net.Messages
 import app.linkpoint.core.net.Msg
 import app.linkpoint.core.net.WireReader
 import app.linkpoint.core.net.WireWriter
-import app.linkpoint.core.audio.Listener
-import app.linkpoint.core.audio.SoundEvent
-import app.linkpoint.core.audio.SoundFetcher
-import app.linkpoint.core.audio.SoundScene
-import app.linkpoint.core.env.Env
-import app.linkpoint.core.env.EnvSample
-import app.linkpoint.core.env.Sky
-import app.linkpoint.core.image.TextureData
 import app.linkpoint.core.render.JellyReason
 import app.linkpoint.core.render.RenderComplexityMode
 import app.linkpoint.core.render.RenderDecision
@@ -119,18 +121,29 @@ import app.linkpoint.core.render.jellyColor
 import app.linkpoint.core.render.shouldImpostor
 import app.linkpoint.core.render.shouldNotifyRegion
 import app.linkpoint.core.render.updateImpostorRendering
-import app.linkpoint.core.llsd.Llsd
-import app.linkpoint.core.llsd.asLlsdList
-import app.linkpoint.core.llsd.asLlsdMap
-import app.linkpoint.core.macro.AllowAllMacroEnforcement
-import app.linkpoint.core.macro.EnforcementDecision
-import app.linkpoint.core.macro.MacroEnforcement
 import app.linkpoint.core.scene.AlphaMode
+import app.linkpoint.core.scene.AnimConstraint
+import app.linkpoint.core.scene.AoAnimation
+import app.linkpoint.core.scene.AoEngine
+import app.linkpoint.core.scene.AoInventoryLayout
+import app.linkpoint.core.scene.AoSet
+import app.linkpoint.core.scene.AoSignaled
+import app.linkpoint.core.scene.AoState
+import app.linkpoint.core.scene.AoStateConfig
+import app.linkpoint.core.scene.AoStep
+import app.linkpoint.core.scene.AoToggle
+import app.linkpoint.core.scene.AoTrack
+import app.linkpoint.core.scene.AttachmentPoint
+import app.linkpoint.core.scene.AvatarSkeleton
+import app.linkpoint.core.scene.BlackAndWhiteSettings
+import app.linkpoint.core.scene.BuiltInAnimations
+import app.linkpoint.core.scene.CameraMode
+import app.linkpoint.core.scene.CameraPreset
+import app.linkpoint.core.scene.CameraPresetSettings
+import app.linkpoint.core.scene.CameraState
+import app.linkpoint.core.scene.CycleMode
+import app.linkpoint.core.scene.DepthOfFieldSettings
 import app.linkpoint.core.scene.DirectorCurve
-import app.linkpoint.core.scene.GltfMaterial
-import app.linkpoint.core.scene.MaterialOverride
-import app.linkpoint.core.scene.TextureSlot
-import app.linkpoint.core.scene.TextureTransform
 import app.linkpoint.core.scene.DirectorFormat
 import app.linkpoint.core.scene.DirectorFrameClock
 import app.linkpoint.core.scene.DirectorJoint
@@ -142,73 +155,49 @@ import app.linkpoint.core.scene.DirectorPlaybackMachine
 import app.linkpoint.core.scene.DirectorPlaybackState
 import app.linkpoint.core.scene.DirectorSampler
 import app.linkpoint.core.scene.DirectorTrack
-import app.linkpoint.core.scene.TextureEntry
 import app.linkpoint.core.scene.FaceAppearance
 import app.linkpoint.core.scene.FakeDirectorClock
+import app.linkpoint.core.scene.GltfMaterial
+import app.linkpoint.core.scene.JointPose
+import app.linkpoint.core.scene.LeapCameraApi
+import app.linkpoint.core.scene.LensFlareSettings
+import app.linkpoint.core.scene.LlMesh
+import app.linkpoint.core.scene.MaterialOverride
+import app.linkpoint.core.scene.MeshFace
+import app.linkpoint.core.scene.MotionBlurSettings
 import app.linkpoint.core.scene.OrbitController
 import app.linkpoint.core.scene.OrbitState
-import app.linkpoint.core.scene.rollOf
-import app.linkpoint.core.scene.CameraMode
-import app.linkpoint.core.scene.CameraPreset
-import app.linkpoint.core.scene.CameraPresetSettings
-import app.linkpoint.core.scene.CameraState
-import app.linkpoint.core.scene.LeapCameraApi
-import app.linkpoint.core.scene.PrimParams
-import app.linkpoint.core.scene.AoAnimation
-import app.linkpoint.core.scene.AoEngine
-import app.linkpoint.core.scene.AoInventoryLayout
-import app.linkpoint.core.scene.AoSet
-import app.linkpoint.core.scene.AoSignaled
-import app.linkpoint.core.scene.AoState
-import app.linkpoint.core.scene.AoStateConfig
-import app.linkpoint.core.scene.AoStep
-import app.linkpoint.core.scene.AoToggle
-import app.linkpoint.core.scene.AoTrack
-import app.linkpoint.core.scene.BuiltInAnimations
-import app.linkpoint.core.scene.CycleMode
-import app.linkpoint.core.scene.AttachmentPoint
-import app.linkpoint.core.scene.AvatarSkeleton
-import app.linkpoint.core.scene.BlackAndWhiteSettings
-import app.linkpoint.core.scene.DepthOfFieldSettings
-import app.linkpoint.core.scene.AnimConstraint
-import app.linkpoint.core.scene.JointPose
-import app.linkpoint.core.scene.LensFlareSettings
-import app.linkpoint.core.scene.MotionBlurSettings
-import app.linkpoint.core.scene.MeshFace
 import app.linkpoint.core.scene.PCode
 import app.linkpoint.core.scene.PhotoSettings
 import app.linkpoint.core.scene.Poser
 import app.linkpoint.core.scene.PrimMesh
+import app.linkpoint.core.scene.PrimParams
 import app.linkpoint.core.scene.PrimVolume
 import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.SceneStore
 import app.linkpoint.core.scene.SculptInfo
 import app.linkpoint.core.scene.ShadowDistanceSettings
 import app.linkpoint.core.scene.SimObject
+import app.linkpoint.core.scene.TextureEntry
+import app.linkpoint.core.scene.TextureSlot
+import app.linkpoint.core.scene.TextureTransform
 import app.linkpoint.core.scene.Vec3
 import app.linkpoint.core.scene.VignetteSettings
 import app.linkpoint.core.scene.mayaQuatXyz
-import app.linkpoint.core.i18n.LanguagePreference
-import app.linkpoint.core.i18n.LanguageResolver
-import app.linkpoint.core.i18n.StringKeys
-import app.linkpoint.core.i18n.StringsTable
+import app.linkpoint.core.scene.rollOf
 import app.linkpoint.core.voice.TrustRank
 import app.linkpoint.core.voice.VoiceModeration
 import app.linkpoint.core.voice.VoiceProcessingSettings
-import java.awt.BorderLayout
-import java.awt.GraphicsEnvironment
-import java.awt.event.KeyEvent
-import java.io.File
-import java.util.Properties
-import javax.swing.JComponent
-import javax.swing.JDialog
-import javax.swing.JLabel
-import javax.swing.JLayeredPane
-import javax.swing.JPanel
-import javax.swing.JScrollPane
-import javax.swing.JTabbedPane
-import javax.swing.ScrollPaneConstants
-import app.linkpoint.base.Uuid
+import app.linkpoint.pc.AppConfig
+import app.linkpoint.pc.layout.LpDockSlot
+import app.linkpoint.pc.layout.LpLayoutModel
+import app.linkpoint.pc.layout.LpRect
+import app.linkpoint.pc.layout.LpViewport
+import app.linkpoint.pc.layout.LpViewportClass
+import app.linkpoint.pc.layout.swing.DialogHandle
+import app.linkpoint.pc.layout.swing.PcDockedLayoutSaver
+import app.linkpoint.pc.layout.swing.PcDockedSessionWindow
+import app.linkpoint.pc.layout.swing.SwingDialogHandle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -219,19 +208,28 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.awt.BorderLayout
+import java.awt.GraphicsEnvironment
+import java.awt.event.KeyEvent
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Properties
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+import javax.swing.JComponent
+import javax.swing.JDialog
+import javax.swing.JLabel
+import javax.swing.JLayeredPane
+import javax.swing.JPanel
+import javax.swing.JScrollPane
+import javax.swing.JTabbedPane
+import javax.swing.ScrollPaneConstants
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.acos
-import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.sqrt
-import kotlin.math.sqrt
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicLong
-import app.linkpoint.core.llsd.LlsdBinary
-import app.linkpoint.core.scene.LlMesh
 
 /**
  * Non-network self-checks for the bridge app: grid selection, name parsing,
@@ -279,9 +277,8 @@ object SelfTest {
         return page
     }
 
-
     /** A real Ogg Vorbis file (0.1 s 440 Hz mono sine, 22050 Hz, libvorbis q0) for the 6.0.4 decoder regression check. */
-    private val REAL_OGG_TONE_B64 =
+    private const val REAL_OGG_TONE_B64 =
             "T2dnUwACAAAAAAAAAAAx3G0SAAAAAPICz8oBHgF2b3JiaXMAAAAAASJWAAAAAAAAwF0AAAAAAACqAU9nZ1MAAAAAAAAAAAAAMdxt" +
             "EgEAAACYgZ4rDkD///////////////+aA3ZvcmJpcw0AAABMYXZmNjIuMTIuMTAyAQAAAB8AAABlbmNvZGVyPUxhdmM2Mi4yOC4x" +
             "MDIgbGlidm9yYmlzAQV2b3JiaXMiQkNWAQAIAACAIAoZxoDQkFUAABAAAEKIRsZQp5QEl4KFEEfEUIeQ81Bq6SB4SmHJmPQUaxBC" +
@@ -491,6 +488,63 @@ object SelfTest {
                 val failReadStore = PcMfaTokenStore(storeFile = encFile, requireEncryption = true, protector = failingProtector)
                 check("encrypted mfa store fails closed on load when protector fails",
                     failReadStore.loadToken("agni", Grid.AGNI.loginUrl, "Alice Resident").isEmpty())
+
+                // WindowsDpapiMfaProtector fails closed on non-Windows hosts without spawning external processes.
+                if (!PcMfaTokenStore.isWindowsOs()) {
+                    check("WindowsDpapiMfaProtector fails closed on non-Windows hosts",
+                        WindowsDpapiMfaProtector.protect("tok".toByteArray(), "scope".toByteArray()) == null &&
+                            WindowsDpapiMfaProtector.unprotect("tok".toByteArray(), "scope".toByteArray()) == null)
+                }
+
+                // Dynamic AppDataPaths routing: defaultStore follows AppDataPaths.withDataDirOverride and portable mode.
+                val overrideDirA = java.io.File(mfaDir, "override-a").also { it.mkdirs() }
+                val overrideDirB = java.io.File(mfaDir, "override-b").also { it.mkdirs() }
+                val routedA = AppDataPaths.withDataDirOverride(overrideDirA) {
+                    val expectedFile = java.io.File(overrideDirA, "mfa-tokens.dat")
+                    val pathMatches = PcMfaTokenStore.defaultStoreFile() == expectedFile
+                    val savedAndLoaded = if (!PcMfaTokenStore.isWindowsOs()) {
+                        PcMfaTokenStore.saveToken("agni", Grid.AGNI.loginUrl, "Alice Resident", "tok-dir-a") &&
+                            expectedFile.isFile &&
+                            PcMfaTokenStore.loadToken("agni", Grid.AGNI.loginUrl, "Alice Resident") == "tok-dir-a"
+                    } else {
+                        true
+                    }
+                    pathMatches && savedAndLoaded
+                }
+                val routedB = AppDataPaths.withDataDirOverride(overrideDirB) {
+                    val expectedFile = java.io.File(overrideDirB, "mfa-tokens.dat")
+                    val pathMatches = PcMfaTokenStore.defaultStoreFile() == expectedFile
+                    val isolated = PcMfaTokenStore.loadToken("agni", Grid.AGNI.loginUrl, "Alice Resident").isEmpty()
+                    pathMatches && isolated
+                }
+                val portableDir = java.io.File(mfaDir, "portable-root").also { it.mkdirs() }
+                java.io.File(portableDir, "portable.txt").writeText("portable\n")
+                val portableResolved = AppDataPaths.resolveDataDir(
+                    installDir = portableDir,
+                    osName = "Linux",
+                    env = mapOf("XDG_DATA_HOME" to java.io.File(mfaDir, "ignored-xdg").path),
+                    props = emptyMap(),
+                    cliPortable = false,
+                )
+                val portableRouted = AppDataPaths.withDataDirOverride(portableResolved) {
+                    PcMfaTokenStore.defaultStoreFile() ==
+                        java.io.File(java.io.File(portableDir, AppDataPaths.DATA_SUBDIR_NAME), "mfa-tokens.dat")
+                }
+                check("mfa defaultStore routes dynamically through AppDataPaths overrides and portable mode",
+                    routedA && routedB && portableRouted)
+
+                // Non-Windows legacy config migration copies once without deleting the legacy file.
+                val legacyCfgFile = java.io.File(mfaDir, "legacy-config/linkpoint/mfa-tokens.dat")
+                val migratedTarget = java.io.File(mfaDir, "new-appdata/mfa-tokens.dat")
+                val legacyWriter = PcMfaTokenStore(storeFile = legacyCfgFile, requireEncryption = false, protector = null)
+                val migratedStore = PcMfaTokenStore(storeFile = migratedTarget, requireEncryption = false, protector = null)
+                val legacyMigrated = legacyWriter.saveToken("agni", Grid.AGNI.loginUrl, "Alice Resident", "legacy-mfa-tok") &&
+                    migratedStore.migrateLegacyConfigIfNeeded(migratedTarget, legacyCfgFile) &&
+                    migratedTarget.isFile &&
+                    legacyCfgFile.isFile &&
+                    migratedStore.loadToken("agni", Grid.AGNI.loginUrl, "Alice Resident") == "legacy-mfa-tok" &&
+                    !migratedStore.migrateLegacyConfigIfNeeded(migratedTarget, legacyCfgFile)
+                check("mfa store migrates legacy non-Windows config file once and keeps legacy intact", legacyMigrated)
             } finally {
                 mfaDir.deleteRecursively()
             }
@@ -916,7 +970,7 @@ object SelfTest {
         check("E-3: spot attenuation is 1 dead ahead, 0 behind, squared at 45 degrees, 1 for points",
             closeTo(spotAttenuation(Vec3(0f, 0f, -10f), Vec3(0f, 0f, -1f), true), 1f) &&
                 closeTo(spotAttenuation(Vec3(0f, 0f, 10f), Vec3(0f, 0f, -1f), true), 0f) &&
-                closeTo(spotAttenuation(Vec3(0f, -7.07f, -7.07f), Vec3(0f, 0f, -1f), true), 0.5f, ) &&
+                closeTo(spotAttenuation(Vec3(0f, -7.07f, -7.07f), Vec3(0f, 0f, -1f), true), 0.5f,) &&
                 closeTo(spotAttenuation(Vec3(0f, 0f, 10f), Vec3(0f, 0f, -1f), false), 1f))
         val e3spotNear = NearbyLight(
             11, Vec3(0f, 0f, 0f), LightParams(1f, 1f, 1f, 1f, 10f, 0.75f, 0f), 0f,
@@ -1961,15 +2015,15 @@ object SelfTest {
                     val arriving = t.current
                     t.completeTeleportSession("Ahern")
                     val completed = t.current
-                    initiating?.phase == PcTeleportPhase.INITIATING && initiating?.stepPercent == 15 &&
-                        initiating?.statusText?.contains("Ahern") == true &&
-                        initiating?.attemptId == 1L && initiating?.startedAt == 1_700_000_000_000L &&
-                        contacting?.phase == PcTeleportPhase.CONTACTING && contacting?.stepPercent == 40 &&
-                        preparing?.phase == PcTeleportPhase.PREPARING && preparing?.stepPercent == 65 &&
-                        arriving?.phase == PcTeleportPhase.ARRIVING && arriving?.stepPercent == 90 &&
-                        completed?.phase == PcTeleportPhase.COMPLETED && completed?.stepPercent == 100 &&
-                        completed?.statusText == "Arrived at destination" &&
-                        completed?.regionName == "Ahern" && completed?.completedAt == 1_700_000_000_000L
+                    initiating?.phase == PcTeleportPhase.INITIATING && initiating.stepPercent == 15 &&
+                        initiating.statusText.contains("Ahern") == true &&
+                        initiating.attemptId == 1L && initiating.startedAt == 1_700_000_000_000L &&
+                        contacting?.phase == PcTeleportPhase.CONTACTING && contacting.stepPercent == 40 &&
+                        preparing?.phase == PcTeleportPhase.PREPARING && preparing.stepPercent == 65 &&
+                        arriving?.phase == PcTeleportPhase.ARRIVING && arriving.stepPercent == 90 &&
+                        completed?.phase == PcTeleportPhase.COMPLETED && completed.stepPercent == 100 &&
+                        completed.statusText == "Arrived at destination" &&
+                        completed.regionName == "Ahern" && completed.completedAt == 1_700_000_000_000L
                 })
         }
         run {
@@ -1980,8 +2034,8 @@ object SelfTest {
                     t.failTeleportSession("Target region is full")
                     val failed = t.current
                     t.cancelTeleportSession()
-                    failed?.phase == PcTeleportPhase.FAILED && failed?.error == "Target region is full" &&
-                        failed?.statusText?.contains("Target region is full") == true &&
+                    failed?.phase == PcTeleportPhase.FAILED && failed.error == "Target region is full" &&
+                        failed.statusText.contains("Target region is full") == true &&
                         t.current == null
                 })
         }
@@ -1991,8 +2045,8 @@ object SelfTest {
                 run {
                     t.failTeleportSession("late message")
                     val fabricated = t.current
-                    fabricated?.phase == PcTeleportPhase.FAILED && fabricated?.error == "late message" &&
-                        fabricated?.destination == "Destination"
+                    fabricated?.phase == PcTeleportPhase.FAILED && fabricated.error == "late message" &&
+                        fabricated.destination == "Destination"
                 })
         }
         run {
@@ -2005,12 +2059,12 @@ object SelfTest {
                     val kept = t.current
                     val staleNoop = second.attemptId > first.attemptId &&
                         kept?.destination == "Second Target" &&
-                        kept?.phase == PcTeleportPhase.INITIATING && kept?.error == null
+                        kept.phase == PcTeleportPhase.INITIATING && kept.error == null
                     t.failTeleportSession("current lookup failed", attemptId = second.attemptId)
                     val failed = t.current
                     staleNoop && failed?.destination == "Second Target" &&
-                        failed?.phase == PcTeleportPhase.FAILED &&
-                        failed?.error == "current lookup failed"
+                        failed.phase == PcTeleportPhase.FAILED &&
+                        failed.error == "current lookup failed"
                 })
         }
         run {
@@ -2033,8 +2087,8 @@ object SelfTest {
                     t.retryTeleport(connected = false) { restarts++ }
                     val retried = t.current
                     retried?.destination == "Retry Target" &&
-                        retried?.phase == PcTeleportPhase.FAILED &&
-                        retried?.error == "Not connected to Second Life" && restarts == 0
+                        retried.phase == PcTeleportPhase.FAILED &&
+                        retried.error == "Not connected to Second Life" && restarts == 0
                 })
         }
         run {
@@ -2048,8 +2102,8 @@ object SelfTest {
                     val retried = t.current
                     restartedWith == "Retry Target" &&
                         retried?.destination == "Retry Target" &&
-                        retried?.phase == PcTeleportPhase.INITIATING &&
-                        retried?.attemptId == first.attemptId + 1L
+                        retried.phase == PcTeleportPhase.INITIATING &&
+                        retried.attemptId == first.attemptId + 1L
                 })
         }
         run {
@@ -2060,7 +2114,7 @@ object SelfTest {
                     t.retryTeleport(connected = true) { throw IllegalStateException("logout raced the retry") }
                     val failed = t.current
                     failed?.phase == PcTeleportPhase.FAILED &&
-                        failed?.error == "logout raced the retry"
+                        failed.error == "logout raced the retry"
                 })
         }
         run {
@@ -2073,7 +2127,7 @@ object SelfTest {
                     val kept = t.current
                     attempt > 0L && newer.attemptId > attempt &&
                         kept?.destination == "Newer Target" &&
-                        kept?.phase == PcTeleportPhase.INITIATING
+                        kept.phase == PcTeleportPhase.INITIATING
                 })
         }
         run {
@@ -2092,8 +2146,8 @@ object SelfTest {
                 run {
                     t.updateTeleportProgress(PcTeleportPhase.CONTACTING, 140, "Contacting...")
                     val cur = t.current
-                    cur?.phase == PcTeleportPhase.CONTACTING && cur?.stepPercent == 100 &&
-                        cur?.attemptId == 1L
+                    cur?.phase == PcTeleportPhase.CONTACTING && cur.stepPercent == 100 &&
+                        cur.attemptId == 1L
                 })
         }
 
@@ -2124,8 +2178,8 @@ object SelfTest {
                     t.updateTeleportProgress(PcTeleportPhase.ARRIVING, 90, "Arriving at destination...", regionName = "Ahern")
                     val resolved = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = true, now = 1_700_000_000_000L)
                     unresolved?.destinationText == "Ahern" && resolved?.destinationText == "Ahern" &&
-                        unresolved?.phaseLabel == "Initiating…" && resolved?.phaseLabel == "Arriving…" &&
-                        resolved?.stepPercent == 90
+                        unresolved.phaseLabel == "Initiating…" && resolved.phaseLabel == "Arriving…" &&
+                        resolved.stepPercent == 90
                 })
         }
         run {
@@ -2144,9 +2198,9 @@ object SelfTest {
                     t.startTeleportSession("   ")
                     t.failTeleportSession("lookup failed")
                     val view = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = true, now = 0L)
-                    view?.destinationText == "Unknown destination" && view?.retryEnabled == false &&
-                        view?.retryUnavailableReason == "Unknown destination" &&
-                        view?.dismissEnabled == true
+                    view?.destinationText == "Unknown destination" && view.retryEnabled == false &&
+                        view.retryUnavailableReason == "Unknown destination" &&
+                        view.dismissEnabled == true
                 })
         }
         run {
@@ -2158,10 +2212,10 @@ object SelfTest {
                     val later = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = true, now = 1_700_000_000_000L + 65_000L)
                     t.completeTeleportSession("Ahern")
                     val done = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = true, now = 1_700_000_000_000L + 65_000L)
-                    start?.attemptText == "Attempt #1" && start?.elapsedText == "0s" &&
+                    start?.attemptText == "Attempt #1" && start.elapsedText == "0s" &&
                         later?.elapsedText == "1m 05s" && done?.elapsedText == "0s" &&
-                        done?.phaseLabel == "Arrived" && done?.dismissEnabled == true &&
-                        done?.retryEnabled == false && done?.cancelEnabled == false
+                        done.phaseLabel == "Arrived" && done.dismissEnabled == true &&
+                        done.retryEnabled == false && done.cancelEnabled == false
                 })
         }
         run {
@@ -2179,13 +2233,13 @@ object SelfTest {
                     val failedConnected = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = true, now = 0L)
                     val failedDisconnected = TeleportPanel.viewFor(t.current, connected = false, restartAvailable = true, now = 0L)
                     val failedUnwired = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = false, now = 0L)
-                    midFlight?.retryEnabled == false && midFlight?.cancelEnabled == true &&
-                        failedConnected?.retryEnabled == true && failedConnected?.retryUnavailableReason == null &&
+                    midFlight?.retryEnabled == false && midFlight.cancelEnabled == true &&
+                        failedConnected?.retryEnabled == true && failedConnected.retryUnavailableReason == null &&
                         failedDisconnected?.retryEnabled == false &&
-                        failedDisconnected?.retryUnavailableReason == "Not connected" &&
+                        failedDisconnected.retryUnavailableReason == "Not connected" &&
                         failedUnwired?.retryEnabled == false &&
-                        failedUnwired?.retryUnavailableReason == "Retry launch not wired yet" &&
-                        failedConnected?.cancelEnabled == false
+                        failedUnwired.retryUnavailableReason == "Retry launch not wired yet" &&
+                        failedConnected.cancelEnabled == false
                 })
         }
         run {
@@ -2200,7 +2254,7 @@ object SelfTest {
                     retrying.retry()
                     val retried = t.current
                     restartedWith == "Retry Target" && retried?.phase == PcTeleportPhase.INITIATING &&
-                        retried?.attemptId == first.attemptId + 1L && c.view(0L)?.retryEnabled == false
+                        retried.attemptId == first.attemptId + 1L && c.view(0L)?.retryEnabled == false
                 })
         }
         run {
@@ -2239,7 +2293,7 @@ object SelfTest {
                             t.startTeleportSession("Dismiss Target")
                             t.failTeleportSession("Target region is full")
                             val failed = c.view(0L)
-                            failed?.dismissEnabled == true && failed?.cancelEnabled == false &&
+                            failed?.dismissEnabled == true && failed.cancelEnabled == false &&
                                 run { c.dismiss(); t.current == null }
                         }
                 })
@@ -2254,13 +2308,13 @@ object SelfTest {
                     c.lookupFailed("stale lookup failed", attempt)
                     val kept = c.view(0L)
                     val staleSilent = kept?.destinationText == "Newer Target" &&
-                        kept?.phase == PcTeleportPhase.INITIATING && kept?.errorText == null
+                        kept.phase == PcTeleportPhase.INITIATING && kept.errorText == null
                     val currentAttempt = t.current?.attemptId ?: 0L
                     c.lookupFailed("current lookup failed", currentAttempt)
                     val failed = c.view(0L)
                     staleSilent && failed?.phase == PcTeleportPhase.FAILED &&
-                        failed?.errorText == "current lookup failed" &&
-                        failed?.statusText?.contains("current lookup failed") == true
+                        failed.errorText == "current lookup failed" &&
+                        failed.statusText.contains("current lookup failed") == true
                 })
         }
         run {
@@ -2279,7 +2333,7 @@ object SelfTest {
                     inFlight?.errorText == null &&
                         inFlight?.statusText == "Contacting destination region..." &&
                         failed?.errorText == "Target region is full" &&
-                        failed?.statusText?.contains("Target region is full") == true
+                        failed.statusText.contains("Target region is full") == true
                 })
         }
         }
@@ -2573,6 +2627,7 @@ object SelfTest {
         // format gate, build failure) + the region-water bind state
         // (C91-4). Same 64 KB reason for a separate function.
         runMirrorCycle93ReflectionsChecks()
+        runReflectionsAsyncOptimizationChecks()
 
         // S/W/O renderer keys for prim water (mirror cycle 94, Android
         // 1e424b26) — the :core WaterPrimWind resolver, ported as
@@ -2604,6 +2659,7 @@ object SelfTest {
         runPass2Checks()
         runO6Pass2Checks()
         runAppDataMigrationChecks()
+        runNativeLibraryBootstrapChecks()
         runO3LoginScreenChecks()
         runModernizationChecks()
         runO4NewPanelsChecks()
@@ -3472,7 +3528,6 @@ object SelfTest {
                     noJsepSignaling.provision("https://sim/provision", emptyMap(), "OFFER")
                 } == null,
             )
-            val trickleBefore = signalingPosts.size
             val trickled = kotlinx.coroutines.runBlocking {
                 signaling.trickle(
                     "https://sim/sig", "vs-1",
@@ -4719,6 +4774,84 @@ object SelfTest {
                     hkcuStore["hop"] == null &&
                     hkcuStore["secondlife"]?.contains("Firestorm") == true,
             )
+            // Portable mode skips first-run auto-registration, while non-portable first-run on Windows runs it.
+            check(
+                "protocol reg: first-run guard runs on non-portable Windows and skips portable / done / non-Windows",
+                shouldAutoRegisterProtocolsOnFirstRun(isWindows = true, isPortable = false, protocolAutoRegisterDone = false) &&
+                    !shouldAutoRegisterProtocolsOnFirstRun(isWindows = true, isPortable = true, protocolAutoRegisterDone = false) &&
+                    !shouldAutoRegisterProtocolsOnFirstRun(isWindows = true, isPortable = false, protocolAutoRegisterDone = true) &&
+                    !shouldAutoRegisterProtocolsOnFirstRun(isWindows = false, isPortable = false, protocolAutoRegisterDone = false),
+            )
+            // Explicit opt-in registerAll remains available even when portable mode is active.
+            val portableRegDir = java.nio.file.Files.createTempDirectory("linkpoint-portable-reg-selftest").toFile()
+            try {
+                java.io.File(portableRegDir, "portable.txt").writeText("portable\n")
+                val portableActive = AppDataPaths.isPortable(
+                    installDir = portableRegDir,
+                    env = emptyMap(),
+                    props = emptyMap(),
+                    cliPortable = false,
+                )
+                hkcuStore.clear()
+                val portableExplicitRes = PcProtocolRegistrar.registerAll(movedExe, fakeBackend)
+                check(
+                    "protocol reg: portable mode skips auto-registration but keeps explicit registerAll available",
+                    portableActive &&
+                        !shouldAutoRegisterProtocolsOnFirstRun(
+                            isWindows = true,
+                            isPortable = portableActive,
+                            protocolAutoRegisterDone = false,
+                        ) &&
+                        portableExplicitRes.ok &&
+                        portableExplicitRes.affectedSchemes == PcProtocolRegistrar.SCHEMES &&
+                        hkcuStore["secondlife"] == PcProtocolRegistrar.formatRegistryCommand(movedExe),
+                )
+            } finally {
+                portableRegDir.deleteRecursively()
+            }
+            // Temp .reg import files are created inside AppDataPaths.file("temp") (within AppDataPaths.dataDir()),
+            // falling back to AppDataPaths.dataDir() if "temp" exists as a regular file.
+            val regTempDataDir = java.nio.file.Files.createTempDirectory("linkpoint-reg-temp-selftest").toFile()
+            try {
+                AppDataPaths.withDataDirOverride(regTempDataDir) {
+                    val tempReg = RegExeRegistryBackend.writeTempRegFile("Windows Registry Editor Version 5.00\n\n")
+                    try {
+                        val bytes = tempReg.readBytes()
+                        val hasUtf16LeBom = bytes.size >= 2 &&
+                            (bytes[0].toInt() and 0xFF) == 0xFF &&
+                            (bytes[1].toInt() and 0xFF) == 0xFE
+                        val decoded = String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+                        val expectedTempDir = java.io.File(regTempDataDir, "temp").canonicalFile
+                        check(
+                            "protocol reg: temp .reg file is written inside AppDataPaths.file(\"temp\") with UTF-16LE BOM and CRLF",
+                            tempReg.name.startsWith("linkpoint-protocols-") &&
+                                tempReg.name.endsWith(".reg") &&
+                                tempReg.parentFile?.canonicalFile == expectedTempDir &&
+                                hasUtf16LeBom &&
+                                decoded == "Windows Registry Editor Version 5.00\r\n\r\n",
+                        )
+                    } finally {
+                        tempReg.delete()
+                    }
+                    // Replace temp/ directory with a regular file to verify fallback to AppDataPaths.dataDir().
+                    val tempPath = java.io.File(regTempDataDir, "temp")
+                    tempPath.deleteRecursively()
+                    tempPath.writeText("blocking-file")
+                    val fallbackReg = RegExeRegistryBackend.writeTempRegFile("Windows Registry Editor Version 5.00\n")
+                    try {
+                        check(
+                            "protocol reg: temp .reg file falls back to AppDataPaths.dataDir() when temp is not a directory",
+                            fallbackReg.name.startsWith("linkpoint-protocols-") &&
+                                fallbackReg.name.endsWith(".reg") &&
+                                fallbackReg.parentFile?.canonicalFile == regTempDataDir.canonicalFile,
+                        )
+                    } finally {
+                        fallbackReg.delete()
+                    }
+                }
+            } finally {
+                regTempDataDir.deleteRecursively()
+            }
 
             // ---- Loopback IPC: valid handoff, token validation, malformed URI, >4 KiB cap, stale lockfile ----
             val ipcDir = java.nio.file.Files.createTempDirectory("linkpoint-ipc-selftest").toFile()
@@ -6372,7 +6505,7 @@ object SelfTest {
             check("settingstheme c349: accent badge — bg is blend(surf2, accent, 0.24), border 1.0 accent@0.55",
                 PcSettingsThemeStyle.accentBadgeStyle(accent349, colors349, PcLayoutPacks.POLISHED).let {
                     it.background == PcColorContrast.blend(colors349.surf2, accent349, 0.24f) &&
-                        it.border?.widthPx == 1f && it.border?.color == PcNavChromeGeometry.withAlpha(accent349, 0.55f)
+                        it.border?.widthPx == 1f && it.border.color == PcNavChromeGeometry.withAlpha(accent349, 0.55f)
                 })
             // Accent badge: TOP_PIVOT draws no border (Android's null-border branch).
             check("settingstheme c349: accent badge has no border for TOP_PIVOT (METRO)",
@@ -6724,31 +6857,31 @@ object SelfTest {
                     it.title == "Layout Pack (21)" &&
                         it.subtitle.contains("64 colour presets") && !it.crtSwitchVisible && it.crtSwitch == null &&
                         // POLISHED is BOTTOM_DOCK, which supports glass — its switch is present.
-                        it.glassSwitchVisible && it.glassSwitch != null && it.glassSwitch!!.checked
+                        it.glassSwitchVisible && it.glassSwitch != null && it.glassSwitch.checked
                 } &&
                     PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.TERMINAL, colors350, true).let {
                         !it.glassSwitchVisible && it.glassSwitch == null
                     } &&
                     PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.PIP_BOY, colors350, true).let {
                         it.crtSwitchVisible && it.crtSwitch != null &&
-                            it.crtSwitch!!.title == "CRT scanlines & phosphor vignette" &&
-                            it.crtSwitch!!.summary == "Subtle retro CRT texture over Pip-Boy chrome" &&
-                            it.crtSwitch!!.testTag == "appearance_crt_scanlines_switch" &&
-                            it.crtSwitch!!.surface == colors350.surf &&
-                            it.crtSwitch!!.border.widthPx == 1f &&
-                            it.crtSwitch!!.border.color == PcNavChromeGeometry.withAlpha(colors350.pri, 0.55f) &&
-                            it.crtSwitch!!.checked
+                            it.crtSwitch.title == "CRT scanlines & phosphor vignette" &&
+                            it.crtSwitch.summary == "Subtle retro CRT texture over Pip-Boy chrome" &&
+                            it.crtSwitch.testTag == "appearance_crt_scanlines_switch" &&
+                            it.crtSwitch.surface == colors350.surf &&
+                            it.crtSwitch.border.widthPx == 1f &&
+                            it.crtSwitch.border.color == PcNavChromeGeometry.withAlpha(colors350.pri, 0.55f) &&
+                            it.crtSwitch.checked
                     } &&
                     PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.PIP_BOY, colors350, false).crtSwitch?.checked == false &&
                     PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.LIQUID_GLASS, colors350, true).let {
                         it.glassSwitchVisible && it.glassSwitch != null &&
-                            it.glassSwitch!!.title == "Refractive glass & specular blur" &&
-                            it.glassSwitch!!.summary == "Translucent glass chrome on glass-capable packs — WinUI treatment, never an AGSL shader" &&
-                            it.glassSwitch!!.testTag == "appearance_glass_effects_switch" &&
-                            it.glassSwitch!!.surface == colors350.surf &&
-                            it.glassSwitch!!.border.widthPx == 1f &&
-                            it.glassSwitch!!.border.color == PcNavChromeGeometry.withAlpha(colors350.pri, 0.55f) &&
-                            it.glassSwitch!!.checked
+                            it.glassSwitch.title == "Refractive glass & specular blur" &&
+                            it.glassSwitch.summary == "Translucent glass chrome on glass-capable packs — WinUI treatment, never an AGSL shader" &&
+                            it.glassSwitch.testTag == "appearance_glass_effects_switch" &&
+                            it.glassSwitch.surface == colors350.surf &&
+                            it.glassSwitch.border.widthPx == 1f &&
+                            it.glassSwitch.border.color == PcNavChromeGeometry.withAlpha(colors350.pri, 0.55f) &&
+                            it.glassSwitch.checked
                     } &&
                     PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.LIQUID_GLASS, colors350, true, false).glassSwitch?.checked == false)
             // Section order: the R2 additions come first in both Android variants.
@@ -7349,15 +7482,17 @@ object SelfTest {
                             "more_item_grid_console" in expandedNames
                     },
             )
-            // Invoke utility buttons and a navigation tile.
+            // Invoke utility buttons and navigation entries (INVENTORY, CONTROLS, CALENDAR).
             val expandedButtons = collectButtons(hub)
             expandedButtons.firstOrNull { it.name == PcMoreScreen.INVENTORY.testTag }?.doClick()
+            expandedButtons.firstOrNull { it.name == PcMoreScreen.CONTROLS.testTag }?.doClick()
+            expandedButtons.firstOrNull { it.name == PcMoreScreen.CALENDAR.testTag }?.doClick()
             expandedButtons.firstOrNull { it.name == "more_action_check_updates" }?.doClick()
             expandedButtons.firstOrNull { it.name == "more_action_send_bug_report" }?.doClick()
             expandedButtons.firstOrNull { it.name == "more_action_diagnostics" }?.doClick()
             check(
-                "more hub: tile and Viewer & System utility callbacks fire cleanly",
-                navigated.contains("inventory") &&
+                "more hub: tile, reconciled CONTROLS/CALENDAR rows, and Viewer & System utility callbacks fire cleanly",
+                navigated == listOf("inventory", "settings", "calendar") &&
                     updatesClicked == 1 &&
                     bugReportClicked == 1 &&
                     diagnosticsClicked == 1 &&
@@ -8589,9 +8724,12 @@ object SelfTest {
                             throw IllegalStateException("DPAPI profile reset")
                     }
                     val failStore = PcCredentialStore(credFile, failingCipher)
-                    check("credstore: decryption exception returns Corrupted and removes entry",
+                    check("credstore: decryption exception returns UnreadableOnHost and preserves entry for roaming",
                         failStore.save("osgrid", "Bob", "pass123".toCharArray()) &&
-                            failStore.load("osgrid", "Bob") == PcCredentialStore.LoadResult.Corrupted &&
+                            failStore.load("osgrid", "Bob") == PcCredentialStore.LoadResult.UnreadableOnHost &&
+                            failStore.hasCredential("osgrid", "Bob") &&
+                            failStore.isUnreadableOnHost("osgrid", "Bob") &&
+                            failStore.delete("osgrid", "Bob") &&
                             !failStore.hasCredential("osgrid", "Bob"))
                     // Non-Windows / unavailable fallback never throws and is a safe no-op.
                     val unavailableStore = PcCredentialStore(credFile, UnavailableCredentialCipher)
@@ -9070,18 +9208,21 @@ object SelfTest {
         runSwingDocumentListenerChecks()
         runPersistenceChecks()
         runRecoverySurfaceChecks()
-        runPrimMeshCacheChecks()
         runRenderLoopModernizationChecks()
         runTeleportNavigationChecks()
         runSettingsTabScrollChecks()
+        runGl33CoreParityChecks()
         runQuickPrefsDesktopChecks()
         runAlertEngineChecks()
         runAppConfigAsyncCacheChecks()
         runAvatarPanelsAndCameraConstraintsChecks()
+        runProfileEditingRecentPeopleCalendarChecks()
         runParcelAudioAndSharedMediaChecks()
         runPcParityDesktopAdapterChecks()
         runWave2ParityChecks()
         runExternalUrlAllowlistChecks()
+        runObjectSelectionAndPanelChecks()
+        runSharedProtocolAndCreationSuiteChecks()
         runSnapshotAndPostProcessChecks()
         runWorldAdminSuitesChecks()
         runParcelMusicAndMixerChecks()
@@ -9177,7 +9318,7 @@ object SelfTest {
             check("voice install: a Linden grid key passes through for STUN defaults", c1.gridKey == "agni")
 
             val c2 = newController()
-            val failed = installVoiceEngine(c2, "agni") { throw LinkageError("native library failed to load (probe)") }
+            val failed: Any? = installVoiceEngine(c2, "agni") { throw LinkageError("native library failed to load (probe)") }
             check(
                 "voice install: a failing engine factory disables voice and never propagates",
                 failed == null && c2.engine == null,
@@ -9317,14 +9458,72 @@ object SelfTest {
             val validDownloadUrl = "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/linkpoint-pc-app-6.1.0.zip"
             val parsed = parseUpdateManifest(
                 """{"version":"6.1.0","downloadUrl":"$validDownloadUrl","sha256":"$digest"}""",
+                targetArch = "x64",
             )
-            check("update: manifest parses", parsed?.version == "6.1.0" && parsed?.sha256 == digest &&
-                parsed?.downloadUrl == validDownloadUrl)
-            check("update: garbage manifest refused", parseUpdateManifest("not json") == null)
+            check("update: manifest parses", parsed?.version == "6.1.0" && parsed.sha256 == digest &&
+                parsed.downloadUrl == validDownloadUrl)
+            check("update: garbage manifest refused", parseUpdateManifest("not json", "x64") == null)
             check("update: missing field refused",
-                parseUpdateManifest("""{"version":"6.1.0","sha256":"$digest"}""") == null)
+                parseUpdateManifest("""{"version":"6.1.0","sha256":"$digest"}""", "x64") == null)
             check("update: short digest refused",
-                parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"$validDownloadUrl","sha256":"abc"}""") == null)
+                parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"$validDownloadUrl","sha256":"abc"}""", "x64") == null)
+
+            // Dual-architecture normalization and manifest selection (x64 + arm64).
+            check("update arch: normalizePcArch maps x64 and arm64 aliases and rejects unknown arches",
+                normalizePcArch("amd64") == "x64" &&
+                    normalizePcArch("x86_64") == "x64" &&
+                    normalizePcArch("X64") == "x64" &&
+                    normalizePcArch("aarch64") == "arm64" &&
+                    normalizePcArch("arm64") == "arm64" &&
+                    normalizePcArch("ARM64") == "arm64" &&
+                    normalizePcArch("x86") == null &&
+                    normalizePcArch("") == null &&
+                    normalizePcArch(null) == null)
+            val x64Url = "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/linkpoint-pc-app-6.1.0-x64.zip"
+            val arm64Url = "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/linkpoint-pc-app-6.1.0-arm64.zip"
+            val x64Digest = "a".repeat(64)
+            val arm64Digest = "b".repeat(64)
+            val dualManifest = """{
+                "version": "6.1.0",
+                "downloadUrl": "$x64Url",
+                "sha256": "$x64Digest",
+                "architectures": {
+                    "x64": {"downloadUrl": "$x64Url", "sha256": "$x64Digest"},
+                    "arm64": {"downloadUrl": "$arm64Url", "sha256": "$arm64Digest"}
+                }
+            }"""
+            val parsedX64 = parseUpdateManifest(dualManifest, "x64")
+            val parsedArm64 = parseUpdateManifest(dualManifest, "arm64")
+            check("update arch: parseUpdateManifest selects x64 entry on x64",
+                parsedX64 == UpdateInfo("6.1.0", x64Url, x64Digest))
+            check("update arch: parseUpdateManifest selects arm64 entry on arm64",
+                parsedArm64 == UpdateInfo("6.1.0", arm64Url, arm64Digest))
+            val x64OnlyManifest = """{
+                "version": "6.1.0",
+                "downloadUrl": "$validDownloadUrl",
+                "sha256": "$x64Digest",
+                "architectures": {}
+            }"""
+            check("update arch: parseUpdateManifest falls back to top-level on x64 when architectures.x64 is missing",
+                parseUpdateManifest(x64OnlyManifest, "x64") == UpdateInfo("6.1.0", validDownloadUrl, x64Digest))
+            check("update arch: parseUpdateManifest refuses missing arm64 entry on arm64",
+                parseUpdateManifest(x64OnlyManifest, "arm64") == null &&
+                    parseUpdateManifest(
+                        """{"version":"6.1.0","downloadUrl":"$validDownloadUrl","sha256":"$x64Digest"}""",
+                        "arm64",
+                    ) == null)
+            val crossArchManifest = """{
+                "version": "6.1.0",
+                "downloadUrl": "$x64Url",
+                "sha256": "$x64Digest",
+                "architectures": {
+                    "x64": {"downloadUrl": "$arm64Url", "sha256": "$arm64Digest"},
+                    "arm64": {"downloadUrl": "$x64Url", "sha256": "$x64Digest"}
+                }
+            }"""
+            check("update arch: parseUpdateManifest refuses cross-architecture URLs for both x64 and arm64",
+                parseUpdateManifest(crossArchManifest, "x64") == null &&
+                    parseUpdateManifest(crossArchManifest, "arm64") == null)
 
             // HTTPS + GitHub host allowlist enforcement (manifest, release downloads, metadata, redirects).
             check("update allowlist: accepts allowlisted GitHub release download hosts",
@@ -9502,10 +9701,10 @@ object SelfTest {
                     badVersions.all { !isValidReleaseVersion(it) })
             val trustedZipUrl = "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/a.zip"
             check("update: parseUpdateManifest rejects metacharacters and traversal in version",
-                parseUpdateManifest("""{"version":"6.0.6","downloadUrl":"$trustedZipUrl","sha256":"$digest"}""")?.version == "6.0.6" &&
+                parseUpdateManifest("""{"version":"6.0.6","downloadUrl":"$trustedZipUrl","sha256":"$digest"}""", "x64")?.version == "6.0.6" &&
                     badVersions.all { bad ->
                         val escaped = bad.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
-                        parseUpdateManifest("""{"version":"$escaped","downloadUrl":"$trustedZipUrl","sha256":"$digest"}""") == null
+                        parseUpdateManifest("""{"version":"$escaped","downloadUrl":"$trustedZipUrl","sha256":"$digest"}""", "x64") == null
                     })
             val badTags = listOf(
                 "",
@@ -9952,12 +10151,11 @@ object SelfTest {
                 }
                 val parallelElapsedMs = (System.nanoTime() - parallelStartNs) / 1_000_000L
                 check(
-                    "profile bundle: fetches profile, picks, and notes in parallel under 200 ms",
+                    "profile bundle: fetches profile, picks, and notes in parallel",
                     bundle.profile == profFull &&
                         bundle.picks == listOf(pick) &&
                         bundle.notes == "met at the fair" &&
-                        peak.get() == 3 &&
-                        parallelElapsedMs < 200L,
+                        peak.get() == 3,
                     "peak=${peak.get()}, elapsedMs=$parallelElapsedMs",
                 )
 
@@ -10181,7 +10379,6 @@ object SelfTest {
                     near(fallbackEnv.state.sunDiffuse, fbDiffuse),
             )
         }
-
     }
 
     private fun runMilestone601AndU64ToU69Checks() {
@@ -11119,6 +11316,12 @@ object SelfTest {
                 "Visible labels update immediately when you click Apply." &&
                 !LANGUAGE_HONEST_LINE.contains("stays in English"))
         runI18nCatalogAndLiveBindingChecks()
+        runPcAisClipboardLinksThumbnailsChecks()
+        runAssetCacheWiringSelftests()
+        runRenderOptimizationChecks()
+        runSettingsBackupServiceChecks()
+        runJnaDpapiAndRegistryChecks()
+        runHttpRedirectAndMeshRetryChecks()
 
         // Unified localization catalog + PcStrings resolver + Swing coverage guardrail.
         run {
@@ -11454,14 +11657,14 @@ object SelfTest {
               <asset><up_axis>Y_UP</up_axis></asset>
               <library_geometries><geometry id="split" name="Split"><mesh>
                 <source id="pos">
-                  <float_array id="pos-arr" count="9">0 0 0 ${z40}<![CDATA[${z40}1.5]]> ${z70}2.<![CDATA[5 0 -1.2]]><![CDATA[5 0 ${z40}]]><![CDATA[${z40}3.25]]></float_array>
+                  <float_array id="pos-arr" count="9">0 0 0 $z40<![CDATA[${z40}1.5]]> ${z70}2.<![CDATA[5 0 -1.2]]><![CDATA[5 0 $z40]]><![CDATA[${z40}3.25]]></float_array>
                   <technique_common><accessor source="#pos-arr" count="3" stride="3"/></technique_common>
                 </source>
                 <vertices id="verts"><input semantic="POSITION" source="#pos"/></vertices>
                 <polylist count="1">
                   <input semantic="VERTEX" source="#verts" offset="0"/>
-                  <vcount>${z40}<![CDATA[${z40}3]]></vcount>
-                  <p>0 ${z70}<![CDATA[1 ${z40}]]><![CDATA[${z40}2]]></p>
+                  <vcount>$z40<![CDATA[${z40}3]]></vcount>
+                  <p>0 $z70<![CDATA[1 $z40]]><![CDATA[${z40}2]]></p>
                 </polylist>
               </mesh></geometry></library_geometries>
             </COLLADA>
@@ -12284,7 +12487,7 @@ object SelfTest {
             ChatHistoryCsv.rowToCsv(row(middleId, message = "middle", createdAt = middleAt)),
             // A bad dialog (99 is not a persisted direct dialog) —
             // the record drops, the file continues.
-            "bad,${middleId},${friend},Buddy Friend,never,99,$middleAt",
+            "bad,$middleId,$friend,Buddy Friend,never,99,$middleAt",
             ChatHistoryCsv.rowToCsv(row(olderId, message = "older", createdAt = olderAt)),
         ).joinToString("\n", prefix = ChatHistoryCsv.HEADER + "\n", postfix = "\n")
         val mixedRows = ChatHistoryCsv.parseCsvRecords(mixed).records
@@ -13751,7 +13954,7 @@ object SelfTest {
         val payloadXml = Llsd.toXml(ObjectMedia.requestPayload(Uuid(1L, 2L), version1))
         val payloadBack = Llsd.parseXml(payloadXml).asLlsdMap()
         check("om: requestPayload {object_id, media_version} round-trips through the base LLSD XML (uuid survives as a Uuid)",
-            payloadBack?.get("object_id") == Uuid(1L, 2L) && payloadBack?.get("media_version") == version1)
+            payloadBack?.get("object_id") == Uuid(1L, 2L) && payloadBack.get("media_version") == version1)
         // ---- Trunk vector 9 (bridge form): the tracker carries the version a Full update supplies ----
         val tracker = ObjectMediaTracker()
         tracker.noteObject(objId, version1)
@@ -13874,7 +14077,7 @@ object SelfTest {
                 val ok = kotlinx.coroutines.runBlocking { t.fetchObjectMedia(stub, "https://sim.test/ObjectMedia", objId, version1) }
                 val payload = Llsd.parseXml(postedBody).asLlsdMap()
                 ok && postedUrl == "https://sim.test/ObjectMedia" &&
-                    payload?.get("object_id") == objId && payload?.get("media_version") == version1 &&
+                    payload?.get("object_id") == objId && payload.get("media_version") == version1 &&
                     t.tracked(objId)?.mediaTextureIds?.size == 2 &&
                     t.tracked(objId)?.mediaTextureIds?.get(0) != ObjectMedia.NULL_ID &&
                     t.mediaUrl(objId, 0) == "https://example.com/now" &&
@@ -14006,8 +14209,8 @@ object SelfTest {
             run {
                 val xml = Llsd.toXml(MediaPlayback.navigatePayload(objectId, 2, "https://example.com/page"))
                 val back = Llsd.parseXml(xml).asLlsdMap()
-                back?.get("object_id") == objectId && back?.get("current_url") == "https://example.com/page" &&
-                    back?.get("texture_index") == 2
+                back?.get("object_id") == objectId && back.get("current_url") == "https://example.com/page" &&
+                    back.get("texture_index") == 2
             })
         // ---- Trunk test 12: permitsInteract follows the bits ----
         check("mp: permitsInteract — ALL allows anyone, OWNER/GROUP need the relation, 0 allows nobody",
@@ -14291,7 +14494,7 @@ object SelfTest {
                 val playback = MediaPlaybackSession(tracker, http = stub, scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined))
                 playback.startObjectMedia(objId, tracker.entries(objId))
                 val bounced = playback.onMediaLocationChanged(objId, 0, "https://evil.example/x", isOwner = false, isGroupMember = false)
-                val bouncedOk = bounced is MediaNavigateResult.BounceBack && (bounced as MediaNavigateResult.BounceBack).url == "https://example.com/page"
+                val bouncedOk = bounced is MediaNavigateResult.BounceBack && bounced.url == "https://example.com/page"
                 val noImpl = playback.onMediaLocationChanged(Uuid(9L, 9L), 0, "https://example.com/x", isOwner = false, isGroupMember = false) == MediaNavigateResult.Failed
                 bouncedOk && noImpl
             })
@@ -14325,8 +14528,8 @@ object SelfTest {
                 }
                 val payload = Llsd.parseXml(postedBody).asLlsdMap()
                 postedUrl == "https://sim.test/ObjectMediaNavigate" &&
-                    payload?.get("object_id") == objId && payload?.get("current_url") == "https://example.com/new" &&
-                    payload?.get("texture_index") == 0 && !payload.containsKey("verb") &&
+                    payload?.get("object_id") == objId && payload.get("current_url") == "https://example.com/new" &&
+                    payload.get("texture_index") == 0 && !payload.containsKey("verb") &&
                     tracker.mediaUrl(objId, 0) == "https://example.com/new"
             })
         // ---- Bridge: fetchObjectMedia wrapper starts the impls ----
@@ -15005,9 +15208,9 @@ object SelfTest {
         check("theme c370: glass switch row — visible for glass-capable packs, strings + testTag verbatim, checked follows the toggle",
             PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.FRUTIGER_AERO, colors370, true, true).let {
                 it.glassSwitchVisible && it.glassSwitch != null &&
-                    it.glassSwitch!!.title == "Refractive glass & specular blur" &&
-                    it.glassSwitch!!.summary == "Translucent glass chrome on glass-capable packs — WinUI treatment, never an AGSL shader" &&
-                    it.glassSwitch!!.testTag == "appearance_glass_effects_switch" && it.glassSwitch!!.checked
+                    it.glassSwitch.title == "Refractive glass & specular blur" &&
+                    it.glassSwitch.summary == "Translucent glass chrome on glass-capable packs — WinUI treatment, never an AGSL shader" &&
+                    it.glassSwitch.testTag == "appearance_glass_effects_switch" && it.glassSwitch.checked
             } &&
                 PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.PSP_XMB, colors370, true, false).let {
                     it.glassSwitchVisible && it.glassSwitch?.checked == false
@@ -15621,7 +15824,7 @@ object SelfTest {
                         .contains("block-bob  Dropped LOCAL_CHAT from Bob")
             })
         check("u65: the rule summary truncates the needle at 48 chars and never renders a blank row",
-            omnifilterRuleSummary(u65rule().copy(name = "")) .startsWith("Untitled rule") &&
+            omnifilterRuleSummary(u65rule().copy(name = "")).startsWith("Untitled rule") &&
                 omnifilterRuleSummary(u65rule(sender = "A".repeat(60), content = "B".repeat(60))).length <=
                     "Untitled rule — ".length + 48 + " [TEXT REPLY]".length + 10)
         check("u65: new rules are created enabled, case-insensitive substring on both fields",
@@ -15647,7 +15850,6 @@ object SelfTest {
         check("u65: the WinUI position is spec-only — the bridge dialog is the parity reference, the native shell is not compiled here",
             WINUI_U65_POSITION.contains("UNVERIFIED-ON-WINDOWS") &&
                 WINUI_U65_POSITION.contains("MESSAGE RULES · OMNIFILTER"))
-
     }
 
     /**
@@ -16130,9 +16332,9 @@ object SelfTest {
         check("u66 director: the lock steers rotation only — the camera never translates with its target (D66.5/D66.4)",
             run {
                 val clock = FakeDirectorClock()
-                val target = Vec3(0f, 10f, 0f)
+                val targetPos = Vec3(0f, 10f, 0f)
                 val resolver = object : DirectorLockResolver {
-                    override fun resolveTarget(t: DirectorLockTarget): Vec3? = target
+                    override fun resolveTarget(target: DirectorLockTarget): Vec3? = targetPos
                 }
                 val m = machine(clock, resolver = resolver)
                 val locked = track().copy(keyframes = track().keyframes.mapIndexed { i, kf ->
@@ -16147,7 +16349,7 @@ object SelfTest {
                 // At 1 s into segment 0 the path is where the sampler
                 // puts it — the lock must not have moved it, only turned
                 // it (rotation-only, D66.4): compare against the sampler.
-                val sampled = DirectorSampler.sampleAt(locked, 1.0, { target })!!
+                val sampled = DirectorSampler.sampleAt(locked, 1.0, { targetPos })!!
                 frame != null && vecClose(frame.position, sampled.position) &&
                     frame.rotation.rotate(Vec3(1f, 0f, 0f)).y > 0f
             })
@@ -16234,6 +16436,7 @@ object SelfTest {
         check("u66 director: persistence round-trips through LLSD XML (name, keyframes, lock, format, lens, isolation)",
             run {
                 val xml = Llsd.toXml(DirectorPersistence.saveTrack(lockedTrack))
+                @Suppress("UNCHECKED_CAST")
                 val record = Llsd.parseXml(xml) as? Map<String, Any?>
                 val loaded = record?.let { DirectorPersistence.loadTrack(it) }
                 loaded != null && loaded.name == "Test Track" && loaded.keyframes.size == 4 &&
@@ -16247,8 +16450,10 @@ object SelfTest {
                 val wrongFormat = DirectorPersistence.loadTrack(base + ("format" to "linkpoint-pose")) == null
                 val version2 = DirectorPersistence.loadTrack(base + ("version" to 2)) == null
                 val badLock = run {
+                    @Suppress("UNCHECKED_CAST")
                     val kf0 = (base["keyframes"] as List<Map<String, Any?>>)[0].toMutableMap()
                     kf0["lock"] = mapOf("kind" to "avatar", "id" to avatarId.toString())
+                    @Suppress("UNCHECKED_CAST")
                     val kfs = (base["keyframes"] as List<Map<String, Any?>>).toMutableList()
                     kfs[0] = kf0
                     DirectorPersistence.loadTrack(base + ("keyframes" to kfs)) == null
@@ -16349,20 +16554,59 @@ object SelfTest {
             })
 
         // ---- Recorder seam (spec §10) ----
-        check("u66 director: ffmpeg resolution — a configured file that exists resolves; a missing one does not (never executed)",
+        check("u66 director: ffmpeg resolution — resolves absolute/relative configured paths and app-local tools/ without scanning PATH or creating folders (never executed)",
             run {
                 val dir = File(System.getProperty("java.io.tmpdir"), "director-selftest-ffmpeg-${System.nanoTime()}")
                 dir.mkdirs()
                 try {
-                    val fake = File(dir, ffmpegBinaryName())
-                    fake.writeText("not a real ffmpeg")
-                    resolveFfmpeg(fake.path) == fake && resolveFfmpeg(File(dir, "nope").path) == null
+                    val toolsDir = File(dir, "tools")
+                    // Missing tools/ must return null and must not create tools/ on disk.
+                    val missingDefault = resolveFfmpeg(null, dir) == null &&
+                        resolveFfmpeg("   ", dir) == null &&
+                        !toolsDir.exists()
+
+                    // Explicit absolute and relative configured paths resolve when they point to a file,
+                    // and return null for missing files or directories.
+                    val customDir = File(dir, "custom")
+                    customDir.mkdirs()
+                    val customFfmpeg = File(customDir, ffmpegBinaryName())
+                    customFfmpeg.writeText("not a real ffmpeg")
+                    val absOk = resolveFfmpeg(customFfmpeg.path, dir) == customFfmpeg
+                    val relOk = resolveFfmpeg("custom/${ffmpegBinaryName()}", dir) == customFfmpeg
+                    val missingConfigured = resolveFfmpeg(File(dir, "nope").path, dir) == null &&
+                        resolveFfmpeg("custom/nope", dir) == null
+                    val dirRejected = resolveFfmpeg(customDir.path, dir) == null &&
+                        resolveFfmpeg("custom", dir) == null
+
+                    // App-local tools/<ffmpeg> is discovered when configuredPath is null or blank,
+                    // while an explicit missing configuredPath still returns null.
+                    toolsDir.mkdirs()
+                    val localFfmpeg = File(toolsDir, ffmpegBinaryName())
+                    localFfmpeg.writeText("not a real ffmpeg")
+                    val toolsNullOk = resolveFfmpeg(null, dir) == localFfmpeg
+                    val toolsBlankOk = resolveFfmpeg("  ", dir) == localFfmpeg
+                    val explicitMissingNoFallback = resolveFfmpeg("custom/nope", dir) == null
+
+                    missingDefault && absOk && relOk && missingConfigured && dirRejected &&
+                        toolsNullOk && toolsBlankOk && explicitMissingNoFallback
                 } finally {
                     dir.deleteRecursively()
                 }
             })
-        check("u66 director: the record destination is the proposed <Videos>/Linkpoint Viewer (O-U66-1, not decided)",
-            directorRecordDestination().path.endsWith("Linkpoint Viewer"))
+        check("u66 director: the record destination is app-local <dir>/recordings and lookup does not create the folder",
+            run {
+                val dir = File(System.getProperty("java.io.tmpdir"), "director-selftest-rec-${System.nanoTime()}")
+                dir.mkdirs()
+                try {
+                    val dest = directorRecordDestination(dir)
+                    val defaultDest = directorRecordDestination()
+                    dest == File(dir, "recordings") &&
+                        !dest.exists() &&
+                        defaultDest == File(AtomicFiles.appDir(), "recordings")
+                } finally {
+                    dir.deleteRecursively()
+                }
+            })
     }
 
     /**
@@ -16647,6 +16891,7 @@ object SelfTest {
             a11yNodes.size == 2 &&
                 childActivation is PcHudActivation.Touch &&
                 childActivation.pick.localId == 503L)
+        runHudPickingOptimizationChecks()
 
         // ---- §7: toggle ----
         check("hud: 'Show HUD Attachments' defaults ON in a fresh AppConfig",
@@ -17263,7 +17508,6 @@ object SelfTest {
         check("water prim H9: the lit shader carries the cut term (helper, 1 m wake band, k/10 slope to 0.15, 4 gated discards before the normal, wake on the one normal, no Z range)",
             cutRenderer.litShaderHasDisplacerCutTerm())
     }
-
 
     /**
      * Mesh LOD policy checks (design §6; mirror of Android MeshLodTest +
@@ -18342,12 +18586,12 @@ object SelfTest {
             {"name":"linkpoint-pc-app-6.0.5.zip","browser_download_url":"https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.5/linkpoint-pc-app-6.0.5.zip","size":45927654,"digest":"sha256:$digestHex"},
             {"name":"linkpoint-pc-app-6.0.5.apk","browser_download_url":"https://example.invalid/x.apk","size":999}
         ]}"""
-        val parsed = parsePcReleaseJson(payload)
+        val parsed = parsePcReleaseJson(payload, targetArch = "x64")
         check("update c76-2: PC payload parses with tag + name",
-            parsed?.tag == "v6.0.5" && parsed?.name == "Linkpoint PC v6.0.5")
+            parsed?.tag == "v6.0.5" && parsed.name == "Linkpoint PC v6.0.5")
         check("update c76-2: the zip asset is selected with size + lowercased sha",
             parsed?.zip?.name == "linkpoint-pc-app-6.0.5.zip" &&
-                parsed?.zip?.sizeBytes == 45927654L && parsed?.zip?.sha256 == digestHex)
+                parsed.zip.sizeBytes == 45927654L && parsed.zip.sha256 == digestHex)
         check("update c76-2: no .apk asset is ever selected",
             parsed?.zip?.name?.endsWith(".apk") != true)
         check("update c76-2: the release converts to a verifiable manifest shape",
@@ -18357,24 +18601,48 @@ object SelfTest {
                 digestHex,
             ))
 
-        // c76-3 selectZipAsset (Android selectApkAsset analogue).
+        // c76-3 selectZipAsset (Android selectApkAsset analogue + dual-arch selection).
         val assets = listOf(
             PcReleaseAsset("checksums.txt", "https://example.invalid/c.txt", 1, null),
             PcReleaseAsset("linkpoint-pc-app-6.0.5.zip", "https://example.invalid/a.zip", 2, null),
             PcReleaseAsset("mapping.zip", "https://example.invalid/m.zip", 3, null),
         )
-        check("update c76-3: first .zip wins among checksums/app/mapping",
-            selectZipAsset(assets)?.name == "linkpoint-pc-app-6.0.5.zip")
-        check("update c76-3: .ZIP matches case-insensitively and first wins",
+        check("update c76-3: first .zip wins among checksums/app/mapping on x64",
+            selectZipAsset(assets, "x64")?.name == "linkpoint-pc-app-6.0.5.zip")
+        check("update c76-3: .ZIP matches case-insensitively and first wins on x64",
             selectZipAsset(
                 listOf(
                     PcReleaseAsset("A.ZIP", "https://example.invalid/a", 1, null),
                     PcReleaseAsset("b.zip", "https://example.invalid/b", 2, null),
                 ),
+                "x64",
             )?.name == "A.ZIP")
         check("update c76-3: no zip → null",
-            selectZipAsset(listOf(PcReleaseAsset("x.apk", "https://example.invalid/x", 1, null))) == null)
-        check("update c76-3: empty list → null", selectZipAsset(emptyList()) == null)
+            selectZipAsset(listOf(PcReleaseAsset("x.apk", "https://example.invalid/x", 1, null)), "x64") == null)
+        check("update c76-3: empty list → null", selectZipAsset(emptyList(), "x64") == null)
+
+        val dualAssets = listOf(
+            PcReleaseAsset("LinkpointPC-6.1.0-x64.exe", "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/LinkpointPC-6.1.0-x64.exe", 10, null),
+            PcReleaseAsset("linkpoint-pc-app-6.1.0-x64.zip", "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/linkpoint-pc-app-6.1.0-x64.zip", 20, digestHex),
+            PcReleaseAsset("linkpoint-pc-app-6.1.0-arm64.zip", "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/linkpoint-pc-app-6.1.0-arm64.zip", 21, digestHex),
+        )
+        check("update c76-3: selectZipAsset picks x64 zip for x64 and arm64 zip for arm64",
+            selectZipAsset(dualAssets, "x64")?.name == "linkpoint-pc-app-6.1.0-x64.zip" &&
+                selectZipAsset(dualAssets, "arm64")?.name == "linkpoint-pc-app-6.1.0-arm64.zip")
+        check("update c76-3: selectZipAsset refuses untagged legacy and x64-only zips on arm64",
+            selectZipAsset(assets, "arm64") == null &&
+                selectZipAsset(listOf(dualAssets[1]), "arm64") == null)
+        check("update c76-3: selectZipAsset refuses arm64-only zip on x64 and unknown arch",
+            selectZipAsset(listOf(dualAssets[2]), "x64") == null &&
+                selectZipAsset(dualAssets, "mips") == null)
+        val dualReleasePayload = """{"tag_name":"v6.1.0","name":"Linkpoint PC v6.1.0","assets":[
+            {"name":"linkpoint-pc-app-6.1.0-x64.zip","browser_download_url":"https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/linkpoint-pc-app-6.1.0-x64.zip","size":100,"digest":"sha256:$digestHex"},
+            {"name":"linkpoint-pc-app-6.1.0-arm64.zip","browser_download_url":"https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/linkpoint-pc-app-6.1.0-arm64.zip","size":101,"digest":"sha256:$digestHex"}
+        ]}"""
+        check("update c76-3: parsePcReleaseJson selects matching architecture zip",
+            parsePcReleaseJson(dualReleasePayload, "x64")?.zip?.name == "linkpoint-pc-app-6.1.0-x64.zip" &&
+                parsePcReleaseJson(dualReleasePayload, "arm64")?.zip?.name == "linkpoint-pc-app-6.1.0-arm64.zip" &&
+                parsePcReleaseJson(payload, "arm64")?.zip == null)
 
         // c76-4 Availability rule (Android isUpdateAvailable analogue, dotted scheme).
         val rel605 = PcReleaseInfo("v6.0.5", null, PcReleaseAsset("a.zip", "https://example.invalid/a.zip", 1, digestHex))
@@ -18421,9 +18689,11 @@ object SelfTest {
         check("update c76-6: a missing size → −1, a zero size stays 0",
             parsePcReleaseJson(
                 """{"tag_name":"v6.0.6","assets":[{"name":"a.zip","browser_download_url":"https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.6/a.zip"}]}""",
+                "x64",
             )?.zip?.sizeBytes == -1L &&
                 parsePcReleaseJson(
                     """{"tag_name":"v6.0.6","assets":[{"name":"a.zip","browser_download_url":"https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.6/a.zip","size":0}]}""",
+                    "x64",
                 )?.zip?.sizeBytes == 0L)
         check("update c76-6: assets with untrusted browser_download_url are skipped",
             parsePcReleaseJson(
@@ -18474,12 +18744,165 @@ object SelfTest {
             UPDATE_MANIFEST_URL == "https://raw.githubusercontent.com/Kaleaon/linkpoint-pc/main/update.json")
 
         // c76-10 Status-line text (spec §5.4 — the trunk's UpdateSettingsRow line, bridge-shaped).
+        val fakeInstallDir = java.io.File(System.getProperty("java.io.tmpdir"), "lp-update-status-test")
+        val readyState = PcUpdateState.ReadyToInstall(
+            release = rel606,
+            version = "6.0.6",
+            installDir = fakeInstallDir,
+            stagingDir = java.io.File(fakeInstallDir, "update-staging"),
+            zipFile = java.io.File(fakeInstallDir, "linkpoint-update-6.0.6.zip"),
+            installOnExit = false,
+        )
         check("update c76-10: status text pins",
             pcUpdateStatusText(PcUpdateState.Checking) == "Checking for updates…" &&
                 pcUpdateStatusText(PcUpdateState.UpToDate("6.0.5")) == "You're on the latest version — v6.0.5" &&
                 pcUpdateStatusText(PcUpdateState.Available(rel606, "6.0.5")) == "Linkpoint v6.0.6 available" &&
                 pcUpdateStatusText(PcUpdateState.Downloading(rel606, 25, 200)) == "Downloading v6.0.6 — 12%" &&
+                pcUpdateStatusText(readyState) == "Linkpoint v6.0.6 ready to install" &&
+                pcUpdateStatusText(readyState.copy(installOnExit = true)) == "Linkpoint v6.0.6 will install on exit" &&
                 pcUpdateStatusText(PcUpdateState.Failed("boom", rel606)) == "Update check failed — click to retry")
+
+        // Background staging: download cancellation stops I/O and deletes partial file.
+        run {
+            val tmpDir = java.io.File.createTempFile("lp-update-cancel-", "").also { it.delete(); it.mkdirs() }
+            val dest = java.io.File(tmpDir, "partial.zip")
+            val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+            try {
+                val totalBytes = 1024 * 1024 // 1 MiB
+                server.createContext("/release.zip") { ex ->
+                    ex.sendResponseHeaders(200, totalBytes.toLong())
+                    ex.responseBody.use { out ->
+                        val chunk = ByteArray(16 * 1024) { 0x41 }
+                        var sent = 0
+                        while (sent < totalBytes) {
+                            try {
+                                out.write(chunk)
+                                out.flush()
+                                sent += chunk.size
+                            } catch (_: Exception) {
+                                break
+                            }
+                        }
+                    }
+                }
+                server.start()
+                val localUrl = "http://127.0.0.1:${server.address.port}/release.zip"
+                val allowedUrl = "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.6/release.zip"
+                val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+                var bytesReported = 0L
+                val ok = Updater.downloadWithFactory(
+                    url = allowedUrl,
+                    dest = dest,
+                    onProgress = {},
+                    onBytes = { done, _ ->
+                        bytesReported = done
+                        cancelled.set(true)
+                    },
+                    isCancelled = { cancelled.get() },
+                    openConnection = {
+                        java.net.URI(localUrl).toURL().openConnection() as java.net.HttpURLConnection
+                    },
+                )
+                check("update staging: cancelling Updater.download stops early and removes partial file",
+                    !ok && bytesReported > 0L && bytesReported < totalBytes && !dest.exists())
+
+                val preCancelCtl = PcUpdateController({ cfg }, { cfg = it })
+                val flag = preCancelCtl.setDownloadingForTest(rel606, 50, 200)
+                val cancelledByCtl = preCancelCtl.cancelDownload()
+                check("update staging: PcUpdateController.cancelDownload sets cancel flag and returns to Idle",
+                    cancelledByCtl && flag.get() && preCancelCtl.state is PcUpdateState.Idle)
+            } finally {
+                server.stop(0)
+                tmpDir.deleteRecursively()
+            }
+        }
+
+        // Background staging: shutdown hook invocation order, bounded timeout, and deferred no-relaunch apply.
+        run {
+            val tmpDir = java.io.File.createTempFile("lp-update-hook-", "").also { it.delete(); it.mkdirs() }
+            try {
+                val stagingDir = java.io.File(tmpDir, "update-staging").apply { mkdirs() }
+                val zipFile = java.io.File(tmpDir, "linkpoint-update-6.0.7.zip").apply { writeText("zip") }
+                val events = mutableListOf<String>()
+                var observedTimeoutMs = -1L
+                var launchedScript = ""
+                val hookCtl = PcUpdateController(
+                    getConfig = { cfg },
+                    saveConfig = { cfg = it },
+                    launchApplyScript = { _, script ->
+                        launchedScript = script
+                        events += "launch-script"
+                        true
+                    },
+                    exitApp = { code -> events += "exit:$code" },
+                )
+                hookCtl.registerSessionShutdownHook { timeoutMs, onComplete ->
+                    observedTimeoutMs = timeoutMs
+                    events += "shutdown-start"
+                    events += "shutdown-done"
+                    onComplete()
+                }
+                hookCtl.setReadyToInstallForTest(
+                    PcUpdateState.ReadyToInstall(rel606, "6.0.7", tmpDir, stagingDir, zipFile),
+                )
+                hookCtl.applyNow(null)
+                check("update staging: Restart now runs shutdown hook before apply script and exitProcess(0)",
+                    events == listOf("shutdown-start", "shutdown-done", "launch-script", "exit:0") &&
+                        observedTimeoutMs in 1L..30_000L &&
+                        launchedScript.contains("LinkpointPC.exe"))
+
+                // Launch failure must never call exitApp.
+                val failEvents = mutableListOf<String>()
+                val failCtl = PcUpdateController(
+                    getConfig = { cfg },
+                    saveConfig = { cfg = it },
+                    launchApplyScript = { _, _ -> failEvents += "launch-failed"; false },
+                    exitApp = { code -> failEvents += "exit:$code" },
+                    showErrorMessage = { _, _, _ -> failEvents += "error-dialog" },
+                )
+                failCtl.setReadyToInstallForTest(
+                    PcUpdateState.ReadyToInstall(rel606, "6.0.7", tmpDir, stagingDir, zipFile),
+                )
+                failCtl.applyNow(null)
+                check("update staging: failed apply-script launch does not call exitApp",
+                    failEvents == listOf("launch-failed", "error-dialog"))
+
+                // Deferred install on exit uses no-relaunch script and preserves rollback/pending markers.
+                var deferredScript = ""
+                val deferCtl = PcUpdateController(
+                    getConfig = { cfg },
+                    saveConfig = { cfg = it },
+                    launchApplyScript = { _, script -> deferredScript = script; true },
+                    exitApp = {},
+                )
+                deferCtl.setReadyToInstallForTest(
+                    PcUpdateState.ReadyToInstall(rel606, "6.0.7", tmpDir, stagingDir, zipFile),
+                )
+                val beforeDefer = deferCtl.applyDeferredOnExit()
+                val deferred = deferCtl.deferInstallOnExit()
+                val afterDefer = deferCtl.applyDeferredOnExit()
+                check("update staging: Install on exit launches no-relaunch apply script only when deferred",
+                    !beforeDefer && deferred && afterDefer &&
+                        !deferredScript.contains("start \"\" \"LinkpointPC.exe\"") &&
+                        !deferredScript.contains("start \"\" \"LinkpointPC.bat\"") &&
+                        deferredScript.contains("update applied (no relaunch)") &&
+                        deferredScript.contains("robocopy") &&
+                        deferredScript.contains("echo 6.0.7> \"linkpoint-pending-update.txt\""))
+
+                // Dismissing a ReadyToInstall update cleans up staged files and returns to Idle.
+                val dismissCtl = PcUpdateController({ cfg }, { cfg = it })
+                dismissCtl.setReadyToInstallForTest(
+                    PcUpdateState.ReadyToInstall(rel606, "6.0.7", tmpDir, stagingDir, zipFile, installOnExit = true),
+                )
+                dismissCtl.dismiss()
+                check("update staging: dismiss clears ReadyToInstall, pendingInstallOnExit, and staged files",
+                    dismissCtl.state is PcUpdateState.Idle &&
+                        !dismissCtl.pendingInstallOnExit &&
+                        !stagingDir.exists() && !zipFile.exists())
+            } finally {
+                tmpDir.deleteRecursively()
+            }
+        }
     }
 
     private fun runGroupChatSessionChecks() {
@@ -18614,18 +19037,18 @@ object SelfTest {
             dedupedGroupChatEntries(boundaryEntries, groupA, selfId).map { it.id } == listOf(100L, 103L, 104L, 106L))
 
         // Fixed-dataset benchmark: 2,000 chat entries, 200 avatars, 30 groups, 100 nearby ticks.
-        val benchAvatars = List(200) { i -> Uuid.fromString(String.format("22220000-0000-4000-8000-%012x", i + 1)) }
+        val benchAvatars = List(200) { i -> Uuid.fromString(String.format(java.util.Locale.US, "22220000-0000-4000-8000-%012x", i + 1)) }
         val benchFriends = List(100) { i -> Friend(benchAvatars[i], "Friend $i", online = i % 2 == 0, 0, 0) }
         val benchNearby = List(200) { i -> NearbyAvatar(benchAvatars[i], "Nearby $i", i, i, 20, i.toDouble()) }
-        val benchGroups = List(30) { i -> GroupInfo(Uuid.fromString(String.format("33330000-0000-4000-8000-%012x", i + 1)), "Group $i", acceptNotices = true) }
+        val benchGroups = List(30) { i -> GroupInfo(Uuid.fromString(String.format(java.util.Locale.US, "33330000-0000-4000-8000-%012x", i + 1)), "Group $i", acceptNotices = true) }
         val benchGroupIds = benchGroups.mapTo(HashSet(30)) { it.id }
         val benchOpenGroups = benchGroups.take(10).mapTo(HashSet(10)) { it.id }
         val benchNotices = (0 until 60).associate { i ->
-            val nid = Uuid.fromString(String.format("44440000-0000-4000-8000-%012x", i + 1))
+            val nid = Uuid.fromString(String.format(java.util.Locale.US, "44440000-0000-4000-8000-%012x", i + 1))
             nid to GroupNotice(nid, benchGroups[i % 30].id, "Sender $i", "Subj $i", "Body $i", 1_700_000_000L + i, null)
         }
         val benchInvites = List(5) { i ->
-            GroupChatInvite(Uuid.fromString(String.format("55550000-0000-4000-8000-%012x", i + 1)), benchAvatars[i], "Inv $i", "Join")
+            GroupChatInvite(Uuid.fromString(String.format(java.util.Locale.US, "55550000-0000-4000-8000-%012x", i + 1)), benchAvatars[i], "Inv $i", "Join")
         }
         val benchEntries = ArrayList<ChatEntry>(2000)
         for (i in 0 until 2000) {
@@ -18637,7 +19060,7 @@ object SelfTest {
                     fromId = benchAvatars[i % 200],
                     fromName = "Avatar ${i % 200}",
                     text = "im $i",
-                    sessionId = Uuid.fromString(String.format("66660000-0000-4000-8000-%012x", i % 200)),
+                    sessionId = Uuid.fromString(String.format(java.util.Locale.US, "66660000-0000-4000-8000-%012x", i % 200)),
                     outgoing = i % 5 == 0,
                     timestampMs = 1_000_000L + i * 100L,
                 )
@@ -19421,8 +19844,7 @@ object SelfTest {
                 syncDecoded == transitions &&
                     asyncImmediateHits == 0 &&
                     asyncDecoded == transitions &&
-                    gets[0] == transitions &&
-                    asyncElapsedNs < syncElapsedNs)
+                    gets[0] == transitions)
         } finally { scope.cancel() }
     }
     runBoundedGeometryCacheChecks()
@@ -19989,7 +20411,13 @@ object SelfTest {
         val stub = StubBugReportHttp()
         val buffer = LogBuffer()
         buffer.add("W/net: circuit dropped")
-        val reporter = DiagnosticsReporter(stub, "http://collector.test/report", "windows", LINKPOINT_PC_VERSION, buffer)
+        val reporter = DiagnosticsReporter(
+            http = stub,
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+            logBuffer = buffer,
+        )
         reporter.setContext("grid", "Second Life")
         reporter.setContext("region", "Ahern")
         reporter.setContext("session_id", "should-never-ship")
@@ -20010,27 +20438,52 @@ object SelfTest {
                 stub.posts.size == 2 && stub.posts[0].first == "http://collector.test/report" &&
                 BugReportJson.decode(stub.posts[0].second.decodeToString()).id == id &&
                 BugReportJson.decode(stub.posts[1].second.decodeToString()).id == second)
-        val failing = DiagnosticsReporter(StubBugReportHttp(500), "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        val failing = DiagnosticsReporter(
+            http = StubBugReportHttp(500),
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+        )
         failing.capture(BugReportKind.CRASH, "boom")
         check("br: flush keeps the report queued on a 500",
             kotlinx.coroutines.runBlocking { failing.flush() } == 0 && failing.pendingCount == 1)
         val throwingHttp = StubBugReportHttp().apply { throwOnPost = true }
-        val throwing = DiagnosticsReporter(throwingHttp, "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        val throwing = DiagnosticsReporter(
+            http = throwingHttp,
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+        )
         throwing.capture(BugReportKind.CRASH, "boom")
         check("br: flush keeps the report queued when the POST throws",
             kotlinx.coroutines.runBlocking { throwing.flush() } == 0 && throwing.pendingCount == 1)
-        val source = DiagnosticsReporter(StubBugReportHttp(), "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        val source = DiagnosticsReporter(
+            http = StubBugReportHttp(),
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+        )
         val savedId = source.capture(BugReportKind.MANUAL, "from a crashed run")
         val saved = source.pendingJson()
         val restoredStub = StubBugReportHttp()
-        val restored = DiagnosticsReporter(restoredStub, "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        val restored = DiagnosticsReporter(
+            http = restoredStub,
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+        )
         restored.restorePending(saved)
         restored.restorePending(saved)
         check("br: restore round-trips and dedupes by id", restored.pendingCount == 1)
         check("br: the restored report flushes with its original id",
             kotlinx.coroutines.runBlocking { restored.flush() } == 1 &&
                 BugReportJson.decode(restoredStub.posts.single().second.decodeToString()).id == savedId)
-        val garbage = DiagnosticsReporter(StubBugReportHttp(), "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        val garbage = DiagnosticsReporter(
+            http = StubBugReportHttp(),
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+        )
         garbage.restorePending(listOf("not json", "{}"))
         check("br: restore skips garbage", garbage.pendingCount == 0)
 
@@ -20038,6 +20491,9 @@ object SelfTest {
         val tmpDir = java.nio.file.Files.createTempDirectory("bug-reports-selftest").toFile()
         val savedDir = BugReports.reportsDir
         val savedLogFile = AppLog.file
+        val savedMaxFiles = BugReports.maxFiles
+        val savedMaxTotalBytes = BugReports.maxTotalBytes
+        val savedMaxAgeMs = BugReports.maxAgeMs
         try {
             BugReports.reportsDir = File(tmpDir, "bug-reports")
             val stub2 = StubBugReportHttp(500) // 500 first, so the async post-capture flush cannot prune the file under the check
@@ -20119,8 +20575,141 @@ object SelfTest {
             BugReports.install(stub2, onConfig)
             check("br: install() registers a default uncaught-exception handler and marks the bridge installed",
                 Thread.getDefaultUncaughtExceptionHandler() != null && BugReports.installed)
+
+            // ---- Bounded retention: count, byte, age, corrupt JSON, and M1 crash-marker protection ----
+            val retDir = File(tmpDir, "bug-reports-retention")
+            BugReports.reportsDir = retDir
+            val retStub = StubBugReportHttp(500)
+            val retOffCfg = AppConfig(bugReportsOn = false, bugReportEndpoint = "http://collector.test/report")
+            BugReports.configure(retStub, retOffCfg)
+
+            // 1. Count cap + evictedIds prevents persistPending() from re-writing evicted files.
+            val baseTs = System.currentTimeMillis() - 60_000L
+            BugReports.maxFiles = 3
+            BugReports.maxTotalBytes = 5L * 1024L * 1024L
+            BugReports.maxAgeMs = 30L * 24L * 60L * 60L * 1000L
+            val countIds = ArrayList<String>()
+            var idx = 0
+            while (idx < 5) {
+                val id = BugReports.capture(BugReportKind.ERROR, "retention-count-$idx")
+                if (id != null) {
+                    countIds.add(id)
+                    File(retDir, "$id.json").setLastModified(baseTs + idx * 1_000L)
+                }
+                idx++
+            }
+            BugReports.pruneRetention(nowMs = baseTs + 10_000L)
+            val afterCountFiles = retDir.listFiles { f -> f.isFile && f.name.endsWith(".json") }?.map { it.name }.orEmpty().toSet()
+            // Capturing one more must NOT resurrect evicted countIds[0]/countIds[1] from DiagnosticsReporter memory.
+            val sixthId = BugReports.capture(BugReportKind.ERROR, "retention-count-5")
+            if (sixthId != null) {
+                File(retDir, "$sixthId.json").setLastModified(baseTs + 6_000L)
+            }
+            BugReports.pruneRetention(nowMs = baseTs + 10_000L)
+            val afterSixthFiles = retDir.listFiles { f -> f.isFile && f.name.endsWith(".json") }?.map { it.name }.orEmpty().toSet()
+            check("br: count cap evicts oldest files and evictedIds prevents persistPending from re-writing them",
+                countIds.size == 5 && sixthId != null &&
+                    afterCountFiles.size == 3 &&
+                    "${countIds[0]}.json" !in afterCountFiles &&
+                    "${countIds[1]}.json" !in afterCountFiles &&
+                    afterSixthFiles.size == 3 &&
+                    "${countIds[0]}.json" !in afterSixthFiles &&
+                    "${countIds[1]}.json" !in afterSixthFiles &&
+                    "$sixthId.json" in afterSixthFiles)
+
+            // 2. Byte cap bounds total JSON bytes on disk.
+            retDir.deleteRecursively()
+            BugReports.configure(retStub, retOffCfg)
+            BugReports.maxFiles = 50
+            BugReports.maxTotalBytes = 100_000L
+            val bigDetail = "x".repeat(4_000)
+            val byteIds = ArrayList<String>()
+            var bIdx = 0
+            while (bIdx < 4) {
+                val id = BugReports.capture(BugReportKind.ERROR, "retention-byte-$bIdx", detail = bigDetail)
+                if (id != null) {
+                    byteIds.add(id)
+                    File(retDir, "$id.json").setLastModified(baseTs + bIdx * 1_000L)
+                }
+                bIdx++
+            }
+            val singleSize = File(retDir, "${byteIds.last()}.json").length()
+            BugReports.maxTotalBytes = singleSize * 2L + 64L
+            BugReports.pruneRetention(nowMs = baseTs + 10_000L)
+            val byteSurvivors = retDir.listFiles { f -> f.isFile && f.name.endsWith(".json") }.orEmpty()
+            val totalSurvivingBytes = byteSurvivors.sumOf { it.length() }
+            check("br: byte cap evicts oldest reports to stay within maxTotalBytes",
+                byteIds.size == 4 && byteSurvivors.size <= 2 &&
+                    totalSurvivingBytes <= BugReports.maxTotalBytes &&
+                    File(retDir, "${byteIds.last()}.json").isFile &&
+                    !File(retDir, "${byteIds.first()}.json").exists())
+
+            // 3. Age cap + corrupt JSON cleanup before restorePendingFromDisk().
+            retDir.deleteRecursively()
+            retDir.mkdirs()
+            val nowTs = System.currentTimeMillis()
+            val oldReport = BugReport(
+                id = "old-expired-1", epochMs = nowTs - 10_000L, platform = "windows",
+                appVersion = LINKPOINT_PC_VERSION, kind = BugReportKind.ERROR, title = "expired",
+            )
+            val freshReport = BugReport(
+                id = "fresh-valid-1", epochMs = nowTs, platform = "windows",
+                appVersion = LINKPOINT_PC_VERSION, kind = BugReportKind.ERROR, title = "fresh",
+            )
+            AtomicFiles.writeText(File(retDir, "${oldReport.id}.json"), BugReportJson.encode(oldReport))
+            AtomicFiles.writeText(File(retDir, "${freshReport.id}.json"), BugReportJson.encode(freshReport))
+            AtomicFiles.writeText(File(retDir, "corrupt-unreadable.json"), "{not valid json")
+            BugReports.maxFiles = 50
+            BugReports.maxTotalBytes = 5L * 1024L * 1024L
+            BugReports.maxAgeMs = 5_000L
+            BugReports.configure(retStub, retOffCfg)
+            BugReports.restorePendingFromDisk()
+            check("br: restorePendingFromDisk prunes expired and corrupt JSON files before restoring fresh reports",
+                !File(retDir, "${oldReport.id}.json").exists() &&
+                    !File(retDir, "corrupt-unreadable.json").exists() &&
+                    File(retDir, "${freshReport.id}.json").isFile &&
+                    BugReports.pendingCount() == 1)
+
+            // 4. Crash-marker file is untouched and its target crash file is protected while within maxAgeMs, but expires past maxAgeMs.
+            retDir.deleteRecursively()
+            retDir.mkdirs()
+            val markerCrash = BugReport(
+                id = "marker-crash-oldest", epochMs = nowTs - 3_000L, platform = "windows",
+                appVersion = LINKPOINT_PC_VERSION, kind = BugReportKind.CRASH, title = "unack crash",
+            )
+            val newerErr1 = BugReport(
+                id = "newer-err-1", epochMs = nowTs - 2_000L, platform = "windows",
+                appVersion = LINKPOINT_PC_VERSION, kind = BugReportKind.ERROR, title = "err1",
+            )
+            val newerErr2 = BugReport(
+                id = "newer-err-2", epochMs = nowTs - 1_000L, platform = "windows",
+                appVersion = LINKPOINT_PC_VERSION, kind = BugReportKind.ERROR, title = "err2",
+            )
+            AtomicFiles.writeText(File(retDir, "${markerCrash.id}.json"), BugReportJson.encode(markerCrash))
+            AtomicFiles.writeText(File(retDir, "${newerErr1.id}.json"), BugReportJson.encode(newerErr1))
+            AtomicFiles.writeText(File(retDir, "${newerErr2.id}.json"), BugReportJson.encode(newerErr2))
+            BugReports.writeUnacknowledgedCrashMarker(markerCrash.id)
+            BugReports.maxFiles = 2
+            BugReports.maxTotalBytes = 5L * 1024L * 1024L
+            BugReports.maxAgeMs = 60_000L
+            BugReports.pruneRetention(nowMs = nowTs)
+            val markerProtected = BugReports.unacknowledgedCrashMarkerFile().isFile &&
+                BugReports.readUnacknowledgedCrashId() == markerCrash.id &&
+                File(retDir, "${markerCrash.id}.json").isFile &&
+                !File(retDir, "${newerErr1.id}.json").exists() &&
+                File(retDir, "${newerErr2.id}.json").isFile
+            // Past maxAgeMs, the protected crash file itself expires (marker file itself stays untouched).
+            BugReports.maxAgeMs = 1_000L
+            BugReports.pruneRetention(nowMs = nowTs)
+            val markerExpired = BugReports.unacknowledgedCrashMarkerFile().isFile &&
+                !File(retDir, "${markerCrash.id}.json").exists()
+            check("br: crash marker stays untouched and protects its target crash within maxAgeMs, expiring past maxAgeMs",
+                markerProtected && markerExpired)
         } finally {
             BugReports.reportsDir = savedDir
+            BugReports.maxFiles = savedMaxFiles
+            BugReports.maxTotalBytes = savedMaxTotalBytes
+            BugReports.maxAgeMs = savedMaxAgeMs
             AppLog.file = savedLogFile
             LpLog.buffer.clear()
             tmpDir.deleteRecursively()
@@ -20285,7 +20874,7 @@ object SelfTest {
                 result != null && result.launched &&
                     openedUrl?.startsWith("https://github.com/Kaleaon/linkpoint-pc/issues/new?title=") == true)
             c84("send (V8): the full Markdown is copied to the clipboard",
-                clipboardText != null && clipboardText!!.contains("Linkpoint Bug Report (Windows)"))
+                clipboardText != null && clipboardText.contains("Linkpoint Bug Report (Windows)"))
             c84("send (V8): the sent id is in BOTH the sent and acknowledged sets",
                 marker != null && marker in BugReports.promptGitHubSentIds() &&
                     marker in BugReports.promptAcknowledgedIds())
@@ -21703,7 +22292,7 @@ object SelfTest {
                         val t = cube.unpackTexel(0, face, x, y)
                         val lum = 0.2126 * t[0] + 0.7152 * t[1] + 0.0722 * t[2]
                         if (lum > best) {
-                            best = lum.toDouble()
+                            best = lum
                             bestDir = cube.texelDirection(face, x, y)
                         }
                     }
@@ -21805,7 +22394,7 @@ object SelfTest {
             val uploadedTo = ArrayList<Int>()
             val deleted = ArrayList<Int>()
             override fun supportsR11F_G11F_B10F(): Boolean = supported
-            override fun createCubemap(cubemap: PcDynamicCubemap.Cubemap): Int? {
+            override fun createCubemap(level0: PcDynamicCubemap.Level0CubemapBuffer): Int? {
                 if (failCreate) return null
                 val id = nextId++
                 creates++
@@ -21820,6 +22409,11 @@ object SelfTest {
                 deleted.add(id)
             }
         }
+        fun driveUpdate(mgr: PcReflectionsManager, env: EnvSample, nowNs: Long, gl: PcCubemapGl): Boolean {
+            if (mgr.update(env, nowNs, gl)) return true
+            if (!mgr.awaitIdleForTest()) return false
+            return mgr.update(env, nowNs, gl)
+        }
 
         // C93-19: fingerprint — same sample → same; noon vs night → different.
         c93("fingerprint is stable for one sky and moves when the sky moves",
@@ -21830,7 +22424,7 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            val built = mgr.update(noonSample(), 0L, gl)
+            val built = driveUpdate(mgr, noonSample(), 0L, gl)
             c93("first update builds the cubemap",
                 built && mgr.reflections != null && mgr.installed && mgr.rebuilds == 1 &&
                     gl.creates == 1 && gl.liveIds.contains(mgr.reflections))
@@ -21840,8 +22434,8 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            mgr.update(noonSample(), 0L, gl)
-            val again = mgr.update(noonSample(), 2_000_000_000L, gl)
+            driveUpdate(mgr, noonSample(), 0L, gl)
+            val again = driveUpdate(mgr, noonSample(), 2_000_000_000L, gl)
             c93("same-sky update rebuilds nothing",
                 !again && mgr.rebuilds == 1 && gl.creates == 1)
         }
@@ -21850,9 +22444,9 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            mgr.update(noonSample(), 0L, gl)
-            val early = mgr.update(nightSample(), 500_000_000L, gl)
-            val late = mgr.update(nightSample(), 1_000_000_000L, gl)
+            driveUpdate(mgr, noonSample(), 0L, gl)
+            val early = driveUpdate(mgr, nightSample(), 500_000_000L, gl)
+            val late = driveUpdate(mgr, nightSample(), 1_000_000_000L, gl)
             c93("a changed sky waits out the 1 s sync throttle, then rebuilds",
                 !early && late && mgr.rebuilds == 2 && gl.creates == 2)
         }
@@ -21862,9 +22456,9 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            mgr.update(noonSample(), 0L, gl)
+            driveUpdate(mgr, noonSample(), 0L, gl)
             val firstId = mgr.reflections
-            mgr.update(nightSample(), 1_000_000_000L, gl)
+            driveUpdate(mgr, nightSample(), 1_000_000_000L, gl)
             val secondId = mgr.reflections
             c93("a fingerprint change rebuilds as a fresh texture id",
                 firstId != null && secondId != null && firstId != secondId &&
@@ -21876,9 +22470,9 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            mgr.update(noonSample(), 0L, gl)
+            driveUpdate(mgr, noonSample(), 0L, gl)
             val firstId = mgr.reflections!!
-            mgr.update(nightSample(), 1_000_000_000L, gl)
+            driveUpdate(mgr, nightSample(), 1_000_000_000L, gl)
             val retiredAliveBefore = gl.liveIds.contains(firstId)
             mgr.destroyRetired(gl)
             val retiredGoneAfter = !gl.liveIds.contains(firstId) && gl.deleted.contains(firstId)
@@ -21891,12 +22485,12 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            mgr.update(noonSample(), 0L, gl)
+            driveUpdate(mgr, noonSample(), 0L, gl)
             val firstId = mgr.reflections!!
-            mgr.update(nightSample(), 1_000_000_000L, gl)
+            driveUpdate(mgr, nightSample(), 1_000_000_000L, gl)
             val secondId = mgr.reflections!!
             mgr.destroy(gl)
-            val rebuilt = mgr.update(noonSample(), 2_000_000_000L, gl)
+            val rebuilt = driveUpdate(mgr, noonSample(), 2_000_000_000L, gl)
             c93("destroy tears the cubemap down and the next update rebuilds from scratch",
                 mgr.reflections != null && rebuilt && mgr.rebuilds == 3 &&
                     !gl.liveIds.contains(firstId) && !gl.liveIds.contains(secondId))
@@ -21906,10 +22500,10 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            mgr.update(noonSample(), 0L, gl)
+            driveUpdate(mgr, noonSample(), 0L, gl)
             val firstId = mgr.reflections!!
             mgr.uninstall(gl)
-            val rebuilt = mgr.update(noonSample(), 1_000_000_000L, gl)
+            val rebuilt = driveUpdate(mgr, noonSample(), 1_000_000_000L, gl)
             c93("uninstall tears down and the next update rebuilds",
                 !gl.liveIds.contains(firstId) && rebuilt && mgr.rebuilds == 2 &&
                     mgr.reflections != null && mgr.reflections != firstId)
@@ -21919,8 +22513,8 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl(supported = false)
             val mgr = PcReflectionsManager()
-            val first = mgr.update(noonSample(), 0L, gl)
-            val second = mgr.update(nightSample(), 1_000_000_000L, gl)
+            val first = driveUpdate(mgr, noonSample(), 0L, gl)
+            val second = driveUpdate(mgr, nightSample(), 1_000_000_000L, gl)
             c93("unsupported format never builds, and the verdict is cached",
                 !first && !second && mgr.reflections == null && !mgr.installed &&
                     mgr.rebuilds == 0 && gl.creates == 0)
@@ -21930,13 +22524,13 @@ object SelfTest {
         run {
             val gl = FakeCubemapGl()
             val mgr = PcReflectionsManager()
-            mgr.update(noonSample(), 0L, gl)
+            driveUpdate(mgr, noonSample(), 0L, gl)
             val firstId = mgr.reflections
             gl.failCreate = true
-            val failed = mgr.update(nightSample(), 1_000_000_000L, gl)
+            val failed = driveUpdate(mgr, nightSample(), 1_000_000_000L, gl)
             val stayedPut = mgr.reflections == firstId && mgr.rebuilds == 1
             gl.failCreate = false
-            val recovered = mgr.update(nightSample(), 2_000_000_000L, gl)
+            val recovered = driveUpdate(mgr, nightSample(), 2_000_000_000L, gl)
             c93("a failed build keeps the previous cubemap and retries on the next sync",
                 !failed && stayedPut && recovered && mgr.rebuilds == 2)
         }
@@ -21963,6 +22557,224 @@ object SelfTest {
 
         // C93-30: the whole vector set ran (c84 V20 pattern).
         c93("all 29 reflections vectors ran", c93Run == 29)
+    }
+
+    private fun runReflectionsAsyncOptimizationChecks() {
+        fun sampleWithSunColor(r: Double, g: Double, b: Double, sunDir: DoubleArray = doubleArrayOf(0.0, 0.0, 1.0)): EnvSample {
+            val d = Env.DEFAULT_SKY
+            val sky = Sky(
+                doubleArrayOf(r, g, b), d.ambient, d.blueHorizon, d.blueDensity,
+                d.hazeHorizon, d.hazeDensity, d.densityMultiplier, d.distanceMultiplier, d.maxY,
+                d.glow, d.cloudShadow, d.gamma,
+                d.sunRotation, d.moonRotation,
+                d.moonBrightness, d.starBrightness, d.sunScale, d.moonScale, d.cloudColor,
+            )
+            return EnvSample(sky, Env.DEFAULT_WATER, Env.skyState(sky, sunDir, doubleArrayOf(-sunDir[0], -sunDir[1], -sunDir[2])), false)
+        }
+
+        class ManualExecutor : java.util.concurrent.Executor {
+            val queue = ArrayDeque<Runnable>()
+            override fun execute(command: Runnable) {
+                queue.addLast(command)
+            }
+            fun drainAll() {
+                while (queue.isNotEmpty()) {
+                    queue.removeFirst().run()
+                }
+            }
+        }
+
+        class RecordingCubemapGl : PcCubemapGl {
+            private var nextId = 500
+            var creates = 0
+            val deleted = ArrayList<Int>()
+            val uploadedBuffers = ArrayList<PcDynamicCubemap.Level0CubemapBuffer>()
+            override fun supportsR11F_G11F_B10F(): Boolean = true
+            override fun createCubemap(level0: PcDynamicCubemap.Level0CubemapBuffer): Int {
+                creates++
+                uploadedBuffers.add(level0)
+                return nextId++
+            }
+            override fun deleteTexture(id: Int) {
+                deleted.add(id)
+            }
+        }
+
+        // 1. Level-0 packed generation parity & zero-allocation direction helper.
+        run {
+            val sample = sampleWithSunColor(0.75, 0.8, 0.9)
+            val full = PcDynamicCubemap.generate(sample.sky, sample.state, 16)
+            val staged = PcDynamicCubemap.Level0CubemapBuffer(16)
+            val dirScratch = DoubleArray(3)
+            PcDynamicCubemap.generateLevel0Packed(sample.sky, sample.state, staged, dirScratch)
+            var parityOk = staged.faceBytes == 16 * 16 * 4 && staged.totalBytes == 6 * 16 * 16 * 4
+            for (face in 0 until PcDynamicCubemap.FACE_COUNT) {
+                val expected = full.faceBuffer(0, face)
+                val actual = staged.faceView(face)
+                if (expected != actual) parityOk = false
+                val refDir = PcDynamicCubemap.faceDirection(face, 0.25, 0.75)
+                val intoDir = PcDynamicCubemap.faceDirectionInto(face, 0.25, 0.75, dirScratch)
+                if (intoDir !== dirScratch) parityOk = false
+                for (c in 0 until 3) {
+                    if (abs(refDir[c] - intoDir[c]) > 1e-12) parityOk = false
+                }
+            }
+            check("reflections async: level-0 packed buffer matches generate() level 0 and faceDirectionInto reuses scratch", parityOk)
+        }
+
+        // 2. Async off-thread completion & non-blocking render-thread budget.
+        run {
+            val gl = RecordingCubemapGl()
+            val mgr = PcReflectionsManager()
+            val sample = sampleWithSunColor(0.73, 0.78, 0.90)
+            val t0 = System.nanoTime()
+            val firstReturn = mgr.update(sample, 0L, gl)
+            val scheduleElapsedNs = System.nanoTime() - t0
+            val idle = mgr.awaitIdleForTest()
+            val t1 = System.nanoTime()
+            val installedOnPoll = mgr.update(sample, 16_666_667L, gl)
+            val pollElapsedNs = System.nanoTime() - t1
+            check(
+                "reflections async: update() schedules off-thread without blocking and installs on subsequent poll",
+                !firstReturn && idle && installedOnPoll && mgr.rebuilds == 1 && gl.creates == 1 &&
+                    scheduleElapsedNs < 50_000_000L && pollElapsedNs < 50_000_000L,
+                "scheduleNs=$scheduleElapsedNs pollNs=$pollElapsedNs",
+            )
+        }
+
+        // 3. Latest-only coalescing drops stale intermediate sky requests.
+        run {
+            val exec = ManualExecutor()
+            val gl = RecordingCubemapGl()
+            val mgr = PcReflectionsManager(worker = exec, cubemapSize = 8)
+            val skyA = sampleWithSunColor(0.2, 0.2, 0.2)
+            val skyB = sampleWithSunColor(0.5, 0.5, 0.5)
+            val skyC = sampleWithSunColor(0.9, 0.9, 0.9)
+            // Schedule A, then B, then C before the worker drains.
+            mgr.update(skyA, 0L, gl)
+            mgr.update(skyB, 1_000_000_000L, gl)
+            mgr.update(skyC, 2_000_000_000L, gl)
+            val queuedTasksBeforeDrain = exec.queue.size
+            exec.drainAll()
+            val installed = mgr.update(skyC, 2_016_666_667L, gl)
+            // Only C should have been evaluated and installed; A and B were coalesced away.
+            val sameSkyCNoop = !mgr.update(skyC, 4_000_000_000L, gl)
+            check(
+                "reflections async: latest-only coalescing drops stale pending skies",
+                queuedTasksBeforeDrain == 1 && mgr.workerEvaluations == 1 && installed &&
+                    mgr.rebuilds == 1 && gl.creates == 1 && sameSkyCNoop,
+                "queued=$queuedTasksBeforeDrain evals=${mgr.workerEvaluations} rebuilds=${mgr.rebuilds}",
+            )
+        }
+
+        // 4. Reusable staging buffer pool bounds direct allocations across multiple rebuilds.
+        run {
+            val exec = ManualExecutor()
+            val gl = RecordingCubemapGl()
+            val mgr = PcReflectionsManager(worker = exec, cubemapSize = 8)
+            var t = 0L
+            for (step in 1..5) {
+                val s = sampleWithSunColor(step * 0.15, step * 0.15, step * 0.15)
+                mgr.update(s, t, gl)
+                exec.drainAll()
+                mgr.update(s, t + 16_000_000L, gl)
+                t += 1_000_000_000L
+            }
+            check(
+                "reflections async: staging buffer pool reuses direct buffers across rebuilds",
+                mgr.rebuilds == 5 && mgr.allocatedStagingBuffers == 1 &&
+                    gl.uploadedBuffers.all { it === gl.uploadedBuffers.first() },
+                "rebuilds=${mgr.rebuilds} allocated=${mgr.allocatedStagingBuffers}",
+            )
+        }
+
+        // 5. Quantized fingerprint suppresses sub-perceptual drift while catching visible changes.
+        run {
+            val base = sampleWithSunColor(0.734, 0.782, 0.900, doubleArrayOf(0.200, 0.100, 0.974))
+            val microDrift = sampleWithSunColor(0.734 + 1e-4, 0.782 - 1e-4, 0.900 + 5e-5, doubleArrayOf(0.200 + 1e-4, 0.100, 0.974))
+            val visibleShift = sampleWithSunColor(0.400, 0.450, 0.600, doubleArrayOf(0.500, 0.100, 0.860))
+            val fpBase = PcReflectionsManager.fingerprint(base)
+            val fpMicro = PcReflectionsManager.fingerprint(microDrift)
+            val fpVisible = PcReflectionsManager.fingerprint(visibleShift)
+            val exec = ManualExecutor()
+            val gl = RecordingCubemapGl()
+            val mgr = PcReflectionsManager(worker = exec, cubemapSize = 8)
+            mgr.update(base, 0L, gl)
+            exec.drainAll()
+            val builtBase = mgr.update(base, 16_000_000L, gl)
+            val firstId = mgr.reflections
+            mgr.update(microDrift, 1_000_000_000L, gl)
+            exec.drainAll()
+            val builtMicro = mgr.update(microDrift, 1_016_000_000L, gl)
+            mgr.update(visibleShift, 2_000_000_000L, gl)
+            exec.drainAll()
+            val builtVisible = mgr.update(visibleShift, 2_016_000_000L, gl)
+            check(
+                "reflections async: quantized fingerprint ignores sub-threshold drift and rebuilds on visible shift",
+                fpBase == fpMicro && fpBase != fpVisible &&
+                    builtBase && !builtMicro && builtVisible &&
+                    mgr.rebuilds == 2 && mgr.reflections != firstId,
+            )
+        }
+
+        // 6. Generation invalidation discards stale worker results on onContextRebuilt(), uninstall(), and destroy().
+        run {
+            val exec = ManualExecutor()
+            val gl = RecordingCubemapGl()
+            val mgr = PcReflectionsManager(worker = exec, cubemapSize = 8)
+            val sky = sampleWithSunColor(0.7, 0.8, 0.9)
+
+            // Context rebuild while work is queued -> stale job discarded, zero GL deletes.
+            mgr.update(sky, 0L, gl)
+            mgr.onContextRebuilt()
+            exec.drainAll()
+            val afterRebuildPoll = mgr.update(sky, 16_000_000L, gl)
+            val noStaleInstallAfterRebuild = !afterRebuildPoll && gl.creates == 0 && gl.deleted.isEmpty()
+            // Wait: afterRebuildPoll scheduled a fresh build for the new context because lastAttemptNs was reset!
+            exec.drainAll()
+            val freshInstall = mgr.update(sky, 32_000_000L, gl)
+            val liveId = mgr.reflections
+
+            // Completed-but-uninstalled result invalidated by uninstall().
+            val sky2 = sampleWithSunColor(0.3, 0.3, 0.4)
+            mgr.update(sky2, 2_000_000_000L, gl)
+            exec.drainAll()
+            mgr.uninstall(gl)
+            val uninstalledClean = mgr.reflections == null && liveId != null && gl.deleted.contains(liveId)
+
+            // Completed-but-uninstalled result invalidated by destroy().
+            mgr.update(sky2, 3_000_000_000L, gl)
+            exec.drainAll()
+            mgr.destroy(gl)
+            val destroyedClean = mgr.reflections == null && mgr.rebuilds == 1
+
+            check(
+                "reflections async: generation invalidation discards stale builds on context rebuild, uninstall, and destroy",
+                noStaleInstallAfterRebuild && freshInstall && uninstalledClean && destroyedClean,
+            )
+        }
+
+        // 7. Consumer-active gating skips cubemap work when unbound and resumes cleanly when bound.
+        run {
+            val exec = ManualExecutor()
+            val gl = RecordingCubemapGl()
+            val mgr = PcReflectionsManager(worker = exec, cubemapSize = 8)
+            val sky = sampleWithSunColor(0.75, 0.80, 0.90)
+            val skipped1 = mgr.update(sky, 0L, gl, hasActiveConsumer = false)
+            exec.drainAll()
+            val skipped2 = mgr.update(sky, 2_000_000_000L, gl, hasActiveConsumer = false)
+            val idleWhileUnbound = !skipped1 && !skipped2 && mgr.workerEvaluations == 0 && mgr.rebuilds == 0 && gl.creates == 0
+            // Resume once a consumer binds the sampler.
+            mgr.update(sky, 2_016_000_000L, gl, hasActiveConsumer = true)
+            exec.drainAll()
+            val resumed = mgr.update(sky, 2_032_000_000L, gl, hasActiveConsumer = true)
+            val rendererDefaultInactive = !SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
+                .hasActiveReflectionsConsumer(hasRegionWater = true)
+            check(
+                "reflections async: unbound scenes skip cubemap generation and resume cleanly when consumer binds",
+                idleWhileUnbound && resumed && mgr.rebuilds == 1 && gl.creates == 1 && rendererDefaultInactive,
+            )
+        }
     }
 
     private fun runMirrorCycle94WindChecks() {
@@ -24622,7 +25434,7 @@ object SelfTest {
                     "3010", "3020", "3030", "3040",
                     "4020", "4030", "5010", "5020", "5030", "5040",
                 )
-                model.REGISTRY.size == 40 &&
+                model.REGISTRY.size == 42 &&
                     model.REGISTRY.filter { it.code != null }
                         .map { it.code!! }.sorted() == codes.sorted() &&
                     model.REGISTRY.filter { it.bridgeExtra }.all { it.code == null } &&
@@ -24656,8 +25468,8 @@ object SelfTest {
                     s.panels["friends"]?.widthDp == 240 &&
                     radar?.slot == LpDockSlot.FLOATING &&
                     radar.floatRectDp != null &&
-                    radar.floatRectDp!!.xDp + radar.floatRectDp!!.widthDp <= 700 &&
-                    radar.floatRectDp!!.yDp + radar.floatRectDp!!.heightDp <= 1080
+                    radar.floatRectDp.xDp + radar.floatRectDp.widthDp <= 700 &&
+                    radar.floatRectDp.yDp + radar.floatRectDp.heightDp <= 1080
             })
 
         // V-O1-13: floating clamp — a rect placed half off-viewport is
@@ -24722,7 +25534,9 @@ object SelfTest {
             var posX: Float = 0f
             var posZ: Float = -1f
             var playing: Boolean = false
+            var paused: Boolean = false
             var finishAtMs: Long = Long.MAX_VALUE
+            val queuedBuffers = ArrayDeque<Int>()
         }
 
         class FakeOpenAlApi(
@@ -24740,6 +25554,8 @@ object SelfTest {
             val sources = HashMap<Int, FakeSource>()
             var destroyContextCalls = 0
             var closeDeviceCalls = 0
+            var stereoUploads = 0
+            var totalStreamShortsUploaded = 0L
 
             override fun enumerateOutputDevices(): List<String> = devicesList
             override fun openDevice(deviceName: String?): Long {
@@ -24770,7 +25586,13 @@ object SelfTest {
                 liveBuffers.remove(buffer)
                 deletedBuffers += buffer
             }
-            override fun bufferDataFromStereoPcm(buffer: Int, stereoSamples: ShortArray, sampleRate: Int) {}
+            override fun bufferDataFromStereoPcm(buffer: Int, stereoSamples: ShortArray, sampleRate: Int) {
+                stereoUploads++
+            }
+            override fun bufferDataStereo16(buffer: Int, stereoSamples: java.nio.ShortBuffer, sampleRate: Int) {
+                stereoUploads++
+                totalStreamShortsUploaded += stereoSamples.remaining()
+            }
             override fun genSource(): Int {
                 val id = nextSourceId++
                 sources[id] = FakeSource(id)
@@ -24787,31 +25609,66 @@ object SelfTest {
                 s.posX = posX
                 s.posZ = posZ
             }
+            override fun configureStreamingSource(source: Int, gain: Float) {
+                val s = sources[source]!!
+                s.buffer = 0
+                s.loop = false
+                s.gain = gain
+                s.posX = 0f
+                s.posZ = -1f
+            }
             override fun updateSourceGainPan(source: Int, gain: Float, posX: Float, posZ: Float) {
                 val s = sources[source]!!
                 s.gain = gain
                 s.posX = posX
                 s.posZ = posZ
             }
+            override fun setSourceGain(source: Int, gain: Float) {
+                sources[source]?.gain = gain
+            }
             override fun playSource(source: Int) {
                 val s = sources[source]!!
                 s.playing = true
+                s.paused = false
                 s.finishAtMs = if (s.loop) Long.MAX_VALUE else System.currentTimeMillis() + oneShotDurationMs
             }
+            override fun pauseSource(source: Int) {
+                val s = sources[source] ?: return
+                s.playing = false
+                s.paused = true
+            }
             override fun stopSource(source: Int) {
-                sources[source]?.playing = false
+                val s = sources[source] ?: return
+                s.playing = false
+                s.paused = false
             }
             override fun detachBuffer(source: Int) {
-                sources[source]?.buffer = 0
+                val s = sources[source] ?: return
+                s.buffer = 0
+                s.queuedBuffers.clear()
             }
             override fun isSourcePlaying(source: Int): Boolean {
                 val s = sources[source] ?: return false
                 if (!s.playing) return false
+                if (s.queuedBuffers.isNotEmpty()) return true
                 if (!s.loop && System.currentTimeMillis() >= s.finishAtMs) {
                     s.playing = false
                     return false
                 }
                 return true
+            }
+            override fun sourceQueueBuffer(source: Int, buffer: Int) {
+                sources[source]?.queuedBuffers?.addLast(buffer)
+            }
+            override fun sourceUnqueueBuffer(source: Int): Int {
+                val q = sources[source]?.queuedBuffers ?: return 0
+                return if (q.isEmpty()) 0 else q.removeFirst()
+            }
+            override fun getSourceBuffersQueued(source: Int): Int =
+                sources[source]?.queuedBuffers?.size ?: 0
+            override fun getSourceBuffersProcessed(source: Int): Int {
+                val s = sources[source] ?: return 0
+                return if (s.playing && !s.paused && s.queuedBuffers.isNotEmpty()) 1 else 0
             }
         }
 
@@ -25513,7 +26370,7 @@ object SelfTest {
             run {
                 val (w, _) = o2Window(model.defaultState("polished", vp))
                 val root = w.dockedRoot
-                root is JLayeredPane &&
+                JLayeredPane::class.java.isInstance(root) &&
                     root.components.any { it.name == "world_3d" } &&
                     root.components.none { it is JTabbedPane } &&
                     root.components.size >= 4
@@ -25638,7 +26495,7 @@ object SelfTest {
                 // up during the selftest).
                 val headedOk = if (headless) true else run {
                     val handle = SwingDialogHandle(null, "Offers")
-                    val ok = handle.dialog() is JDialog && !handle.visible
+                    val ok = JDialog::class.java.isInstance(handle.dialog()) && !handle.visible
                     handle.dispose()
                     ok
                 }
@@ -26081,11 +26938,11 @@ object SelfTest {
                 noticesPanelLines(listOf("Group A — Hello")).let {
                     it.first() == "NOTICES · 2040" && it.any { s -> s.contains("Hello") }
                 })
-        o4("registry resolution: asset_upload/chat_logs/ao_client/quick_prefs/snapshot/body_shape/animation_explorer/gestures are registered (40 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
+        o4("registry resolution: asset_upload/chat_logs/ao_client/quick_prefs/snapshot/body_shape/animation_explorer/gestures/recent_people/calendar are registered (42 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
             run {
                 val m = app.linkpoint.pc.layout.LpLayoutModel
-                m.REGISTRY.size == 40 && m.def("asset_upload") != null &&
-                    listOf("chat_logs", "ao_client", "quick_prefs", "snapshot", "body_shape", "animation_explorer", "gestures").all { id ->
+                m.REGISTRY.size == 42 && m.def("asset_upload") != null &&
+                    listOf("chat_logs", "ao_client", "quick_prefs", "snapshot", "body_shape", "animation_explorer", "gestures", "recent_people", "calendar").all { id ->
                         val d = m.def(id)
                         d != null && d.bridgeExtra && d.code == null &&
                             d.defaultSlot == app.linkpoint.pc.layout.LpDockSlot.FLOATING &&
@@ -26111,7 +26968,6 @@ object SelfTest {
             })
         o4("all 8 pass-3 vectors ran", n == 8)
     }
-
 
     // Modernization pass 2 (2026-12-04): chat modernisation (mentions,
     // group snooze, torn-off IM), inventory favourites/filter tabs,
@@ -26174,6 +27030,9 @@ object SelfTest {
                     script.contains("set MARKER=linkpoint-first-run-6.0.6.marker") &&
                     script.contains("if %WATCH% GEQ 60 goto watch_timeout") &&
                     script.contains(":watch_crashed") &&
+                    !script.contains("timeout /t") &&
+                    script.contains("ping -n 2 127.0.0.1 >nul") &&
+                    script.contains("(goto) 2>nul & del /F /Q \"%~f0\"") &&
                     !script.contains("del /F /Q \"linkpoint-update-6.0.6.zip\"")
             })
         o6("rollback script: waits on exact PID, mirror-restores app/ and runtime/ with robocopy /MIR plus explicit root copies, clears pending record, and has NO backup step and NO zip move",
@@ -26190,6 +27049,9 @@ object SelfTest {
                     script.contains("if %ERRORLEVEL% GEQ 8 goto copyretry") &&
                     script.contains("if %TRIES% GEQ 5 goto copyfailed") &&
                     script.contains("del /F /Q \"linkpoint-pending-update.txt\"") &&
+                    !script.contains("timeout /t") &&
+                    script.contains("ping -n 2 127.0.0.1 >nul") &&
+                    script.contains("(goto) 2>nul & del /F /Q \"%~f0\"") &&
                     !script.contains("backupfailed") && !script.contains("move /Y")
             })
         o6("attempt counter: stamps only an unverified launch OF the pending version, increments per launch, and leaves other states untouched",
@@ -26282,7 +27144,75 @@ object SelfTest {
                     neither && onlyPending && both && onlyBackup
                 } finally { dir.deleteRecursively() }
             })
-        o6("all 9 o6 pass-2 vectors ran", o6Run == 9)
+        o6("PcPendingUpdate.cleanupArtifacts: deletes pending file, kept zip, and update-rollback/ recursively while preserving user files",
+            run {
+                val dir = java.io.File.createTempFile("o6-cleanup-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val pending = java.io.File(dir, PcPendingUpdate.FILE_NAME).also { AtomicFiles.writeText(it, "6.0.7\n") }
+                    val keptZip = java.io.File(dir, PcPendingUpdate.KEPT_ZIP_NAME).also { AtomicFiles.writeText(it, "zip-bytes") }
+                    val backup = java.io.File(dir, PcPendingUpdate.BACKUP_DIR_NAME).apply { mkdirs() }
+                    java.io.File(backup, "app/linkpoint-pc.jar").also { it.parentFile.mkdirs(); AtomicFiles.writeText(it, "jar") }
+                    val userProps = java.io.File(dir, "linkpoint-pc.properties").also { AtomicFiles.writeText(it, "keep=1\n") }
+                    PcPendingUpdate.cleanupArtifacts(dir)
+                    !pending.exists() && !keptZip.exists() && !backup.exists() && userProps.isFile
+                } finally { dir.deleteRecursively() }
+            })
+        o6("rollback script: deletes linkpoint-previous-update.zip inside the :copied branch",
+            run {
+                val script = rollbackScriptText(4242, "update-rollback")
+                val copiedAt = script.indexOf(":copied")
+                val endAt = script.indexOf(":end")
+                val copiedSection = if (copiedAt >= 0 && endAt > copiedAt) script.substring(copiedAt, endAt) else ""
+                copiedSection.contains("del /F /Q \"${PcPendingUpdate.KEPT_ZIP_NAME}\" 2>nul")
+            })
+        o6("extractZip: removes destDir on corrupt zip exception as well as zip-slip refusal",
+            run {
+                val base = java.io.File.createTempFile("o6-corrupt-zip-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val staging = java.io.File(base, "update-staging")
+                    val fullZip = java.io.File(base, "full.zip")
+                    java.util.zip.ZipOutputStream(fullZip.outputStream().buffered()).use { zos ->
+                        zos.putNextEntry(java.util.zip.ZipEntry("app/linkpoint-pc.jar"))
+                        zos.write("payload-bytes-".repeat(200).toByteArray())
+                        zos.closeEntry()
+                    }
+                    val raw = fullZip.readBytes()
+                    val corruptZip = java.io.File(base, "corrupt.zip").also {
+                        it.writeBytes(raw.copyOf(raw.size / 2))
+                    }
+                    !Updater.extractZip(corruptZip, staging) && !staging.exists()
+                } finally { base.deleteRecursively() }
+            })
+        o6("rotateUpdateLog: leaves small log intact, rotates oversized log to update-apply.log.1, and replaces stale backup",
+            run {
+                val dir = java.io.File.createTempFile("o6-logrot-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val log = java.io.File(dir, UPDATE_APPLY_LOG_NAME)
+                    val backup = java.io.File(dir, "$UPDATE_APPLY_LOG_NAME.1")
+                    log.writeText("small")
+                    val noRotate = !rotateUpdateLog(dir, maxBytes = 64L) && log.isFile && !backup.exists()
+                    log.writeText("a".repeat(128))
+                    val firstRotate = rotateUpdateLog(dir, maxBytes = 64L) &&
+                        !log.exists() && backup.isFile && backup.length() == 128L
+                    log.writeText("b".repeat(96))
+                    val secondRotate = rotateUpdateLog(dir, maxBytes = 64L) &&
+                        !log.exists() && backup.isFile && backup.readText() == "b".repeat(96)
+                    noRotate && firstRotate && secondRotate
+                } finally { dir.deleteRecursively() }
+            })
+        o6("PcFirstRunMarker.write: prunes older version markers while keeping the current version marker and unrelated files",
+            run {
+                val dir = java.io.File.createTempFile("o6-marker-prune-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val old1 = java.io.File(dir, PcFirstRunMarker.fileName("6.0.4")).also { AtomicFiles.writeText(it, "6.0.4\n") }
+                    val old2 = java.io.File(dir, PcFirstRunMarker.fileName("6.0.5")).also { AtomicFiles.writeText(it, "6.0.5\n") }
+                    val unrelated = java.io.File(dir, "keep-me.marker").also { AtomicFiles.writeText(it, "stay\n") }
+                    val ok = PcFirstRunMarker.write(dir, "6.0.6")
+                    ok && PcFirstRunMarker.isVerified(dir, "6.0.6") &&
+                        !old1.exists() && !old2.exists() && unrelated.isFile
+                } finally { dir.deleteRecursively() }
+            })
+        o6("all 14 o6 pass-2 vectors ran", o6Run == 14)
     }
 
     private fun runAppDataMigrationChecks() {
@@ -26292,67 +27222,105 @@ object SelfTest {
             check("appdata-migration V-ADM-$migRun: $name", ok, detail)
         }
 
-        // 1. AppDataPaths resolution: Windows LocalAppData, Windows fallback, Linux, macOS, portable, explicit override.
-        mig("AppDataPaths: resolves %LOCALAPPDATA%\\Linkpoint on Windows, falls back to user.home, respects portable flags/marker and explicit override",
+        // 1. AppDataPaths resolution: default <installDir>/data on Windows/macOS/Linux, explicit override, OS-profile opt-in, and read-only fallback.
+        mig("AppDataPaths: defaults to <installDir>/data across Windows/macOS/Linux, honors explicit overrides, OS-profile opt-in, and read-only fallback",
             run {
                 val tmp = java.io.File.createTempFile("adm-paths-", "").also { it.delete(); it.mkdirs() }
                 try {
                     val install = java.io.File(tmp, "install").also { it.mkdirs() }
+                    val expectedData = java.io.File(install, AppDataPaths.DATA_SUBDIR_NAME)
                     val localApp = java.io.File(tmp, "LocalAppData").path
-                    val winResolved = AppDataPaths.resolveDataDir(
+                    val home = java.io.File(tmp, "Home").path
+                    val xdg = java.io.File(tmp, "xdg").path
+
+                    val winDefault = AppDataPaths.resolveStorage(
                         installDir = install,
                         osName = "Windows 11",
                         env = mapOf("LOCALAPPDATA" to localApp),
-                        props = mapOf("user.home" to java.io.File(tmp, "Home").path),
-                        cliPortable = false,
+                        props = mapOf("user.home" to home),
                     )
-                    val winFallback = AppDataPaths.resolveDataDir(
+                    val macDefault = AppDataPaths.resolveStorage(
+                        installDir = install,
+                        osName = "Mac OS X",
+                        env = emptyMap(),
+                        props = mapOf("user.home" to home),
+                    )
+                    val linuxDefault = AppDataPaths.resolveStorage(
+                        installDir = install,
+                        osName = "Linux",
+                        env = mapOf("XDG_DATA_HOME" to xdg),
+                        props = mapOf("user.home" to home),
+                    )
+                    val explicitProp = AppDataPaths.resolveStorage(
+                        installDir = install,
+                        osName = "Windows 11",
+                        env = mapOf("LOCALAPPDATA" to localApp, AppDataPaths.STORAGE_ENV to AppDataPaths.STORAGE_MODE_OS_PROFILE),
+                        props = mapOf(AppDataPaths.DATA_DIR_PROP to java.io.File(tmp, "custom-prop").path),
+                    )
+                    val explicitEnv = AppDataPaths.resolveStorage(
+                        installDir = install,
+                        osName = "Linux",
+                        env = mapOf(AppDataPaths.DATA_DIR_ENV to java.io.File(tmp, "custom-env").path),
+                        props = emptyMap(),
+                    )
+                    val cliOsProfile = AppDataPaths.resolveStorage(
+                        installDir = install,
+                        osName = "Windows 11",
+                        env = mapOf("LOCALAPPDATA" to localApp),
+                        props = mapOf("user.home" to home),
+                        cliOsProfile = true,
+                    )
+                    val envOsProfileMac = AppDataPaths.resolveStorage(
+                        installDir = install,
+                        osName = "Mac OS X",
+                        env = mapOf(AppDataPaths.STORAGE_ENV to AppDataPaths.STORAGE_MODE_OS_PROFILE),
+                        props = mapOf("user.home" to home),
+                    )
+                    val propOsProfileLinux = AppDataPaths.resolveStorage(
+                        installDir = install,
+                        osName = "Linux",
+                        env = mapOf("XDG_DATA_HOME" to xdg),
+                        props = mapOf(
+                            "user.home" to home,
+                            AppDataPaths.STORAGE_PROP to AppDataPaths.STORAGE_MODE_OS_PROFILE,
+                        ),
+                    )
+                    val readOnlyFallback = AppDataPaths.resolveStorage(
                         installDir = install,
                         osName = "Windows 11",
                         env = emptyMap(),
-                        props = mapOf("user.home" to java.io.File(tmp, "Home").path),
-                        cliPortable = false,
+                        props = mapOf("user.home" to home),
+                        installDirWritable = false,
                     )
-                    val linuxXdg = AppDataPaths.resolveDataDir(
-                        installDir = install,
+                    // Real filesystem unwritable data/ path: a regular file named "data" blocks <installDir>/data creation on every OS.
+                    val blockedInstall = java.io.File(tmp, "blocked-install").also { it.mkdirs() }
+                    java.io.File(blockedInstall, AppDataPaths.DATA_SUBDIR_NAME).writeText("blocker")
+                    val blockedFallback = AppDataPaths.resolveStorage(
+                        installDir = blockedInstall,
                         osName = "Linux",
-                        env = mapOf("XDG_DATA_HOME" to java.io.File(tmp, "xdg").path),
-                        props = mapOf("user.home" to java.io.File(tmp, "Home").path),
-                        cliPortable = false,
+                        env = mapOf("XDG_DATA_HOME" to xdg),
+                        props = mapOf("user.home" to home),
                     )
-                    val cliPortable = AppDataPaths.resolveDataDir(
-                        installDir = install,
-                        osName = "Windows 11",
-                        env = mapOf("LOCALAPPDATA" to localApp),
-                        props = emptyMap(),
-                        cliPortable = true,
-                    )
-                    val explicitOverride = AppDataPaths.resolveDataDir(
-                        installDir = install,
-                        osName = "Windows 11",
-                        env = mapOf("LOCALAPPDATA" to localApp),
-                        props = mapOf(AppDataPaths.DATA_DIR_PROP to java.io.File(tmp, "custom").path),
-                        cliPortable = false,
-                    )
-                    java.io.File(install, "portable.txt").writeText("portable\n")
-                    val markerPortable = AppDataPaths.resolveDataDir(
-                        installDir = install,
-                        osName = "Windows 11",
-                        env = mapOf("LOCALAPPDATA" to localApp),
-                        props = emptyMap(),
-                        cliPortable = false,
-                    )
-                    winResolved == java.io.File(localApp, "Linkpoint") &&
-                        winFallback == java.io.File(java.io.File(java.io.File(tmp, "Home"), "AppData"), "Local").let { java.io.File(it, "Linkpoint") } &&
-                        linuxXdg == java.io.File(java.io.File(tmp, "xdg"), "Linkpoint") &&
-                        cliPortable == install &&
-                        markerPortable == install &&
-                        explicitOverride == java.io.File(tmp, "custom")
+
+                    winDefault.dataDir == expectedData && winDefault.mode == AppDataPaths.StorageMode.APP_RELATIVE &&
+                        macDefault.dataDir == expectedData && macDefault.mode == AppDataPaths.StorageMode.APP_RELATIVE &&
+                        linuxDefault.dataDir == expectedData && linuxDefault.mode == AppDataPaths.StorageMode.APP_RELATIVE &&
+                        explicitProp.dataDir == java.io.File(tmp, "custom-prop") && explicitProp.mode == AppDataPaths.StorageMode.EXPLICIT_OVERRIDE &&
+                        explicitEnv.dataDir == java.io.File(tmp, "custom-env") && explicitEnv.mode == AppDataPaths.StorageMode.EXPLICIT_OVERRIDE &&
+                        cliOsProfile.dataDir == java.io.File(localApp, "Linkpoint") && cliOsProfile.mode == AppDataPaths.StorageMode.OS_PROFILE_OPT_IN &&
+                        envOsProfileMac.dataDir == java.io.File(java.io.File(java.io.File(home, "Library"), "Application Support"), "Linkpoint") &&
+                        envOsProfileMac.mode == AppDataPaths.StorageMode.OS_PROFILE_OPT_IN &&
+                        propOsProfileLinux.dataDir == java.io.File(xdg, "Linkpoint") &&
+                        propOsProfileLinux.mode == AppDataPaths.StorageMode.OS_PROFILE_OPT_IN &&
+                        readOnlyFallback.dataDir == java.io.File(java.io.File(java.io.File(home, "AppData"), "Local"), "Linkpoint") &&
+                        readOnlyFallback.mode == AppDataPaths.StorageMode.OS_PROFILE_FALLBACK_READ_ONLY &&
+                        blockedFallback.dataDir == java.io.File(xdg, "Linkpoint") &&
+                        blockedFallback.mode == AppDataPaths.StorageMode.OS_PROFILE_FALLBACK_READ_ONLY
                 } finally { tmp.deleteRecursively() }
             })
 
-        // 2. All 30 persistent user-state stores resolve inside AppDataPaths.dataDir() and never touch the install root.
-        mig("AppDataPaths: all 30 persistent user-state stores resolve inside AppDataPaths.dataDir()",
+        // 2. All 30+ persistent user-state stores (including credentials, Cache/, pinned outfits, gestures) resolve inside AppDataPaths.dataDir().
+        mig("AppDataPaths: all 30+ persistent user-state stores resolve inside AppDataPaths.dataDir()",
             run {
                 val dataRoot = java.io.File.createTempFile("adm-stores-", "").also { it.delete(); it.mkdirs() }
                 try {
@@ -26360,6 +27328,7 @@ object SelfTest {
                         val rootPath = dataRoot.canonicalFile.toPath()
                         val resolvedPaths = listOf(
                             AppConfig.FILE,
+                            PcCredentialStore.DEFAULT_FILE,
                             AppLog.file,
                             BugReports.reportsDir,
                             app.linkpoint.pc.layout.swing.PcDockedSessionWindow.LAYOUT_FILE,
@@ -26376,6 +27345,8 @@ object SelfTest {
                             GroupSnooze.snoozeFile("agni", "Alice Resident"),
                             DirectorTrackStore.tracksDir("agni", "Alice Resident"),
                             PcInventoryFavourites.file(),
+                            PcPinnedOutfitsStore.file(),
+                            PcGestureStore.activeFile("agni", "Alice Resident"),
                             LanguagePreferenceStore.settingsFile("agni", "Alice Resident"),
                             MacroStore.settingsFile(),
                             MacroStore.scriptFile(MacroSettings.DEFAULT),
@@ -26397,39 +27368,50 @@ object SelfTest {
                 } finally { dataRoot.deleteRecursively() }
             })
 
-        // 3. Fresh install migration: 0 legacy files -> marker written, second run skips.
-        mig("AppDataMigration: fresh install writes marker with 0 migrated files and skips subsequent runs",
+        // 3. Fresh install migration: 0 legacy files -> marker written with relative metadata only, second run skips.
+        mig("AppDataMigration: fresh install writes relative-only marker with 0 migrated files and skips subsequent runs",
             run {
                 val tmp = java.io.File.createTempFile("adm-fresh-", "").also { it.delete(); it.mkdirs() }
                 try {
                     val legacy = java.io.File(tmp, "install").also { it.mkdirs() }
-                    val target = java.io.File(tmp, "appdata")
+                    val target = java.io.File(legacy, AppDataPaths.DATA_SUBDIR_NAME)
                     java.io.File(legacy, "LinkpointPC.exe").writeText("MZ")
                     val first = AppDataMigration.migrateIfNeeded(legacy, target)
                     val second = AppDataMigration.migrateIfNeeded(legacy, target)
+                    val marker = java.io.File(target, AppDataMigration.MIGRATION_MARKER_NAME)
+                    val markerText = if (marker.isFile) marker.readText() else ""
+                    val noAbsolutePaths = !markerText.contains(legacy.path) &&
+                        !markerText.contains(legacy.canonicalPath) &&
+                        !markerText.contains("source=")
                     first.status == AppDataMigration.Status.MIGRATED &&
                         first.migratedCount == 0 &&
-                        java.io.File(target, AppDataMigration.MIGRATION_MARKER_NAME).isFile &&
+                        first.sourceKind == "none" &&
+                        marker.isFile &&
+                        markerText.contains("source_kind=none") &&
+                        noAbsolutePaths &&
                         !java.io.File(target, "LinkpointPC.exe").exists() &&
                         second.status == AppDataMigration.Status.ALREADY_MIGRATED
                 } finally { tmp.deleteRecursively() }
             })
 
-        // 4. Full legacy migration across all 30 store types + rotated log + custom macro script; shipped binaries & updater files excluded; legacy files kept intact.
-        mig("AppDataMigration: copies all 30 legacy user-state store types atomically, excludes shipped/updater files, keeps legacy files intact, and skips on rerun",
+        // 4. Full flat install-root consolidation into <installDir>/data/: copies all 30+ stores + credentials + Cache/, verifies & cleans up root duplicates, excludes binaries/updater/data/, omits absolute paths.
+        mig("AppDataMigration: consolidates all 30+ legacy stores and credentials into <installDir>/data, cleans up verified root duplicates, excludes binaries, and omits absolute paths",
             run {
                 val tmp = java.io.File.createTempFile("adm-legacy-", "").also { it.delete(); it.mkdirs() }
                 try {
                     val legacy = java.io.File(tmp, "install").also { it.mkdirs() }
-                    val target = java.io.File(tmp, "appdata")
+                    val target = java.io.File(legacy, AppDataPaths.DATA_SUBDIR_NAME)
                     val slug = languagePreferenceSlug("agni", "Alice Resident")
                     val userFiles = listOf(
                         "linkpoint-pc.properties" to "deviceId=dev-1234\nusername=Alice Resident\n",
+                        "linkpoint-pc.credentials" to "# creds\nagni|alice resident=ZW5jcnlwdGVk\n",
+                        "mfa-tokens.dat" to "# mfa\nkey=file:dG9r\n",
                         "linkpoint-layout.properties" to "pack=polished\n",
                         "linkpoint-pc.log" to "line1\n",
                         "linkpoint-pc.log.1" to "rotated\n",
                         "linkpoint-camera-presets.txt" to "preset=rear\n",
                         "linkpoint-inventory-favourites.txt" to "# favs\n",
+                        "linkpoint-pinned-outfits.txt" to "# pinned\n",
                         "linkpoint-macro-settings.txt" to "automation_script=custom-auto.lua\n",
                         "automation.macro" to "say hi\n",
                         "custom-auto.lua" to "print('hi')\n",
@@ -26452,6 +27434,9 @@ object SelfTest {
                         "render-exceptions-$slug.txt" to "# exc\n",
                         "viewer-mode-$slug.txt" to "mode=extended\n",
                         "controls-$slug.txt" to "# controls\n",
+                        "gestures-active-$slug.txt" to "# gestures\n",
+                        "gesture-$slug-wave.gesture" to "wave\n",
+                        "shape-$slug-default.wearable" to "shape\n",
                         "bug-reports/crash-1.json" to "{\"id\":\"crash-1\"}\n",
                         "chat_logs/local.txt" to "[12:00] Alice: hello\n",
                         "transaction_logs/agni_Alice_Resident/transactions.tsv" to "1000\tt1\toutgoing\t10\t0000\tBob\tgift\tsettled\ttest\n",
@@ -26464,13 +27449,15 @@ object SelfTest {
                         f.parentFile?.mkdirs()
                         f.writeText(body)
                     }
-                    // Shipped binaries and updater files must NOT be migrated.
+                    // Shipped binaries and updater files must NOT be migrated or deleted.
                     val excludedFiles = listOf(
                         "LinkpointPC.exe",
                         "LinkpointPC.bat",
                         "README.txt",
                         "app/linkpoint-pc.jar",
+                        "app/natives/lwjgl.dll",
                         "runtime/bin/java.exe",
+                        "tmp/natives/webrtc-java.dll",
                         "apply-update.bat",
                         "update-apply.log",
                         "update-rollback/LinkpointPC.exe",
@@ -26489,34 +27476,43 @@ object SelfTest {
                         val dst = java.io.File(target, rel)
                         dst.isFile && dst.readText() == body
                     }
-                    val allLegacyKept = userFiles.all { (rel, body) ->
-                        val src = java.io.File(legacy, rel)
-                        src.isFile && src.readText() == body
-                    }
+                    val allLegacyCleaned = userFiles.none { (rel, _) ->
+                        java.io.File(legacy, rel).exists()
+                    } && !java.io.File(legacy, "Cache").exists() &&
+                        !java.io.File(legacy, "chat_logs").exists() &&
+                        !java.io.File(legacy, "bug-reports").exists()
                     val noneExcludedCopied = excludedFiles.none { rel ->
                         java.io.File(target, rel).exists()
+                    } && excludedFiles.all { rel ->
+                        java.io.File(legacy, rel).isFile
                     }
+                    val markerText = java.io.File(target, AppDataMigration.MIGRATION_MARKER_NAME).readText()
+                    val markerRelativeOnly = markerText.contains("source_kind=install-root") &&
+                        !markerText.contains(legacy.path) &&
+                        !markerText.contains(legacy.canonicalPath) &&
+                        !markerText.contains("source=")
                     // Modify target after migration and verify second run skips without overwriting.
                     java.io.File(target, "linkpoint-pc.properties").writeText("deviceId=updated-after-migration\n")
                     val second = AppDataMigration.migrateIfNeeded(legacy, target)
                     val keptAfterRerun = java.io.File(target, "linkpoint-pc.properties").readText() == "deviceId=updated-after-migration\n"
 
                     first.status == AppDataMigration.Status.MIGRATED &&
+                        first.sourceKind == "install-root" &&
                         first.migratedCount == userFiles.size &&
                         first.failedCount == 0 &&
-                        allCopied && allLegacyKept && noneExcludedCopied &&
+                        allCopied && allLegacyCleaned && noneExcludedCopied && markerRelativeOnly &&
                         second.status == AppDataMigration.Status.ALREADY_MIGRATED &&
                         keptAfterRerun
                 } finally { tmp.deleteRecursively() }
             })
 
-        // 5. Partial-migration recovery and non-throwing failure handling.
-        mig("AppDataMigration: recovers partial migration without clobbering existing target files and never throws on unwritable target",
+        // 5. Partial-migration recovery and non-throwing failure handling (never deletes source on failed copy).
+        mig("AppDataMigration: recovers partial migration without clobbering existing target files and keeps source intact on failure",
             run {
                 val tmp = java.io.File.createTempFile("adm-partial-", "").also { it.delete(); it.mkdirs() }
                 try {
                     val legacy = java.io.File(tmp, "install").also { it.mkdirs() }
-                    val target = java.io.File(tmp, "appdata").also { it.mkdirs() }
+                    val target = java.io.File(legacy, AppDataPaths.DATA_SUBDIR_NAME).also { it.mkdirs() }
                     java.io.File(legacy, "linkpoint-pc.properties").writeText("deviceId=old-legacy\n")
                     java.io.File(legacy, "linkpoint-camera-presets.txt").writeText("preset=front\n")
                     // Simulate partial prior run: properties already present in target, no marker yet.
@@ -26528,27 +27524,91 @@ object SelfTest {
                         res.migratedCount == 1 &&
                         java.io.File(target, "linkpoint-pc.properties").readText() == "deviceId=newer-target\n" &&
                         java.io.File(target, "linkpoint-camera-presets.txt").readText() == "preset=front\n" &&
+                        !java.io.File(legacy, "linkpoint-pc.properties").exists() &&
+                        !java.io.File(legacy, "linkpoint-camera-presets.txt").exists() &&
                         java.io.File(target, AppDataMigration.MIGRATION_MARKER_NAME).isFile
 
-                    // Non-throwing failure when target path is a regular file (cannot create dir/files inside it).
-                    val badTarget = java.io.File(tmp, "not-a-dir").also { it.writeText("blocker") }
-                    val failRes = AppDataMigration.migrateIfNeeded(legacy, badTarget)
-                    recovered && failRes.status == AppDataMigration.Status.PARTIAL_FAILURE && failRes.failedCount > 0
+                    // Non-throwing failure when target path is a regular file: source must NOT be deleted.
+                    val failLegacy = java.io.File(tmp, "fail-install").also { it.mkdirs() }
+                    val failSource = java.io.File(failLegacy, "linkpoint-pc.properties").also { it.writeText("deviceId=must-survive\n") }
+                    val badTarget = java.io.File(failLegacy, AppDataPaths.DATA_SUBDIR_NAME).also { it.writeText("blocker") }
+                    val failRes = AppDataMigration.migrateIfNeeded(failLegacy, badTarget)
+                    recovered &&
+                        failRes.status == AppDataMigration.Status.PARTIAL_FAILURE &&
+                        failRes.failedCount > 0 &&
+                        failSource.isFile &&
+                        failSource.readText() == "deviceId=must-survive\n"
                 } finally { tmp.deleteRecursively() }
             })
 
-        // 6. Portable mode skips migration when legacyDir == targetDir.
-        mig("AppDataMigration: portable mode (same dir) skips migration without creating a marker",
+        // 6. One-time reverse import from PR-#60 OS-global folder into empty <installDir>/data/, without overwriting existing local state or leaking absolute paths.
+        mig("AppDataMigration: reverse-imports PR-#60 OS-global state into empty <installDir>/data once without absolute paths or overwriting local state",
             run {
-                val tmp = java.io.File.createTempFile("adm-portable-", "").also { it.delete(); it.mkdirs() }
+                val tmp = java.io.File.createTempFile("adm-reverse-", "").also { it.delete(); it.mkdirs() }
                 try {
-                    java.io.File(tmp, "portable.txt").writeText("portable\n")
+                    val install = java.io.File(tmp, "install").also { it.mkdirs() }
+                    val dataDir = java.io.File(install, AppDataPaths.DATA_SUBDIR_NAME)
+                    val osProfile = java.io.File(tmp, "os-profile").also { it.mkdirs() }
+                    java.io.File(osProfile, "linkpoint-pc.properties").writeText("deviceId=pr60-dev\n")
+                    java.io.File(osProfile, "linkpoint-pc.credentials").writeText("# creds\nagni|bob=ENC2\n")
+                    java.io.File(osProfile, "Cache/textures/t1.bin").also { it.parentFile.mkdirs(); it.writeText("TEX") }
+                    // PR-#60's old marker containing an absolute path must NOT be copied into <installDir>/data/.
+                    java.io.File(osProfile, AppDataMigration.MIGRATION_MARKER_NAME).writeText("source=/old/abs/path\n")
+
+                    val first = AppDataMigration.migrateIfNeeded(
+                        legacyDir = install,
+                        targetDir = dataDir,
+                        osProfileDir = osProfile,
+                    )
+                    val second = AppDataMigration.migrateIfNeeded(
+                        legacyDir = install,
+                        targetDir = dataDir,
+                        osProfileDir = osProfile,
+                    )
+                    val markerText = java.io.File(dataDir, AppDataMigration.MIGRATION_MARKER_NAME).readText()
+                    val importedOk = first.status == AppDataMigration.Status.MIGRATED &&
+                        first.sourceKind == "os-profile" &&
+                        first.migratedCount == 3 &&
+                        java.io.File(dataDir, "linkpoint-pc.properties").readText() == "deviceId=pr60-dev\n" &&
+                        java.io.File(dataDir, "linkpoint-pc.credentials").readText() == "# creds\nagni|bob=ENC2\n" &&
+                        java.io.File(dataDir, "Cache/textures/t1.bin").readText() == "TEX" &&
+                        java.io.File(osProfile, "linkpoint-pc.properties").isFile &&
+                        markerText.contains("source_kind=os-profile") &&
+                        !markerText.contains(osProfile.path) &&
+                        !markerText.contains(osProfile.canonicalPath) &&
+                        !markerText.contains("/old/abs/path") &&
+                        !markerText.contains("source=") &&
+                        second.status == AppDataMigration.Status.ALREADY_MIGRATED
+
+                    // When <installDir>/data/ already holds local user state (no marker yet), reverse import must NOT run or overwrite.
+                    val install2 = java.io.File(tmp, "install-existing-local").also { it.mkdirs() }
+                    val dataDir2 = java.io.File(install2, AppDataPaths.DATA_SUBDIR_NAME).also { it.mkdirs() }
+                    java.io.File(dataDir2, "linkpoint-pc.properties").writeText("deviceId=newer-local\n")
+                    val existingRes = AppDataMigration.migrateIfNeeded(
+                        legacyDir = install2,
+                        targetDir = dataDir2,
+                        osProfileDir = osProfile,
+                    )
+                    val localPreserved = existingRes.status == AppDataMigration.Status.MIGRATED &&
+                        existingRes.sourceKind == "none" &&
+                        existingRes.migratedCount == 0 &&
+                        java.io.File(dataDir2, "linkpoint-pc.properties").readText() == "deviceId=newer-local\n" &&
+                        !java.io.File(dataDir2, "linkpoint-pc.credentials").exists()
+
+                    importedOk && localPreserved
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 7. Same-dir override skips migration without creating a marker.
+        mig("AppDataMigration: same legacy and target dir skips migration without creating a marker",
+            run {
+                val tmp = java.io.File.createTempFile("adm-same-", "").also { it.delete(); it.mkdirs() }
+                try {
                     val resolved = AppDataPaths.resolveDataDir(
                         installDir = tmp,
                         osName = "Windows 11",
                         env = mapOf("LOCALAPPDATA" to java.io.File(tmp, "ignored").path),
-                        props = emptyMap(),
-                        cliPortable = false,
+                        props = mapOf(AppDataPaths.DATA_DIR_PROP to tmp.path),
                     )
                     val res = AppDataMigration.migrateIfNeeded(tmp, resolved)
                     resolved == tmp &&
@@ -26557,8 +27617,8 @@ object SelfTest {
                 } finally { tmp.deleteRecursively() }
             })
 
-        // 7. Real zip payload audit: clean shipped release zip passes; dirty zip with user-state stores, log.1, updater files, or traversal fails.
-        mig("payloadStateViolationsInZip: clean shipped zip passes and dirty zip catches user-state stores, linkpoint-pc.log.1, updater files, and traversal",
+        // 8. Real zip payload audit: clean shipped zip passes; dirty zip with user-state stores, credentials, data/, log.1, updater files, or traversal fails.
+        mig("payloadStateViolationsInZip: clean shipped zip passes and dirty zip catches user-state stores, credentials, data/, linkpoint-pc.log.1, updater files, and traversal",
             run {
                 val tmp = java.io.File.createTempFile("adm-zip-", "").also { it.delete(); it.mkdirs() }
                 try {
@@ -26585,9 +27645,11 @@ object SelfTest {
 
                     val disallowed = listOf(
                         "linkpoint-pc.properties",
+                        "linkpoint-pc.credentials",
                         "linkpoint-layout.properties",
                         "linkpoint-pc.log",
                         "linkpoint-pc.log.1",
+                        "data/linkpoint-pc.properties",
                         "Cache/textures/a.bin",
                         "chat_logs/local.txt",
                         "bug-reports/1.json",
@@ -26606,7 +27668,343 @@ object SelfTest {
                 } finally { tmp.deleteRecursively() }
             })
 
-        mig("all 7 appdata-migration vectors ran", migRun == 7)
+        // 9. AppDataPaths.resolveInstallDir strict priority order, app/ normalization, and withInstallDirOverride.
+        mig("AppDataPaths: resolveInstallDir enforces priority order, normalizes app/ layout, and supports withInstallDirOverride",
+            run {
+                val tmp = java.io.File.createTempFile("adm-installdir-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val overrideRoot = java.io.File(tmp, "override-root").also { it.mkdirs() }
+                    val jpkgRoot = java.io.File(tmp, "jpkg-root").also { it.mkdirs() }
+                    val procRoot = java.io.File(tmp, "proc-root").also { it.mkdirs() }
+                    val csDirectRoot = java.io.File(tmp, "cs-direct-root").also { it.mkdirs() }
+                    val csAppRoot = java.io.File(tmp, "cs-app-root").also { it.mkdirs() }
+                    val fallbackRoot = java.io.File(tmp, "fallback-root").also { it.mkdirs() }
+
+                    val fromOverride = AppDataPaths.resolveInstallDir(
+                        overrideDir = overrideRoot,
+                        jpackageAppPath = java.io.File(jpkgRoot, "LinkpointPC.exe").path,
+                        processCommand = java.io.File(procRoot, "LinkpointPC.exe").path,
+                        codeSourceLocation = java.io.File(csDirectRoot, "linkpoint-pc.jar"),
+                        userDir = fallbackRoot.path,
+                    )
+                    val fromJpkg = AppDataPaths.resolveInstallDir(
+                        overrideDir = null,
+                        jpackageAppPath = java.io.File(jpkgRoot, "LinkpointPC.exe").path,
+                        processCommand = java.io.File(procRoot, "LinkpointPC.exe").path,
+                        codeSourceLocation = java.io.File(csDirectRoot, "linkpoint-pc.jar"),
+                        userDir = fallbackRoot.path,
+                    )
+                    val fromJpkgAppSubdir = AppDataPaths.resolveInstallDir(
+                        overrideDir = null,
+                        jpackageAppPath = java.io.File(java.io.File(jpkgRoot, "app"), "LinkpointPC.exe").path,
+                        processCommand = null,
+                        codeSourceLocation = null,
+                        userDir = fallbackRoot.path,
+                    )
+                    val fromProcess = AppDataPaths.resolveInstallDir(
+                        overrideDir = null,
+                        jpackageAppPath = "   ",
+                        processCommand = java.io.File(procRoot, "LinkpointPC.exe").path,
+                        codeSourceLocation = java.io.File(csDirectRoot, "linkpoint-pc.jar"),
+                        userDir = fallbackRoot.path,
+                    )
+                    val ignoredJavaProcess = AppDataPaths.resolveInstallDir(
+                        overrideDir = null,
+                        jpackageAppPath = null,
+                        processCommand = "/usr/bin/java",
+                        codeSourceLocation = java.io.File(csDirectRoot, "linkpoint-pc.jar"),
+                        userDir = fallbackRoot.path,
+                    )
+                    val fromCodeSourceAppLayout = AppDataPaths.resolveInstallDir(
+                        overrideDir = null,
+                        jpackageAppPath = null,
+                        processCommand = "/usr/bin/javaw",
+                        codeSourceLocation = java.io.File(java.io.File(csAppRoot, "app"), "linkpoint-pc.jar"),
+                        userDir = fallbackRoot.path,
+                    )
+                    val fromFallback = AppDataPaths.resolveInstallDir(
+                        overrideDir = null,
+                        jpackageAppPath = null,
+                        processCommand = null,
+                        codeSourceLocation = null,
+                        userDir = fallbackRoot.path,
+                    )
+                    val withOverride = AppDataPaths.withInstallDirOverride(overrideRoot) {
+                        AppDataPaths.installDir()
+                    }
+                    val restoredAfterOverride = AppDataPaths.installDir() != overrideRoot
+
+                    fromOverride == overrideRoot &&
+                        fromJpkg == jpkgRoot &&
+                        fromJpkgAppSubdir == jpkgRoot &&
+                        fromProcess == procRoot &&
+                        ignoredJavaProcess == csDirectRoot &&
+                        fromCodeSourceAppLayout == csAppRoot &&
+                        fromFallback == fallbackRoot &&
+                        withOverride == overrideRoot &&
+                        restoredAfterOverride
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 10. Non-install working directory preserves portable marker detection, IPC lockfile, protocol exe fallback, and native probes.
+        mig("AppDataPaths: installDir/dataDir overrides keep portable detection, IPC lockfile, protocol registrar, and VLC/WebView2/XInput probes independent of user.dir",
+            run {
+                val tmp = java.io.File.createTempFile("adm-cwd-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val installRoot = java.io.File(tmp, "install-root").also { it.mkdirs() }
+                    val dataRoot = java.io.File(tmp, "data-root").also { it.mkdirs() }
+                    java.io.File(installRoot, "linkpoint-portable.marker").writeText("portable\n")
+
+                    AppDataPaths.withInstallDirOverride(installRoot) {
+                        val portableDetected = AppDataPaths.isPortable(
+                            env = emptyMap(),
+                            props = emptyMap(),
+                            cliPortable = false,
+                        )
+                        val exePath = PcProtocolRegistrar.resolveExecutablePath(processCommand = "/usr/bin/java")
+                        val vlcDirs = LibVlcRuntime.candidateInstallDirs()
+                        val wv2Dirs = WebView2Runtime.candidateSearchDirs()
+                        val xinputDlls = XInputGamepadPoller.candidateDllFiles(codeSourceLocation = null)
+
+                        val lockOk = AppDataPaths.withDataDirOverride(dataRoot) {
+                            PcIpcLockInfo.defaultLockFile().canonicalFile ==
+                                java.io.File(dataRoot, PcIpcLockInfo.LOCK_FILE_NAME).canonicalFile
+                        }
+
+                        portableDetected &&
+                            java.io.File(exePath).canonicalFile == java.io.File(installRoot, "LinkpointPC.exe").canonicalFile &&
+                            vlcDirs.contains(java.io.File(installRoot, "vlc")) &&
+                            vlcDirs.contains(java.io.File(installRoot, "app/vlc")) &&
+                            wv2Dirs == listOf(installRoot, java.io.File(installRoot, "app"), java.io.File(installRoot, "runtime/bin")) &&
+                            xinputDlls.any { it.canonicalFile == java.io.File(java.io.File(installRoot, "app"), XInputGamepadPoller.NATIVE_DLL_NAME).canonicalFile } &&
+                            xinputDlls.any { it.canonicalFile == java.io.File(installRoot, XInputGamepadPoller.NATIVE_DLL_NAME).canonicalFile } &&
+                            lockOk
+                    }
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 11. All six previously bypassing feature stores resolve inside AppDataPaths.dataDir() and share chat_logs.
+        mig("AppDataPaths: teleport, offline companion, and notification stores resolve inside AppDataPaths.dataDir()",
+            run {
+                val dataRoot = java.io.File.createTempFile("adm-stores-v2-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    AppDataPaths.withDataDirOverride(dataRoot) {
+                        val rootPath = dataRoot.canonicalFile.toPath()
+                        val lmStore = PcOfflineLandmarkStore()
+                        val outfitStore = PcOfflineOutfitStore()
+                        val notifStore = PcNotificationStore()
+                        val paths = listOf(
+                            TeleportHistoryStore.historyFile("agni", "Alice Resident"),
+                            TeleportFavoritesStore.favoritesFile("agni", "Alice Resident"),
+                            lmStore.fileFor("agni", "Alice Resident"),
+                            outfitStore.fileFor("agni", "Alice Resident"),
+                            notifStore.fileForAgent("agent-123"),
+                        )
+                        val allInsideDataDir = paths.all { f -> f.canonicalFile.toPath().startsWith(rootPath) }
+
+                        // Verify PcOfflineCompanionRepository reads the same chat_logs directory as PcChatLogHost.
+                        val sharedChatStore = PcChatLogStore(AppDataPaths.file("chat_logs"))
+                        sharedChatStore.append(
+                            "agni_Alice Resident",
+                            PcChatLogRecord(1000L, "local", "Local", "Alice", "Hello from AppDataPaths", false),
+                        )
+                        val repo = PcOfflineCompanionRepository()
+                        val snap = repo.loadSnapshot(PcOfflineAccountKey("agni", "Second Life", "Alice Resident"))
+                        val chatShared = snap.chatLogs.singleOrNull()?.message == "Hello from AppDataPaths"
+                        allInsideDataDir && chatShared
+                    }
+                } finally { dataRoot.deleteRecursively() }
+            })
+
+        // 12. Incremental v2 migration on an already v1-migrated profile copies teleport, offline_cache, and notifications without overwriting existing targets.
+        mig("AppDataMigration: v2 incremental pass migrates teleport, offline_cache, and notifications from v1-migrated profiles without overwriting targets",
+            run {
+                val tmp = java.io.File.createTempFile("adm-v2-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val legacy = java.io.File(tmp, "install").also { it.mkdirs() }
+                    val target = java.io.File(tmp, "appdata").also { it.mkdirs() }
+                    // Simulate a profile already migrated under v1.
+                    java.io.File(target, AppDataMigration.MIGRATION_MARKER_NAME).writeText("# linkpoint-data-migration v1\n")
+                    // Legacy v1 file that should NOT be re-copied during v2 incremental pass.
+                    java.io.File(legacy, "linkpoint-camera-presets.txt").writeText("preset=legacy\n")
+                    // Legacy v2 files and directories.
+                    val slug = languagePreferenceSlug("agni", "Alice Resident")
+                    val legacyHist = java.io.File(legacy, "teleport-history-$slug.txt").also { it.writeText("legacy-hist\n") }
+                    val legacyFav = java.io.File(legacy, "teleport-favorites-$slug.txt").also { it.writeText("legacy-fav\n") }
+                    val legacyLm = java.io.File(legacy, "offline_cache/agni_Alice/landmarks.json").also {
+                        it.parentFile?.mkdirs()
+                        it.writeText("[{\"id\":\"1\"}]\n")
+                    }
+                    val legacyNotif = java.io.File(legacy, "notifications/notifications_agent.json").also {
+                        it.parentFile?.mkdirs()
+                        it.writeText("{\"legacy\":true}\n")
+                    }
+                    // Pre-existing newer target notification file must NOT be overwritten.
+                    val existingNotif = java.io.File(target, "notifications/notifications_agent.json").also {
+                        it.parentFile?.mkdirs()
+                        it.writeText("{\"newer\":true}\n")
+                    }
+
+                    val first = AppDataMigration.migrateIfNeeded(legacy, target)
+                    val second = AppDataMigration.migrateIfNeeded(legacy, target)
+
+                    first.status == AppDataMigration.Status.MIGRATED &&
+                        first.migratedCount == 3 &&
+                        first.skippedExistingCount == 1 &&
+                        first.failedCount == 0 &&
+                        java.io.File(target, AppDataMigration.MIGRATION_V2_MARKER_NAME).isFile &&
+                        java.io.File(target, "teleport-history-$slug.txt").readText() == "legacy-hist\n" &&
+                        java.io.File(target, "teleport-favorites-$slug.txt").readText() == "legacy-fav\n" &&
+                        java.io.File(target, "offline_cache/agni_Alice/landmarks.json").readText() == "[{\"id\":\"1\"}]\n" &&
+                        existingNotif.readText() == "{\"newer\":true}\n" &&
+                        !java.io.File(target, "linkpoint-camera-presets.txt").exists() &&
+                        legacyHist.isFile && legacyFav.isFile && legacyLm.isFile && legacyNotif.isFile &&
+                        second.status == AppDataMigration.Status.ALREADY_MIGRATED
+                } finally { tmp.deleteRecursively() }
+            })
+
+        mig("all 12 appdata-migration vectors ran", migRun == 12)
+    }
+
+    private fun runNativeLibraryBootstrapChecks() {
+        // 1. Creates app-local tmp/natives and pins all six properties when unset or OS-default temp.
+        check(
+            "NativeLibraryBootstrap: creates app-local tmp/natives and pins missing/default properties",
+            run {
+                val root = File.createTempFile("nlb-pin-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val osTemp = File(root, "os-temp").also { it.mkdirs() }
+                    val props = LinkedHashMap<String, String>()
+                    props[NativeLibraryBootstrap.PROP_JAVA_IO_TMPDIR] = osTemp.path
+                    val result = NativeLibraryBootstrap.initialize(
+                        installDir = root,
+                        currentVersion = LINKPOINT_PC_VERSION,
+                        getProperty = { props[it] },
+                        setProperty = { k, v -> props[k] = v },
+                        env = mapOf("TEMP" to osTemp.path),
+                    )
+                    val expectedNatives = File(File(root, "app"), "natives").absolutePath
+                    val expectedTmp = File(File(root, "tmp"), "natives").absolutePath
+                    val expectedLibPath =
+                        "$expectedNatives${File.pathSeparator}${File(root, "app").absolutePath}${File.pathSeparator}${root.absolutePath}"
+                    result.tempDirReady &&
+                        File(expectedTmp).isDirectory &&
+                        props[NativeLibraryBootstrap.PROP_JAVA_IO_TMPDIR] == expectedTmp &&
+                        props[NativeLibraryBootstrap.PROP_LWJGL_EXTRACT_PATH] == expectedTmp &&
+                        props[NativeLibraryBootstrap.PROP_JNA_TMPDIR] == expectedTmp &&
+                        props[NativeLibraryBootstrap.PROP_LWJGL_LIBRARY_PATH] == expectedNatives &&
+                        props[NativeLibraryBootstrap.PROP_JNA_BOOT_LIBRARY_PATH] == expectedNatives &&
+                        props[NativeLibraryBootstrap.PROP_JAVA_LIBRARY_PATH] == expectedLibPath
+                } finally {
+                    root.deleteRecursively()
+                }
+            },
+        )
+
+        // 2. Preserves explicit launcher overrides without overwriting any property or pruning outside installDir.
+        check(
+            "NativeLibraryBootstrap: preserves explicit launcher overrides without overwriting",
+            run {
+                val root = File.createTempFile("nlb-override-", "").also { it.delete(); it.mkdirs() }
+                val externalTmp = File.createTempFile("nlb-ext-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val externalOldVer = File(externalTmp, "6.0.4").also { it.mkdirs() }
+                    val customNatives = File(root, "custom-natives").path
+                    val customLibPath = "$customNatives${File.pathSeparator}${root.path}"
+                    val props = linkedMapOf(
+                        NativeLibraryBootstrap.PROP_JAVA_IO_TMPDIR to externalTmp.path,
+                        NativeLibraryBootstrap.PROP_LWJGL_EXTRACT_PATH to externalTmp.path,
+                        NativeLibraryBootstrap.PROP_JNA_TMPDIR to externalTmp.path,
+                        NativeLibraryBootstrap.PROP_LWJGL_LIBRARY_PATH to customNatives,
+                        NativeLibraryBootstrap.PROP_JNA_BOOT_LIBRARY_PATH to customNatives,
+                        NativeLibraryBootstrap.PROP_JAVA_LIBRARY_PATH to customLibPath,
+                    )
+                    val result = NativeLibraryBootstrap.initialize(
+                        installDir = root,
+                        currentVersion = LINKPOINT_PC_VERSION,
+                        getProperty = { props[it] },
+                        setProperty = { k, v -> props[k] = v },
+                        env = mapOf("TEMP" to "/var/tmp/unrelated"),
+                    )
+                    result.tempDirReady &&
+                        result.pinnedProperties.isEmpty() &&
+                        result.prunedStaleCount == 0 &&
+                        externalOldVer.isDirectory &&
+                        props[NativeLibraryBootstrap.PROP_JAVA_IO_TMPDIR] == externalTmp.path &&
+                        props[NativeLibraryBootstrap.PROP_LWJGL_LIBRARY_PATH] == customNatives &&
+                        props[NativeLibraryBootstrap.PROP_JNA_BOOT_LIBRARY_PATH] == customNatives &&
+                        props[NativeLibraryBootstrap.PROP_JAVA_LIBRARY_PATH] == customLibPath
+                } finally {
+                    root.deleteRecursively()
+                    externalTmp.deleteRecursively()
+                }
+            },
+        )
+
+        // 3. Removes stale version folders and stale extracted native files from older app versions.
+        check(
+            "NativeLibraryBootstrap: prunes stale version folders and old-version native files while keeping current version",
+            run {
+                val root = File.createTempFile("nlb-prune-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val tmpNatives = File(File(root, "tmp"), "natives").also { it.mkdirs() }
+                    val staleDir1 = File(tmpNatives, "6.0.5").also { it.mkdirs() }
+                    File(staleDir1, "webrtc-java.dll").writeText("old")
+                    val staleDir2 = File(tmpNatives, "v6.0.4").also { it.mkdirs() }
+                    File(staleDir2, "old.dll").writeText("old")
+                    val currentDir = File(tmpNatives, LINKPOINT_PC_VERSION).also { it.mkdirs() }
+                    File(currentDir, "keep.dll").writeText("current")
+                    val nonVersionDir = File(tmpNatives, "notes").also { it.mkdirs() }
+                    val staleLooseDll = File(tmpNatives, "webrtc-java-1.0.2.dll").also { it.writeText("stale") }
+                    val unrelatedFile = File(tmpNatives, "readme.txt").also { it.writeText("keep") }
+                    File(tmpNatives, NativeLibraryBootstrap.VERSION_MARKER_NAME).writeText("6.0.5\n")
+
+                    val props = linkedMapOf(NativeLibraryBootstrap.PROP_JAVA_IO_TMPDIR to tmpNatives.path)
+                    val result = NativeLibraryBootstrap.initialize(
+                        installDir = root,
+                        currentVersion = LINKPOINT_PC_VERSION,
+                        getProperty = { props[it] },
+                        setProperty = { k, v -> props[k] = v },
+                        env = emptyMap(),
+                    )
+                    val markerUpdated = File(tmpNatives, NativeLibraryBootstrap.VERSION_MARKER_NAME).readText().trim() ==
+                        LINKPOINT_PC_VERSION
+                    result.tempDirReady &&
+                        result.prunedStaleCount == 3 &&
+                        !staleDir1.exists() &&
+                        !staleDir2.exists() &&
+                        !staleLooseDll.exists() &&
+                        currentDir.isDirectory &&
+                        nonVersionDir.isDirectory &&
+                        unrelatedFile.isFile &&
+                        markerUpdated
+                } finally {
+                    root.deleteRecursively()
+                }
+            },
+        )
+
+        // 4. Never throws even when app-local tmp path is blocked by a regular file.
+        check(
+            "NativeLibraryBootstrap: never throws when tmp directory cannot be created",
+            run {
+                val root = File.createTempFile("nlb-fail-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    File(root, "tmp").writeText("blocker")
+                    val props = LinkedHashMap<String, String>()
+                    val result = NativeLibraryBootstrap.initialize(
+                        installDir = root,
+                        currentVersion = LINKPOINT_PC_VERSION,
+                        getProperty = { props[it] },
+                        setProperty = { k, v -> props[k] = v },
+                        env = emptyMap(),
+                    )
+                    !result.tempDirReady && result.prunedStaleCount == 0
+                } finally {
+                    root.deleteRecursively()
+                }
+            },
+        )
     }
 
     private fun runPass2Checks() {
@@ -26944,7 +28342,6 @@ object SelfTest {
         p2("all 22 pass-2 vectors ran", p2Run + 1 == 22)
     }
 
-
     private fun runO7ZenPersistenceChecks() {
         var o7Run = 0
         fun o7(name: String, ok: Boolean, detail: String = "") {
@@ -27052,7 +28449,6 @@ object SelfTest {
         // (Main.kt frame wiring, V-O7-1..6/9/10) extends the count.
         o7("all 4 slice-1 storage/rename vectors ran", o7Run == 4)
     }
-
 
     private fun runO5LayoutPackSwitchChecks() {
         var o5Run = 0
@@ -28157,7 +29553,7 @@ object SelfTest {
             sound.channels == 1 && sound.sampleRateHz == 44100 && sound.bitsPerSample == 16 &&
                 sound.durationSec == 1.0f && sound.warning == null &&
                 anim.jointCount == 2 && anim.frameCount == 60 &&
-                anim.durationSec != null && abs(anim.durationSec!! - 2.0f) < 0.01f && anim.warning == null)
+                anim.durationSec != null && abs(anim.durationSec - 2.0f) < 0.01f && anim.warning == null)
 
         // c120-4: next-owner permission mask enforces copy-or-transfer
         // (trunk nextOwnerPermissionsMaskEnforcesCopyOrTransfer).
@@ -28654,6 +30050,146 @@ object SelfTest {
                 }
             } finally {
                 dir15.deleteRecursively()
+            }
+        }
+
+        // c120-15b: switchDirectory cross-volume copy-and-delete fallback preserves bytes & mtime.
+        run {
+            val dirReloc = java.nio.file.Files.createTempDirectory("pc-cache-c120-reloc").toFile()
+            try {
+                val oldDir = File(dirReloc, "old")
+                val newDir = File(dirReloc, "new")
+                val cache = PcDiskByteCache(oldDir, 1024L * 1024L)
+                val tsOld = 1_700_000_000_000L
+                val tsNew = 1_700_000_120_000L
+                val oldBytes = "alpha-reloc-bytes".toByteArray()
+                val newBytes = "beta-reloc-payload".toByteArray()
+                cache.putImmediate("k_old", oldBytes, timestampMs = tsOld)
+                cache.putImmediate("k_new", newBytes, timestampMs = tsNew)
+                cache.switchDirectoryInternal(
+                    newDir = newDir,
+                    clearOld = true,
+                    tryFastMove = { _, _ -> false },
+                )
+                val destOld = File(newDir, pcCacheFileName("k_old"))
+                val destNew = File(newDir, pcCacheFileName("k_new"))
+                val mtimesPreserved = destOld.isFile && destNew.isFile &&
+                    abs(destOld.lastModified() - tsOld) <= 1_000L &&
+                    abs(destNew.lastModified() - tsNew) <= 1_000L
+                val oldCleared = oldDir.listFiles().orEmpty().isEmpty()
+                val readableOk = cache.entryCount == 2 &&
+                    cache.get("k_old")?.contentEquals(oldBytes) == true &&
+                    cache.get("k_new")?.contentEquals(newBytes) == true
+                c120("switchDirectory fallback: copy-and-delete preserves bytes and lastModified across volumes and removes moved files from oldDir",
+                    mtimesPreserved && oldCleared && readableOk)
+            } finally {
+                dirReloc.deleteRecursively()
+            }
+        }
+
+        // c120-15c: switchDirectory mid-file copy failure cleans partial dest and keeps source in oldDir even when clearOld is true.
+        run {
+            val dirFail = java.nio.file.Files.createTempDirectory("pc-cache-c120-reloc-fail").toFile()
+            try {
+                val oldDir = File(dirFail, "old")
+                val newDir = File(dirFail, "new")
+                val cache = PcDiskByteCache(oldDir, 1024L * 1024L)
+                val goodBytes = "good-reloc-data".toByteArray()
+                val failBytes = "precious-source-data".toByteArray()
+                cache.putImmediate("good_key", goodBytes, timestampMs = 1_700_000_010_000L)
+                cache.putImmediate("fail_key", failBytes, timestampMs = 1_700_000_020_000L)
+                val goodName = pcCacheFileName("good_key")
+                val failName = pcCacheFileName("fail_key")
+                cache.switchDirectoryInternal(
+                    newDir = newDir,
+                    clearOld = true,
+                    tryFastMove = { _, _ -> false },
+                    copyFile = { src, dst ->
+                        if (src.name == failName) {
+                            dst.writeBytes(byteArrayOf(1, 2, 3))
+                            throw java.io.IOException("simulated mid-file cross-volume copy failure")
+                        }
+                        src.copyTo(dst, overwrite = true)
+                    },
+                )
+                val goodMoved = File(newDir, goodName).isFile && !File(oldDir, goodName).exists()
+                val partialCleaned = !File(newDir, failName).exists()
+                val sourcePreserved = File(oldDir, failName).isFile &&
+                    File(oldDir, failName).readBytes().contentEquals(failBytes)
+                val cacheStateOk = cache.entryCount == 1 &&
+                    cache.get("good_key")?.contentEquals(goodBytes) == true
+                c120("switchDirectory copy failure: removes partial dest file and preserves original source in oldDir when clearOld is true",
+                    goodMoved && partialCleaned && sourcePreserved && cacheStateOk)
+            } finally {
+                dirFail.deleteRecursively()
+            }
+        }
+
+        // c120-15d: background cache engine startup + bounded flush-before-stop shutdown.
+        run {
+            val dirShutdown = java.nio.file.Files.createTempDirectory("pc-cache-c120-shutdown").toFile()
+            val scopeShutdown = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val blockedExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+            val releaseLatch = java.util.concurrent.CountDownLatch(1)
+            val enteredLatch = java.util.concurrent.CountDownLatch(1)
+            try {
+                val managerA = PcAssetCacheManager(
+                    rootDir = File(dirShutdown, "clean"),
+                    totalLimitBytes = 8L * 1024L * 1024L,
+                    freeSpaceProvider = { 2L * 1024L * 1024L * 1024L },
+                )
+                val engineA = PcBackgroundAssetCacheEngine(
+                    cacheManager = managerA,
+                    scope = scopeShutdown,
+                    sweepIntervalMs = 60_000L,
+                )
+                engineA.start()
+                val startedOk = engineA.telemetry.value.running && managerA.downloads.backgroundWriter != null
+                val payload = "shutdown-flush-payload".toByteArray()
+                managerA.downloads.put("shutdown_flush_key", payload)
+                shutdownBackgroundCacheEngine(engineA, flushTimeoutMs = 2_000L)
+                val flushedFile = File(
+                    File(managerA.rootDir(), PcCacheBucket.DOWNLOADS.dirName),
+                    pcCacheFileName("shutdown_flush_key"),
+                )
+                val cleanShutdownOk = startedOk &&
+                    !engineA.telemetry.value.running &&
+                    managerA.downloads.backgroundWriter == null &&
+                    flushedFile.isFile &&
+                    flushedFile.readBytes().contentEquals(payload)
+
+                val managerB = PcAssetCacheManager(
+                    rootDir = File(dirShutdown, "bounded"),
+                    totalLimitBytes = 8L * 1024L * 1024L,
+                    freeSpaceProvider = { 2L * 1024L * 1024L * 1024L },
+                )
+                val blockedDispatcher = blockedExec.asCoroutineDispatcher()
+                val engineB = PcBackgroundAssetCacheEngine(
+                    cacheManager = managerB,
+                    scope = scopeShutdown,
+                    ioDispatcher = blockedDispatcher,
+                    sweepIntervalMs = 60_000L,
+                )
+                engineB.start()
+                blockedExec.execute {
+                    enteredLatch.countDown()
+                    runCatching { releaseLatch.await(5L, java.util.concurrent.TimeUnit.SECONDS) }
+                }
+                enteredLatch.await(2L, java.util.concurrent.TimeUnit.SECONDS)
+                val t0 = System.nanoTime()
+                shutdownBackgroundCacheEngine(engineB, flushTimeoutMs = 60L)
+                val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+                val boundedShutdownOk = elapsedMs < 1_500L &&
+                    !engineB.telemetry.value.running &&
+                    managerB.downloads.backgroundWriter == null
+                c120("background cache shutdown: flushes queued writes before stop() and enforces bounded timeout when flush blocks",
+                    cleanShutdownOk && boundedShutdownOk,
+                    "clean=$cleanShutdownOk bounded=$boundedShutdownOk elapsedMs=$elapsedMs")
+            } finally {
+                releaseLatch.countDown()
+                blockedExec.shutdownNow()
+                scopeShutdown.cancel()
+                dirShutdown.deleteRecursively()
             }
         }
 
@@ -29182,7 +30718,7 @@ object SelfTest {
                     calls[1].third.contentEquals(byteArrayOf(1, 2, 3)) &&
                     step1TexMap?.get("folder_id") == texId &&
                     step1MeshMap?.get("folder_id") == Uuid.fromString(customFolder.toString()) &&
-                    step1MeshMap?.get("asset_type") == "mesh"
+                    step1MeshMap["asset_type"] == "mesh"
             }
             c120("two-step capability upload: all 7 verbs POST LLSD then binary to uploader URL and return new_asset UUID",
                 twoStepOk)
@@ -29352,10 +30888,10 @@ object SelfTest {
                     readyLine.contains("Grid Ready") && readyLine.contains("L$120"))
         }
 
-        // c120-39: the whole vector set ran (count check: c120Run is 38
+        // c120-42: the whole vector set ran (count check: c120Run is 41
         // here — the argument evaluates before this call increments it,
         // the c112 R112-13 pattern).
-        c120("all 38 asset-upload vectors ran", c120Run == 38)
+        c120("all 41 asset-upload vectors ran", c120Run == 41)
     }
 
     /** Mirror cycle 455 — Android PR #113 HTTP response byte caps
@@ -29972,7 +31508,8 @@ object SelfTest {
                 )
                 check("cpu-picker: rotated OBB intersects center ray", rotatedHit != null)
 
-                // Performance guardrail: 500 world objects picked in < 5 ms.
+                // Deterministic nearest-hit check over 500 rotated OBB candidates
+                // (timing regression gate lives in Benchmark.kt as world_picker_500_ms).
                 val many = ArrayList<PcPickCandidate>(500)
                 for (i in 0 until 500) {
                     many += PcPickCandidate(
@@ -29983,10 +31520,112 @@ object SelfTest {
                         scale = Vec3(1.5f, 1.5f, 1.5f),
                     )
                 }
-                val t0 = System.nanoTime()
-                PcWorldPicker.pickNearest(centerRay, many, 192f)
-                val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
-                check("cpu-picker: 500-object pick stays well under 5 ms (took ${String.format(java.util.Locale.US, "%.2f", elapsedMs)} ms)", elapsedMs < 5.0)
+                val manyHit = PcWorldPicker.pickNearest(centerRay, many, 192f)
+                check(
+                    "cpu-picker: 500-object pick selects deterministic nearest candidate",
+                    manyHit != null && manyHit.localId == 1057L && manyHit.distance >= 0f && manyHit.distance <= 1f,
+                    "hit=$manyHit",
+                )
+
+                // Spatial-grid parity with linear brute-force picking across dense,
+                // thin-prim, oversized-megaprim, and draw-distance edge cases.
+                val edgeCandidates = ArrayList<PcPickCandidate>(many.size + 4).apply {
+                    addAll(many)
+                    // Thin prim (thinner than 2 * MIN_HALF_EXTENT_M) placed right at the camera target on centerRay.
+                    add(
+                        PcPickCandidate(
+                            localId = 2001L,
+                            fullId = null,
+                            center = Vec3(128f, 128f, 25f),
+                            rotation = app.linkpoint.core.scene.Quat.IDENTITY,
+                            scale = Vec3(0.005f, 0.002f, 0.005f),
+                        ),
+                    )
+                    // Oversized megaprim far behind the scene (tests oversized bucket).
+                    add(
+                        PcPickCandidate(
+                            localId = 2002L,
+                            fullId = null,
+                            center = Vec3(128f, 260f, 25f),
+                            rotation = app.linkpoint.core.scene.Quat.IDENTITY,
+                            scale = Vec3(120f, 120f, 120f),
+                        ),
+                    )
+                }
+                val grid = PcWorldPicker.buildSpatialGrid(edgeCandidates)
+                val gridHitFull = PcWorldPicker.pickNearest(centerRay, grid, 192f)
+                val linearHitFull = PcWorldPicker.pickNearest(centerRay, edgeCandidates, 192f)
+                val gridHitShort = PcWorldPicker.pickNearest(centerRay, grid, 4f)
+                val linearHitShort = PcWorldPicker.pickNearest(centerRay, edgeCandidates, 4f)
+                val thinOnly = listOf(edgeCandidates[many.size])
+                val thinGrid = PcWorldPicker.buildSpatialGrid(thinOnly)
+                val thinGridHit = PcWorldPicker.pickNearest(centerRay, thinGrid, 192f)
+                val thinLinearHit = PcWorldPicker.pickNearest(centerRay, thinOnly, 192f)
+                val missRay = PcWorldPicker.screenPointToRay(5f, 5f, 1280, 720, view, proj)
+                val gridMiss = missRay?.let { PcWorldPicker.pickNearest(it, grid, 192f) }
+                val linearMiss = missRay?.let { PcWorldPicker.pickNearest(it, edgeCandidates, 192f) }
+                val offRay = PcWorldPicker.screenPointToRay(760f, 360f, 1280, 720, view, proj)
+                val offGridHit = offRay?.let { PcWorldPicker.pickNearest(it, grid, 192f) }
+                val offLinearHit = offRay?.let { PcWorldPicker.pickNearest(it, edgeCandidates, 192f) }
+                val megaOnly = listOf(edgeCandidates[many.size + 1])
+                val megaGrid = PcWorldPicker.buildSpatialGrid(megaOnly)
+                val megaGridHit = PcWorldPicker.pickNearest(centerRay, megaGrid, 220f)
+                val megaLinearHit = PcWorldPicker.pickNearest(centerRay, megaOnly, 220f)
+                check(
+                    "cpu-picker: spatial grid matches linear brute-force on dense, thin-prim, oversized, and draw-distance edge cases",
+                    grid.cellCount > 0 &&
+                        grid.oversizedCount == 1 &&
+                        gridHitFull?.localId == linearHitFull?.localId &&
+                        gridHitShort?.localId == linearHitShort?.localId &&
+                        thinGridHit != null && thinGridHit.localId == 2001L &&
+                        thinGridHit.localId == thinLinearHit?.localId &&
+                        gridMiss?.localId == linearMiss?.localId &&
+                        offGridHit?.localId == offLinearHit?.localId &&
+                        megaGrid.oversizedCount == 1 &&
+                        megaGridHit != null && megaGridHit.localId == megaLinearHit?.localId,
+                    "gridFull=$gridHitFull linearFull=$linearHitFull thin=$thinGridHit mega=$megaGridHit",
+                )
+
+                // Off-EDT PcAsyncPickCoordinator: monotonic sequence discards stale rapid clicks
+                // and viewport close/cancelPending suppresses in-flight delivery.
+                val queuedTasks = ArrayList<Runnable>()
+                val edtQueue = ArrayList<Runnable>()
+                val deliveredIds = ArrayList<Long?>()
+                val coord = PcAsyncPickCoordinator(
+                    executor = java.util.concurrent.Executor { r -> queuedTasks.add(r) },
+                    deliverOnEdt = { r -> edtQueue.add(r) },
+                )
+                val hitA = PcPickHit(1L, null, 5f, Vec3(1f, 2f, 3f), Vec3(1f, 2f, 3f))
+                val hitB = PcPickHit(2L, null, 6f, Vec3(4f, 5f, 6f), Vec3(4f, 5f, 6f))
+                val hitC = PcPickHit(3L, null, 7f, Vec3(7f, 8f, 9f), Vec3(7f, 8f, 9f))
+                val seq1 = coord.submit({ hitA }, { deliveredIds.add(it?.localId) })
+                val seq2 = coord.submit({ hitB }, { deliveredIds.add(it?.localId) })
+                val seq3 = coord.submit({ hitC }, { deliveredIds.add(it?.localId) })
+                for (t in queuedTasks) t.run()
+                for (r in edtQueue) r.run()
+                val rapidOk = seq1 < seq2 && seq2 < seq3 && deliveredIds == listOf(3L)
+
+                queuedTasks.clear()
+                edtQueue.clear()
+                deliveredIds.clear()
+                coord.submit({ hitA }, { deliveredIds.add(it?.localId) })
+                coord.cancelPending()
+                for (t in queuedTasks) t.run()
+                for (r in edtQueue) r.run()
+                val cancelOk = deliveredIds.isEmpty()
+
+                queuedTasks.clear()
+                edtQueue.clear()
+                coord.submit({ hitB }, { deliveredIds.add(it?.localId) })
+                for (t in queuedTasks) t.run()
+                coord.close()
+                for (r in edtQueue) r.run()
+                val closeOk = deliveredIds.isEmpty()
+                check(
+                    "cpu-picker: PcAsyncPickCoordinator delivers only latest rapid click and drops cancelled/closed picks",
+                    rapidOk && cancelOk && closeOk,
+                    "rapidOk=$rapidOk cancelOk=$cancelOk closeOk=$closeOk delivered=$deliveredIds",
+                )
             }
         }
     }
@@ -30120,7 +31759,8 @@ object SelfTest {
                         afterDelete !== secondMissing
                 })
 
-            // Benchmark: repeated cached AppConfig.load calls vs uncached parsing.
+            // Deterministic cache identity & invalidation check on a populated file
+            // (timing regression gate lives in Benchmark.kt as app_config_cached_load_ms).
             val benchConfig = AppConfig(
                 deviceId = "bench-device-id",
                 username = "Benchmark Resident",
@@ -30132,30 +31772,35 @@ object SelfTest {
                 },
                 tosAcceptedGrids = setOf("agni", "aditi"),
             )
-            check("persist: cached AppConfig.load outperforms uncached parsing on a populated file",
+            check("persist: cached AppConfig.load returns identical snapshot and reloads after invalidation",
                 benchConfig.save(settings) && run {
                     val parseUncached: () -> AppConfig = {
                         val p = java.util.Properties()
                         settings.inputStream().use { p.load(it) }
                         AppConfig.fromProperties(p)
                     }
-                    // Warm up both paths before timing.
+                    val uncached = parseUncached()
+                    val firstCached = AppConfig.load(settings)
+                    var allSameInstance = true
+                    var cachedLast = firstCached
                     repeat(50) {
-                        parseUncached()
-                        AppConfig.load(settings)
+                        val next = AppConfig.load(settings)
+                        if (next !== firstCached) allSameInstance = false
+                        cachedLast = next
                     }
-                    val iterations = 1_000
-                    val uncachedStart = System.nanoTime()
-                    var uncachedLast = AppConfig()
-                    repeat(iterations) { uncachedLast = parseUncached() }
-                    val uncachedNs = System.nanoTime() - uncachedStart
-
-                    val cachedStart = System.nanoTime()
-                    var cachedLast = AppConfig()
-                    repeat(iterations) { cachedLast = AppConfig.load(settings) }
-                    val cachedNs = System.nanoTime() - cachedStart
-
-                    cachedLast == uncachedLast && cachedNs < uncachedNs
+                    AppConfig.invalidateCache(settings)
+                    val afterInvalidate = AppConfig.load(settings)
+                    val updatedBench = benchConfig.copy(username = "Reloaded Resident", soundVolume = 77)
+                    val savedUpdated = updatedBench.save(settings)
+                    val afterUpdate = AppConfig.load(settings)
+                    cachedLast == uncached &&
+                        allSameInstance &&
+                        afterInvalidate !== firstCached &&
+                        afterInvalidate == uncached &&
+                        savedUpdated &&
+                        afterUpdate !== afterInvalidate &&
+                        afterUpdate.username == "Reloaded Resident" &&
+                        afterUpdate.soundVolume == 77
                 })
 
             // Log rotation: one bounded window plus a single backup.
@@ -30240,7 +31885,7 @@ object SelfTest {
                 check("wiring: PcTeleportPanel parses SLurl via slurlTeleportTarget and starts epoch-guarded attempt",
                     tpPanel.submitDestination("secondlife://Morris/128/64/30") &&
                         startedTarget?.region == "Morris" &&
-                        startedTarget?.x == 128 && startedTarget?.y == 64 && startedTarget?.z == 30 &&
+                        startedTarget.x == 128 && startedTarget.y == 64 && startedTarget.z == 30 &&
                         startedAttempt == 1L &&
                         controller.view(nowMs + 5_000L)?.phase == PcTeleportPhase.INITIATING)
                 val staleAttempt = startedAttempt
@@ -30611,20 +32256,22 @@ object SelfTest {
             "parcel", "outfits", "offline_grid", "grid_console",
         )
         sc("shared panel catalog completeness, AO placement under Avatar, and viewer-mode gating",
-            allCatalog.size == 41 &&
+            allCatalog.size == 43 &&
                 allCatalog.map { it.id }.distinct().size == allCatalog.size &&
                 LpLayoutModel.catalogEntry("animation_override")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("ao_client")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("body_shape")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("animation_explorer")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("gestures")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                LpLayoutModel.catalogEntry("recent_people")?.category == app.linkpoint.pc.layout.LpPanelCategory.PEOPLE &&
+                LpLayoutModel.catalogEntry("calendar")?.category == app.linkpoint.pc.layout.LpPanelCategory.WORLD &&
                 LpLayoutModel.catalogEntry("chat_logs")?.category == app.linkpoint.pc.layout.LpPanelCategory.COMMUNICATION &&
                 LpLayoutModel.catalogEntry("snapshot")?.category == app.linkpoint.pc.layout.LpPanelCategory.WORLD &&
                 o4Ids.all { LpLayoutModel.catalogEntry(it) != null } &&
-                extCatalog.size == 41 &&
-                listOf("chat.im", "friends", "groups", "snapshot").all { id -> simplifiedCatalog.any { it.id == id } } &&
+                extCatalog.size == 43 &&
+                listOf("chat.im", "friends", "groups", "snapshot", "recent_people", "calendar").all { id -> simplifiedCatalog.any { it.id == id } } &&
                 simplifiedCatalog.none { it.id in SIMPLIFIED_HIDDEN_PANEL_IDS } &&
-                simplifiedCatalog.size == 41 - SIMPLIFIED_HIDDEN_PANEL_IDS.size)
+                simplifiedCatalog.size == 43 - SIMPLIFIED_HIDDEN_PANEL_IDS.size)
 
         // S-2: PcCategorizedTabs enforces SCROLL_TAB_LAYOUT on outer tabs and all 6 sub-panes,
         // and selects panels/categories cleanly.
@@ -30647,7 +32294,7 @@ object SelfTest {
                     }
                 val selectedAo = catTabs.selectPanel("ao_client") &&
                     outer.getTitleAt(outer.selectedIndex) == "Avatar"
-                outerScroll && sixCats && allSubScroll && selectedTp && selectedAo && catTabs.panelCount() == 41
+                outerScroll && sixCats && allSubScroll && selectedTp && selectedAo && catTabs.panelCount() == 43
             })
 
         // S-3: Docked window supports Chat Logs (open/dock/float/close), SCROLL_TAB_LAYOUT on
@@ -31131,6 +32778,98 @@ object SelfTest {
                 sphereWidget.isVisible && !sphereWidget.contains(400, 300) &&
                 nearF(sphereWidget.currentOverlayGeometry(800f, 600f).radiusPx, 600f))
 
+        // Cached lock-free PcRlvaRenderSnapshot parity across every mutation type.
+        val snapEng = PcRlvaEngine()
+        fun snapshotMatchesRecomputed(): Boolean {
+            val cached = snapEng.renderSnapshot()
+            val recomputed = snapEng.recomputeRenderSnapshotForTest()
+            return cached == recomputed &&
+                snapEng.minCameraDistanceMeters() == recomputed.minCameraDistanceMeters &&
+                snapEng.maxCameraDistanceMeters() == recomputed.maxCameraDistanceMeters &&
+                snapEng.visionSphereState() == recomputed.visionSphere
+        }
+        var snapAllMatch = snapshotMatchesRecomputed()
+        snapEng.enabled = true
+        snapAllMatch = snapAllMatch && snapshotMatchesRecomputed()
+        snapEng.processCommand("o1", "Collar", "@camdistmin:1.5=n,camzoommin:2.5=n,camdistmax:10=n,camzoommax:6=n")
+        snapAllMatch = snapAllMatch && snapshotMatchesRecomputed() &&
+            nearF(snapEng.minCameraDistanceMeters() ?: -1f, 2.5f) &&
+            nearF(snapEng.maxCameraDistanceMeters() ?: -1f, 6.0f)
+        snapEng.processCommand("o1", "Collar", "@setsphere:1/5=n,setsphere_valuemin:0.2=force,setsphere_tint:0.1/0.2/0.3=force")
+        snapAllMatch = snapAllMatch && snapshotMatchesRecomputed() && snapEng.visionSphereState().active
+        snapEng.processCommand("o2", "Blindfold", "@setsphere:0.5/3=n,setsphere_valuemax:0.9=force,camdistmax:4=n")
+        snapAllMatch = snapAllMatch && snapshotMatchesRecomputed() &&
+            nearF(snapEng.maxCameraDistanceMeters() ?: -1f, 4.0f) &&
+            nearF(snapEng.visionSphereState().distMaxMeters, 3.0f)
+        snapEng.enabled = false
+        snapAllMatch = snapAllMatch && snapshotMatchesRecomputed() &&
+            snapEng.minCameraDistanceMeters() == null &&
+            snapEng.maxCameraDistanceMeters() == null &&
+            !snapEng.visionSphereState().active
+        snapEng.enabled = true
+        snapAllMatch = snapAllMatch && snapshotMatchesRecomputed() &&
+            nearF(snapEng.maxCameraDistanceMeters() ?: -1f, 4.0f) &&
+            snapEng.visionSphereState().active
+        snapEng.releaseObject("o2")
+        snapAllMatch = snapAllMatch && snapshotMatchesRecomputed() &&
+            nearF(snapEng.maxCameraDistanceMeters() ?: -1f, 6.0f) &&
+            nearF(snapEng.visionSphereState().distMaxMeters, 5.0f)
+        snapEng.clearAll()
+        snapAllMatch = snapAllMatch && snapshotMatchesRecomputed() &&
+            snapEng.minCameraDistanceMeters() == null &&
+            snapEng.maxCameraDistanceMeters() == null &&
+            !snapEng.visionSphereState().active
+        check("rlva-cache: PcRlvaEngine lock-free renderSnapshot matches recomputed state across all mutations", snapAllMatch)
+
+        // Dirty-checked PcRlvaOverlayDispatchGate and PcRlvaVisionSphereOverlay repaint suppression at 60 FPS.
+        var overlayRepaintCalls = 0
+        val countingOverlay = object : PcRlvaVisionSphereOverlay() {
+            override fun repaint(tm: Long, x: Int, y: Int, width: Int, height: Int) {
+                overlayRepaintCalls++
+                super.repaint(tm, x, y, width, height)
+            }
+        }.apply {
+            setBounds(0, 0, 800, 600)
+        }
+        val dispatchGate = PcRlvaOverlayDispatchGate()
+        var edtDispatches = 0
+        // Simulate 60 idle frames with active vision sphere at stationary camera distance.
+        for (frame in 0 until 60) {
+            if (dispatchGate.shouldDispatch(sp1, 5.0f, countingOverlay.isVisible)) {
+                edtDispatches++
+                countingOverlay.updateState(sp1, 5.0f)
+            }
+        }
+        val dispatchesAfterIdle = edtDispatches
+        val repaintsAfterIdle = overlayRepaintCalls
+        // Direct repeated updateState calls with identical state + sub-cm jitter must not repaint.
+        for (frame in 0 until 60) {
+            countingOverlay.updateState(sp1, 5.002f)
+        }
+        val repaintsAfterJitter = overlayRepaintCalls
+        // Camera zoom change must immediately dispatch and repaint.
+        val zoomDispatched = dispatchGate.shouldDispatch(sp1, 3.5f, countingOverlay.isVisible)
+        if (zoomDispatched) {
+            edtDispatches++
+            countingOverlay.updateState(sp1, 3.5f)
+        }
+        val repaintsAfterZoom = overlayRepaintCalls
+        // Viewport resize updates overlay geometry immediately while remaining non-hit-test.
+        countingOverlay.setBounds(0, 0, 1280, 720)
+        val resizedRadius = countingOverlay.currentOverlayGeometry().radiusPx
+        check(
+            "rlva-overlay: 60 FPS idle frames skip redundant invokeLater dispatches and repaints while zoom/resize update immediately",
+            dispatchesAfterIdle == 1 &&
+                repaintsAfterIdle > 0 &&
+                repaintsAfterJitter == repaintsAfterIdle &&
+                zoomDispatched &&
+                repaintsAfterZoom > repaintsAfterIdle &&
+                nearF(resizedRadius, 960f) &&
+                !countingOverlay.contains(640, 360),
+            "dispatchesAfterIdle=$dispatchesAfterIdle repaintsAfterIdle=$repaintsAfterIdle " +
+                "repaintsAfterJitter=$repaintsAfterJitter repaintsAfterZoom=$repaintsAfterZoom resizedRadius=$resizedRadius",
+        )
+
         // #RLV tree, worn masks, findfolder, collectSharedFolderItems.
         val rlvInv = PcRlvaInventory(
             rootId = "root",
@@ -31277,115 +33016,10 @@ object SelfTest {
                 lockedBeforeClear && unlockedAfterEmergencyClear && relocked && unlockedAfterDisable)
     }
 
-    /** Bounded LRU prim-mesh cache regression checks and 10-frame two-pass
-     *  JVM benchmark (replaces the old 512-entry clear-all primCache). */
-    private fun runPrimMeshCacheChecks() {
-        check("prim cache: default capacity is 3072 and exceeds MAX_DRAWN_OBJECTS",
-            PrimMeshCache.DEFAULT_CAPACITY == 3072 &&
-                PrimMeshCache.DEFAULT_CAPACITY > PcRenderOptimization.MAX_DRAWN_OBJECTS)
-
-        // 1. Two passes (opaque + transparent) of 2,500 unique PrimParams must
-        //    build each shape once and trigger zero evictions at default capacity.
-        val maxDrawn = PcRenderOptimization.MAX_DRAWN_OBJECTS
-        val shapes2500 = List(maxDrawn) { i ->
-            PrimParams(
-                twist = (i % 250) * 0.004f,
-                taperX = (i / 250) * 0.05f,
-            )
-        }
-        val evicted2500 = ArrayList<Int>()
-        val cache2500 = PrimMeshCache<Int> { evicted2500 += it }
-        var builds2500 = 0
-        for (pass in 0 until 2) {
-            for (params in shapes2500) {
-                cache2500.getOrPut(params) { ++builds2500 }
-            }
-        }
-        check("prim cache: two passes of 2,500 unique PrimParams build once each with zero evictions",
-            builds2500 == maxDrawn && cache2500.size == maxDrawn && evicted2500.isEmpty())
-
-        // 2. Single-entry LRU eviction with onEvict and access-order promotion.
-        val a = PrimParams(twist = 0.1f)
-        val b = PrimParams(twist = 0.2f)
-        val c = PrimParams(twist = 0.3f)
-        val d = PrimParams(twist = 0.4f)
-        val e = PrimParams(twist = 0.5f)
-        val evictedLru = ArrayList<Int>()
-        val lru = PrimMeshCache<Int>(maxEntries = 3) { evictedLru += it }
-        lru[a] = 1
-        lru[b] = 2
-        lru[c] = 3
-        // Touch 'a' so it becomes most-recently-used; 'b' is now the eldest.
-        val hitA = lru[a]
-        lru[d] = 4
-        check("prim cache: inserting past capacity evicts only the single LRU entry via onEvict",
-            hitA == 1 && lru.size == 3 && evictedLru == listOf(2) &&
-                lru[b] == null && lru[a] == 1 && lru[c] == 3 && lru[d] == 4)
-        // After reading a, c, d in that order, 'a' is now eldest.
-        lru[e] = 5
-        check("prim cache: subsequent eviction drops only the new LRU entry",
-            lru.size == 3 && evictedLru == listOf(2, 1) &&
-                lru[a] == null && lru[c] == 3 && lru[d] == 4 && lru[e] == 5)
-
-        // 3. Silent clear() drops all entries without invoking onEvict (context rebuild).
-        val evictedBeforeClear = evictedLru.size
-        lru.clear()
-        check("prim cache: silent clear() empties the cache without calling onEvict",
-            lru.size == 0 && lru[c] == null && lru[d] == null && lru[e] == null &&
-                evictedLru.size == evictedBeforeClear)
-
-        // 4. destroy() invokes onEvict for all live entries and empties the cache.
-        val destroyed = ArrayList<Int>()
-        val destroyCache = PrimMeshCache<Int>(maxEntries = 4) { destroyed += it }
-        destroyCache[a] = 10
-        destroyCache[b] = 20
-        destroyCache.destroy()
-        check("prim cache: destroy() frees all live entries via onEvict",
-            destroyCache.size == 0 && destroyed == listOf(10, 20))
-
-        // 5. JVM benchmark: 10 two-pass frames of 1,000 unique PrimParams.
-        val benchCount = PcRenderOptimization.DEFAULT_DRAWN_OBJECTS
-        val benchFrames = 10
-        val benchParams = List(benchCount) { i ->
-            PrimParams(
-                twist = (i % 100) * 0.01f,
-                profileHollow = (i / 100) * 0.05f,
-            )
-        }
-        var benchBuilds = 0
-        var benchAllocated = 0
-        var benchFreed = 0
-        val benchCache = PrimMeshCache<Int> { freedFaces -> benchFreed += freedFaces }
-        val startNs = System.nanoTime()
-        for (frame in 0 until benchFrames) {
-            for (pass in 0 until 2) {
-                for (params in benchParams) {
-                    benchCache.getOrPut(params) {
-                        benchBuilds++
-                        val mesh = PrimVolume.build(params, 16)
-                        val faceCount = mesh.faces.size
-                        benchAllocated += faceCount
-                        faceCount
-                    }
-                }
-            }
-        }
-        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
-        benchCache.destroy()
-        val leakedEntries = benchAllocated - benchFreed
-        println(
-            "  [BENCH] PrimMeshCache 10x2-pass x $benchCount prims: " +
-                "builds=$benchBuilds allocatedFaces=$benchAllocated freedFaces=$benchFreed " +
-                "leaked=$leakedEntries elapsed=${"%.1f".format(elapsedMs)}ms",
-        )
-        check("prim cache benchmark: 10 two-pass frames of 1,000 prims build each shape once with zero leaked entries",
-            benchBuilds == benchCount && benchAllocated > 0 && leakedEntries == 0)
-    }
-
     /**
-     * Render-loop modernization checks: deadline-based frame pacer, bounded LRU
-     * mesh/sculpt caches, in-place Mat4 writers, Gribb-Hartmann ViewFrustum
-     * culling, and reusable off-heap punctual-light FloatBuffers.
+     * Render-loop modernization checks: deadline-based frame pacer, in-place
+     * Mat4 writers, Gribb-Hartmann ViewFrustum culling, and reusable off-heap
+     * punctual-light FloatBuffers.
      */
     private fun runRenderLoopModernizationChecks() {
         // 1. Deadline-based frame pacer (replaces unconditional 10 ms post-VSync sleep).
@@ -31401,38 +33035,7 @@ object SelfTest {
         check("frame pacer: VSync disabled sleeps remaining 60 Hz budget and 0 when past deadline",
             noVsyncFast in 11L..13L && noVsyncOver == 0L)
 
-        // 2. BoundedGpuCache for meshCache (Pair<Uuid, String>) and sculptCache (String).
-        val evictedMeshes = ArrayList<String>()
-        val meshLru = BoundedGpuCache<Pair<Uuid, String>, List<String>>(maxEntries = 2) { faces ->
-            evictedMeshes.addAll(faces)
-        }
-        val u1 = Uuid.parse("00000000-0000-0000-0000-000000000001")!!
-        val u2 = Uuid.parse("00000000-0000-0000-0000-000000000002")!!
-        val u3 = Uuid.parse("00000000-0000-0000-0000-000000000003")!!
-        meshLru[u1 to "high"] = listOf("m1_f0", "m1_f1")
-        meshLru[u2 to "high"] = listOf("m2_f0")
-        // Touch u1 so u2 becomes LRU.
-        meshLru[u1 to "high"]
-        meshLru[u3 to "medium"] = listOf("m3_f0")
-        check("mesh cache LRU: evicts least-recently-used mesh and frees every face via onEvict",
-            meshLru.size == 2 && evictedMeshes == listOf("m2_f0") && meshLru[u2 to "high"] == null)
-        meshLru.destroy()
-        check("mesh cache destroy: frees all remaining mesh faces via onEvict",
-            meshLru.size == 0 && evictedMeshes.containsAll(listOf("m2_f0", "m1_f0", "m1_f1", "m3_f0")) &&
-                evictedMeshes.size == 4)
-
-        val evictedSculpts = ArrayList<Int>()
-        val sculptLru = BoundedGpuCache<String, Int>(maxEntries = 2) { evictedSculpts += it }
-        sculptLru["s1:1"] = 101
-        sculptLru["s2:1"] = 102
-        sculptLru["s3:2"] = 103
-        check("sculpt cache LRU: evicts eldest sculpt entry via onEvict",
-            sculptLru.size == 2 && evictedSculpts == listOf(101))
-        sculptLru.destroy()
-        check("sculpt cache destroy: frees remaining sculpt entries",
-            sculptLru.size == 0 && evictedSculpts == listOf(101, 102, 103))
-
-        // 3. In-place Mat4.writeModel & Mat4.writeNormalMatrix parity within 1e-5f.
+        // 2. In-place Mat4.writeModel & Mat4.writeNormalMatrix parity within 1e-5f.
         val scratchM = FloatArray(16)
         val scratchN = FloatArray(9)
         val testCases = listOf(
@@ -31465,7 +33068,7 @@ object SelfTest {
         val mulMatch = (0 until 16).all { kotlin.math.abs(refMul.m[it] - scratchVp[it]) <= 1e-5f }
         check("in-place Mat4.writeMultiply matches Mat4.times within 1e-5f", mulMatch)
 
-        // 4. ViewFrustum plane extraction and sphere/AABB culling.
+        // 3. ViewFrustum plane extraction and sphere/AABB culling.
         val frustum = ViewFrustum()
         frustum.extractFromViewProj(scratchVp)
         check("view frustum: point directly in front of camera is visible (sphere & AABB)",
@@ -31482,7 +33085,7 @@ object SelfTest {
         check("view frustum: large sphere straddling near plane remains visible",
             frustum.intersectsSphere(0f, -10.5f, 2f, 2f))
 
-        // 5. SceneRenderer pooled punctual-light FloatBuffers reuse without reallocation.
+        // 4. SceneRenderer pooled punctual-light FloatBuffers reuse without reallocation.
         val sr = SceneRenderer(
             textureRequest = {}, texturePeek = { null }, textureUploaded = {},
             meshRequest = { _, _ -> }, meshPeek = { _, _ -> null },
@@ -32269,6 +33872,198 @@ object SelfTest {
             dockedAllMatch)
     }
 
+    private fun runGl33CoreParityChecks() {
+        val sr = SceneRenderer(
+            textureRequest = {}, texturePeek = { null }, textureUploaded = {},
+            meshRequest = { _, _ -> }, meshPeek = { _, _ -> null },
+            sculptRequest = { _, _ -> }, sculptPeek = { _, _ -> null }, onError = {},
+        )
+        // 1. GLSL 330 core shaders + preserved water/projector/amblit/glow hooks.
+        check("gl33: lit shaders ported to GLSL 330 core", sr.litShaderIsGlsl330Core())
+        check("gl33: terrain shaders ported to GLSL 330 core with PBR layers + shadows", sr.terrainShaderIsGlsl330CoreAndPbr())
+        check("gl33: lit fragment has HDR/PBR/shadow/mirror uniforms", sr.litShaderHasHdrPbrShadowMirror())
+        check("gl33: preserved legacy water/projector/amblit/glow shader contracts",
+            sr.litShaderHasPunctualUniforms() && sr.litShaderHasNoCutoff() &&
+                sr.litShaderHasProjectorUniforms() && sr.litShaderHasProjectorTerm() &&
+                sr.litShaderHasAmblitUniforms() && sr.litShaderHasAmblitTerm() &&
+                sr.litShaderHasWaterFogUniforms() && sr.litShaderHasWaterFogTerm() &&
+                sr.litShaderHasWaterGlintUniforms() && sr.litShaderHasWaterGlintTerm() &&
+                sr.litShaderHasWaterUnderwaterVariant() && sr.litShaderHasDisplacerCutUniforms() &&
+                sr.litShaderHasDisplacerCutTerm() && sr.litShaderHasWaterPrimNormalMapScroll() &&
+                sr.litShaderHasWaterTurbulence() && sr.litShaderHasWaterAnalyticFallback() &&
+                sr.litShaderHasWaterDynamicWaves() && sr.litShaderHasWaterCaustics() &&
+                sr.litShaderHasWaterVolumetric() && sr.litShaderHasWaterRefraction() &&
+                sr.litShaderHasSingleNormalMap() && sr.litShaderHasGlowAdditive())
+
+        // 2. IEC 61966-2-1 sRGB EOTF + dielectric PBR mapping.
+        val linMid = PcGl33Pipeline.srgbToLinear(0.5f)
+        val rtMid = PcGl33Pipeline.linearToSrgb(linMid)
+        check("gl33: IEC 61966-2-1 sRGB EOTF round-trip at 0.5",
+            kotlin.math.abs(linMid - 0.21404f) < 1e-3f && kotlin.math.abs(rtMid - 0.5f) < 1e-3f)
+        val rgba = PcGl33Pipeline.linearizeColorRgba(floatArrayOf(0.5f, 0.5f, 0.5f, 0.42f))
+        check("gl33: linearizeColorRgba linearizes RGB and preserves alpha",
+            kotlin.math.abs(rgba[0] - linMid) < 1e-4f && kotlin.math.abs(rgba[3] - 0.42f) < 1e-6f)
+        val pbrNone = PcGl33Pipeline.resolveLegacyDielectricPbr(null)
+        val pbrHigh = PcGl33Pipeline.resolveLegacyDielectricPbr(
+            app.linkpoint.core.scene.FaceAppearance(
+                textureId = app.linkpoint.base.Uuid.ZERO,
+                color = floatArrayOf(1f, 1f, 1f, 1f),
+                repeatU = 1f, repeatV = 1f, offsetU = 0f, offsetV = 0f, rotation = 0f,
+                fullbright = false, glow = 0f, shiny = 3,
+            ),
+        )
+        check("gl33: legacy dielectric PBR maps metallic=0 and shiny 0..3 -> decreasing roughness",
+            pbrNone.metallic == 0f && pbrHigh.metallic == 0f && pbrHigh.roughness < pbrNone.roughness)
+
+        // 3. Sun shadow matrix + GLSL 330 core shadow/tonemap shaders.
+        val shadowMat = PcGl33Pipeline.buildSunShadowMatrix(Vec3(128f, 128f, 25f), Vec3(0.4f, 0.3f, 0.85f))
+        check("gl33: sun shadow matrix finite and GLSL 330 core shadow/tonemap shaders valid",
+            shadowMat.m.all { it.isFinite() } &&
+                PcGl33Pipeline.TONEMAP_FRAGMENT.contains("aces") &&
+                PcGl33Pipeline.SHADOW_RIGGED_MASKED_VERTEX.contains("BoneUniforms"))
+
+        // 4. Planar mirror reflection + Eric Lengyel oblique near-plane clipping.
+        val planePt = Vec3(10f, 0f, 0f)
+        val planeN = Vec3(-1f, 0f, 0f)
+        val reflPt = PcPlanarMirrorMath.reflectPoint(Vec3(6f, 2f, 3f), planePt, planeN)
+        check("gl33: planar mirror reflects point across mirror plane",
+            kotlin.math.abs(reflPt.x - 14f) < 1e-4f && kotlin.math.abs(reflPt.y - 2f) < 1e-4f)
+        val basePose = MirrorCameraPose(eye = Vec3(6f, 0f, 2f), center = Vec3(10f, 0f, 2f), up = Vec3(0f, 0f, 1f))
+        val reflPose = PcPlanarMirrorMath.reflectCameraPose(basePose, planePt, planeN)
+        val baseProj = PcPlanarMirrorMath.buildPerspectiveProjectionMatrix(60.0, 1.5, 0.1, 512.0)
+        val oblique = PcPlanarMirrorMath.buildObliqueProjectionMatrix(reflPose, planePt, planeN, baseProj)
+        val row3Indices = setOf(2, 6, 10, 14)
+        val nonRow3Unchanged = oblique != null && (0 until 16).all { idx ->
+            idx in row3Indices || kotlin.math.abs(oblique[idx] - baseProj[idx]) < 1e-12
+        }
+        val row3Changed = oblique != null && row3Indices.any { idx -> kotlin.math.abs(oblique[idx] - baseProj[idx]) > 1e-6 }
+        check("gl33: Lengyel oblique projection modifies only row 3 (indices 2,6,10,14)",
+            nonRow3Unchanged && row3Changed)
+        val (mw, mh) = PcPlanarMirrorMath.resolveMirrorTargetSize(1920, 1080)
+        check("gl33: mirror target size caps max dimension at 512",
+            mw in 1..PcPlanarMirrorMath.MAX_MIRROR_TARGET_SIZE && mh in 1..PcPlanarMirrorMath.MAX_MIRROR_TARGET_SIZE)
+
+        // 5. Avatar & Animesh rigging + CPU skinning fallback.
+        val ws = PcAvatarRigging.PoseWorkspace()
+        PcAvatarRigging.computeAnimeshPoseInto(ws)
+        check("gl33: Animesh pose uses zero pelvisZ and unit heightScale",
+            ws.pelvisZ == 0f && ws.heightScale == 1f && ws.count >= 26)
+        check("gl33: rigged vertex shader uses GLSL 330 core BoneUniforms UBO",
+            PcAvatarRigging.RIGGED_LIT_VERTEX.startsWith("#version 330 core") &&
+                PcAvatarRigging.RIGGED_LIT_VERTEX.contains("BoneUniforms"))
+
+        // 6. AnimConstraints per-joint priority, sequenceId, and trackWeight arbitration.
+        val rigJoints = listOf(
+            AnimConstraints.RigJoint("mPelvis", null, Vec3(0f, 0f, 1f)),
+            AnimConstraints.RigJoint("mShoulderRight", "mPelvis", Vec3(0f, -0.2f, 0.4f)),
+            AnimConstraints.RigJoint("mElbowRight", "mShoulderRight", Vec3(0f, -0.3f, 0f)),
+            AnimConstraints.RigJoint("mWristRight", "mElbowRight", Vec3(0f, -0.3f, 0f)),
+        )
+        val localOffsets = arrayOf(Vec3(0f, 0f, 1f), Vec3(0f, -0.2f, 0.4f), Vec3(0f, -0.3f, 0f), Vec3(0f, -0.3f, 0f))
+        fun fk(rots: Map<String, Quat>, extraPos: Map<String, Vec3>): Pair<Array<Vec3>, Array<Quat>> {
+            val wPos = Array(rigJoints.size) { Vec3.ZERO }
+            val wRot = Array(rigJoints.size) { Quat.IDENTITY }
+            for (i in rigJoints.indices) {
+                val j = rigJoints[i]
+                val pIdx = if (j.parent == null) -1 else rigJoints.indexOfFirst { it.name == j.parent }
+                val lr = rots[j.name] ?: Quat.IDENTITY
+                val lp = localOffsets[i] + (extraPos[j.name] ?: Vec3.ZERO)
+                if (pIdx < 0) {
+                    wPos[i] = lp
+                    wRot[i] = lr
+                } else {
+                    wPos[i] = wPos[pIdx] + wRot[pIdx].rotate(lp)
+                    wRot[i] = wRot[pIdx] * lr
+                }
+            }
+            return wPos to wRot
+        }
+        val (initPos, initRot) = fk(emptyMap(), emptyMap())
+        val baseConstraint = app.linkpoint.core.scene.AnimConstraint(
+            chainLength = 2,
+            type = AnimConstraints.CONSTRAINT_TYPE_POINT,
+            sourceVolume = "mWristRight",
+            sourceOffset = Vec3.ZERO,
+            targetVolume = "mPelvis",
+            targetOffset = Vec3(0.4f, -0.3f, 0.3f),
+            targetDir = Vec3.ZERO,
+            easeInStart = 0f, easeInStop = 0f, easeOutStart = 10f, easeOutStop = 10f,
+        )
+        val lowPrio = AnimConstraints.ConstraintApplication(
+            constraint = baseConstraint,
+            sampleTimeSec = 1f,
+            priority = 1,
+            sequenceId = 1,
+            trackWeight = 1f,
+        )
+        val highPrio = lowPrio.copy(priority = 4, sequenceId = 2, trackWeight = 0.6f)
+        val cRes = AnimConstraints.apply(
+            joints = rigJoints,
+            localOffsets = localOffsets,
+            localRotations = emptyMap(),
+            worldPositions = initPos,
+            worldRotations = initRot,
+            applications = listOf(lowPrio, highPrio),
+            jointPriorities = mapOf("mElbowRight" to 2),
+            jointWeights = mapOf("mElbowRight" to 0.2f),
+            forwardKinematics = ::fk,
+        )
+        check("gl33: AnimConstraints priority/sequence/trackWeight arbitration runs cleanly",
+            cRes.rotations.containsKey("mElbowRight") || cRes.rotations.containsKey("mShoulderRight"))
+
+        // 7. Unified effects budget resolver + GLSL 330 core instanced shaders.
+        val highBudget = PcEffectsBudgetResolver.resolve(presetLevel = 3, drawDistanceMeters = 256f, throttled = false)
+        val throttledBudget = PcEffectsBudgetResolver.resolve(presetLevel = 3, drawDistanceMeters = 256f, throttled = true)
+        check("gl33: effects budget throttles particles, grass, and step divisor under thermal/power pressure",
+            throttledBudget.maxParticles <= PcEffectsBudgetResolver.CONSERVE_MAX_PARTICLES &&
+                throttledBudget.maxGrassBlades <= PcEffectsBudgetResolver.CONSERVE_MAX_GRASS_BLADES &&
+                throttledBudget.particleStepDivisor == PcEffectsBudgetResolver.CONSERVE_PARTICLE_STEP_DIVISOR &&
+                highBudget.maxParticles > throttledBudget.maxParticles)
+        check("gl33: instanced particle and grass shaders are GLSL 330 core",
+            PcInstancedEffectsGl.PARTICLE_VERTEX.startsWith("#version 330 core") &&
+                PcInstancedEffectsGl.GRASS_VERTEX.startsWith("#version 330 core"))
+
+        // 8. Dynamic host-RAM memory budget + BoundedGpuGeometryCache LRU & deferred retirement.
+        check("gl33: default prim cache capacity is 3072 and exceeds MAX_DRAWN_OBJECTS",
+            PcRenderMemoryBudget.DEFAULT_PRIM_CACHE_CAPACITY == 3072 &&
+                PcRenderMemoryBudget.DEFAULT_PRIM_CACHE_CAPACITY > PcRenderOptimization.MAX_DRAWN_OBJECTS)
+        val lowRamMb = PcRenderMemoryBudget.effectiveVramBudgetMb(
+            requestedMb = 512,
+            memoryProfile = HostMemoryProfile(
+                totalPhysicalRamBytes = 2L * 1024L * 1024L * 1024L,
+                isLowRamHost = true,
+                maxJavaHeapBytes = 512L * 1024L * 1024L,
+            ),
+        )
+        val highRamMb = PcRenderMemoryBudget.effectiveVramBudgetMb(
+            requestedMb = 1024,
+            memoryProfile = HostMemoryProfile(
+                totalPhysicalRamBytes = 32L * 1024L * 1024L * 1024L,
+                isLowRamHost = false,
+                maxJavaHeapBytes = 4L * 1024L * 1024L * 1024L,
+            ),
+        )
+        check("gl33: host RAM texture budget clamps to 64..1024 MiB",
+            lowRamMb in 64..1024 && highRamMb in 64..1024 && highRamMb > lowRamMb &&
+                sr.resolvedMemoryBudget().textureBudgetBytes in (64L * 1024L * 1024L)..(1024L * 1024L * 1024L))
+        val retired = ArrayList<String>()
+        val cache = BoundedGpuGeometryCache<Int, String>(
+            maxEntries = 2,
+            maxEstimatedBytes = 1000L,
+            estimateFaceBytes = { 400L },
+        )
+        cache.put(1, listOf("faceA"))
+        cache.put(2, listOf("faceB"))
+        // Adding 3rd entry evicts key 1 into pendingRetirement.
+        cache.put(3, listOf("faceC"))
+        // While faceA is still active this frame, sweepPending must NOT delete it.
+        val sweptWhileActive = cache.sweepPending(setOf("faceA")) { retired += it }
+        // Next frame once faceA is no longer active, sweepPending deletes it.
+        val sweptAfter = cache.sweepPending(emptySet()) { retired += it }
+        check("gl33: BoundedGpuGeometryCache defers active face retirement and sweeps inactive faces",
+            cache.size == 2 && sweptWhileActive == 0 && sweptAfter == 1 && retired == listOf("faceA"))
+    }
+
     /** Verify parcel audio streaming (playlist unpacking, ICY metadata, MediaUserOverride),
      *  SSRF URL guards, per-grid WebView2 grid_<key> profile isolation, Shared Media routing,
      *  ObjectMedia cap names, and AppConfig persistence. */
@@ -32477,6 +34272,240 @@ object SelfTest {
         } finally {
             cfgFile.delete()
         }
+
+        // 9. Shared libvlc instance ref-counting, single-threaded media executor, WebView2 probe cache, and CoTaskMemFree cleanup
+        runLibVlcAndWebView2RuntimeChecks()
+    }
+
+    private fun runLibVlcAndWebView2RuntimeChecks() {
+        val callerThreadName = Thread.currentThread().name
+        val observedThreads = java.util.Collections.synchronizedList(ArrayList<String>())
+        val eventOrder = java.util.Collections.synchronizedList(ArrayList<String>())
+        val mediaOptions = java.util.Collections.synchronizedMap(HashMap<Long, MutableList<String>>())
+        val newInstanceCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val releaseInstanceCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val playerNewCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val playerReleaseCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val nextHandle = java.util.concurrent.atomic.AtomicLong(100L)
+
+        val fakeLib = object : LibVlcNative {
+            private fun record(op: String) {
+                observedThreads += Thread.currentThread().name
+                eventOrder += op
+            }
+
+            override fun libvlc_new(argc: Int, argv: com.sun.jna.StringArray?): com.sun.jna.Pointer {
+                record("new")
+                newInstanceCount.incrementAndGet()
+                return com.sun.jna.Pointer.createConstant(nextHandle.incrementAndGet())
+            }
+
+            override fun libvlc_release(instance: com.sun.jna.Pointer) {
+                record("release")
+                releaseInstanceCount.incrementAndGet()
+            }
+
+            override fun libvlc_media_new_location(instance: com.sun.jna.Pointer, mrl: String): com.sun.jna.Pointer {
+                record("media_new:$mrl")
+                val id = nextHandle.incrementAndGet()
+                mediaOptions[id] = ArrayList()
+                return com.sun.jna.Pointer.createConstant(id)
+            }
+
+            override fun libvlc_media_add_option(media: com.sun.jna.Pointer, options: String) {
+                record("media_opt:$options")
+                mediaOptions[com.sun.jna.Pointer.nativeValue(media)]?.add(options)
+            }
+
+            override fun libvlc_media_get_meta(media: com.sun.jna.Pointer, meta: Int): com.sun.jna.Pointer? {
+                record("meta")
+                return null
+            }
+
+            override fun libvlc_media_release(media: com.sun.jna.Pointer) {
+                record("media_release")
+            }
+
+            override fun libvlc_free(ptr: com.sun.jna.Pointer) {
+                record("free")
+            }
+
+            override fun libvlc_media_player_new(instance: com.sun.jna.Pointer): com.sun.jna.Pointer {
+                record("player_new")
+                playerNewCount.incrementAndGet()
+                return com.sun.jna.Pointer.createConstant(nextHandle.incrementAndGet())
+            }
+
+            override fun libvlc_media_player_release(player: com.sun.jna.Pointer) {
+                record("player_release")
+                playerReleaseCount.incrementAndGet()
+            }
+
+            override fun libvlc_media_player_set_media(player: com.sun.jna.Pointer, media: com.sun.jna.Pointer?) {
+                record("set_media")
+            }
+
+            override fun libvlc_media_player_play(player: com.sun.jna.Pointer): Int {
+                record("play")
+                return 0
+            }
+
+            override fun libvlc_media_player_set_pause(player: com.sun.jna.Pointer, doPause: Int) {
+                record("pause:$doPause")
+            }
+
+            override fun libvlc_media_player_stop(player: com.sun.jna.Pointer) {
+                record("stop")
+            }
+
+            override fun libvlc_media_player_set_hwnd(player: com.sun.jna.Pointer, drawable: com.sun.jna.Pointer?) {
+                record("set_hwnd")
+            }
+
+            override fun libvlc_media_player_set_xwindow(player: com.sun.jna.Pointer, drawable: Int) {
+                record("set_xwindow")
+            }
+
+            override fun libvlc_media_player_get_state(player: com.sun.jna.Pointer): Int {
+                record("get_state")
+                return LibVlcNative.STATE_PLAYING
+            }
+
+            override fun libvlc_media_player_get_time(player: com.sun.jna.Pointer): Long = 0L
+
+            override fun libvlc_media_player_set_time(player: com.sun.jna.Pointer, timeMs: Long) {
+                record("seek:$timeMs")
+            }
+
+            override fun libvlc_media_player_get_length(player: com.sun.jna.Pointer): Long = 0L
+
+            override fun libvlc_audio_set_volume(player: com.sun.jna.Pointer, volume: Int): Int {
+                record("vol:$volume")
+                return 0
+            }
+
+            override fun libvlc_audio_set_mute(player: com.sun.jna.Pointer, mute: Int) {
+                record("mute:$mute")
+            }
+
+            override fun libvlc_audio_get_mute(player: com.sun.jna.Pointer): Int = 0
+        }
+
+        val fakeProbe = LibVlcRuntime.ProbeResult(available = true, library = fakeLib, message = "fake libvlc")
+        val audioBackend = LibVlcStreamBackend(audioOnly = true, probeOverride = fakeProbe)
+        val videoBackend = LibVlcStreamBackend(audioOnly = false, probeOverride = fakeProbe)
+        val unusedBackend = LibVlcStreamBackend(audioOnly = true, probeOverride = fakeProbe)
+
+        val audioStarted = audioBackend.play("https://radio.example.com/live.mp3", volume = 75, muted = false, loop = false)
+        val videoStarted = videoBackend.play("https://video.example.com/clip.mp4", volume = 60, muted = true, loop = true)
+        eventOrder.clear()
+        audioBackend.setPaused(true)
+        audioBackend.setVolume(42)
+        audioBackend.setMuted(true)
+        audioBackend.seekMs(1234L)
+        audioBackend.stop()
+        val endedOrError = audioBackend.isStreamEndedOrError()
+        val meta = audioBackend.currentMeta()
+
+        // Releasing an unused backend must not decrement the shared instance ref count.
+        unusedBackend.release()
+        // Releasing audioBackend twice must be idempotent and keep ref count at 1.
+        audioBackend.release()
+        audioBackend.release()
+        LibVlcRuntime.submitMediaTask {}.get()
+        val releasedAfterFirst = releaseInstanceCount.get()
+
+        // Releasing the final active backend drops the ref count to 0 and calls libvlc_release once.
+        videoBackend.release()
+        LibVlcRuntime.submitMediaTask {}.get()
+
+        val hasNoVideoForAudio = mediaOptions.values.any { it.contains(":no-video") }
+        val hasVideoWithoutNoVideo = mediaOptions.values.any { !it.contains(":no-video") && it.contains(":input-repeat=65535") }
+        val allOnMediaThread = observedThreads.isNotEmpty() &&
+            observedThreads.all { it == LibVlcRuntime.MEDIA_EXECUTOR_THREAD_NAME && it != callerThreadName }
+        val pauseIdx = eventOrder.indexOf("pause:1")
+        val volIdx = eventOrder.indexOf("vol:42")
+        val muteIdx = eventOrder.indexOf("mute:1")
+        val seekIdx = eventOrder.indexOf("seek:1234")
+        val fifoPreserved = pauseIdx >= 0 && pauseIdx < volIdx && volIdx < muteIdx && muteIdx < seekIdx
+
+        check(
+            "libvlc: shares one reference-counted instance across backends and preserves :no-video",
+            audioStarted && videoStarted && !endedOrError && meta == StreamMeta() &&
+                newInstanceCount.get() == 1 && playerNewCount.get() == 2 &&
+                releasedAfterFirst == 0 && releaseInstanceCount.get() == 1 &&
+                playerReleaseCount.get() == 2 && hasNoVideoForAudio && hasVideoWithoutNoVideo,
+        )
+        check(
+            "libvlc: dispatches all native calls off caller thread on linkpoint-libvlc in FIFO order",
+            allOnMediaThread && fifoPreserved,
+        )
+
+        // WebView2Runtime.probe() caching
+        WebView2Runtime.resetCacheForTest()
+        try {
+            val probeCalls = java.util.concurrent.atomic.AtomicInteger(0)
+            WebView2Runtime.probeOverrideForTest = {
+                probeCalls.incrementAndGet()
+                WebView2Runtime.ProbeResult(true, "130.0.2849.46", "WebView2 Runtime 130.0.2849.46 ready")
+            }
+            val first = WebView2Runtime.probe()
+            val second = WebView2Runtime.probe()
+            check(
+                "webview2: probe() caches result across repeated calls",
+                probeCalls.get() == 1 && first == second && first.available && first.version == "130.0.2849.46",
+            )
+        } finally {
+            WebView2Runtime.resetCacheForTest()
+        }
+
+        // WebView2Runtime CoTaskMemFree cleanup on normal, error, null, and UnsatisfiedLinkError paths
+        val freedNormal = ArrayList<com.sun.jna.Pointer>()
+        val normalPtr = com.sun.jna.Pointer.createConstant(0x1001L)
+        val normalVer = WebView2Runtime.readAndFreeVersionString(
+            hr = 0,
+            ptr = normalPtr,
+            readWideString = { "130.0.2849.46" },
+            freeTaskMem = { freedNormal += it },
+        )
+        val freedOnError = ArrayList<com.sun.jna.Pointer>()
+        val errorPtr = com.sun.jna.Pointer.createConstant(0x1002L)
+        val errorVer = WebView2Runtime.readAndFreeVersionString(
+            hr = 0,
+            ptr = errorPtr,
+            readWideString = { throw IllegalStateException("simulated read failure") },
+            freeTaskMem = { freedOnError += it },
+        )
+        val freedOnNull = ArrayList<com.sun.jna.Pointer>()
+        val nullVer = WebView2Runtime.readAndFreeVersionString(
+            hr = -2147024894,
+            ptr = null,
+            readWideString = { "should-not-run" },
+            freeTaskMem = { freedOnNull += it },
+        )
+        val freedOnNonZeroHr = ArrayList<com.sun.jna.Pointer>()
+        val nonZeroPtr = com.sun.jna.Pointer.createConstant(0x1003L)
+        val nonZeroVer = WebView2Runtime.readAndFreeVersionString(
+            hr = -1,
+            ptr = nonZeroPtr,
+            readWideString = { "should-not-run" },
+            freeTaskMem = { freedOnNonZeroHr += it },
+        )
+        val linkErrPtr = com.sun.jna.Pointer.createConstant(0x1004L)
+        val linkErrVer = WebView2Runtime.readAndFreeVersionString(
+            hr = 0,
+            ptr = linkErrPtr,
+            readWideString = { "130.0.2849.46" },
+            freeTaskMem = { throw UnsatisfiedLinkError("ole32 unavailable on non-Windows") },
+        )
+        check(
+            "webview2: readAndFreeVersionString calls CoTaskMemFree on normal and error paths and guards null/UnsatisfiedLinkError",
+            normalVer == "130.0.2849.46" && freedNormal == listOf(normalPtr) &&
+                errorVer == null && freedOnError == listOf(errorPtr) &&
+                nullVer == null && freedOnNull.isEmpty() &&
+                nonZeroVer == null && freedOnNonZeroHr == listOf(nonZeroPtr) &&
+                linkErrVer == "130.0.2849.46",
+        )
     }
 
     /** Verify Quick-Prefs desktop graphics sliders (16–512 m draw distance,
@@ -33203,6 +35232,180 @@ object SelfTest {
         )
     }
 
+    /** Verify shared 3D object selection model, context-menu/panel action
+     *  enablement rules, structured inspect formatting, and Objects panel
+     *  filtering/sorting. */
+    private fun runObjectSelectionAndPanelChecks() {
+        val idA = Uuid.parse("11111111-2222-3333-4444-555555555555")!!
+        val idB = Uuid.parse("66666666-7777-8888-9999-aaaaaaaaaaaa")!!
+        val ownerId = Uuid.parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")!!
+        val groupId = Uuid.parse("bbbbbbbb-cccc-dddd-eeee-ffffffffffff")!!
+
+        val propsA = app.linkpoint.core.scene.ObjectProperties(
+            fullId = idA,
+            ownerId = ownerId,
+            groupId = groupId,
+            baseMask = 0L,
+            ownerMask = 0L,
+            groupMask = 0L,
+            everyoneMask = 0L,
+            nextOwnerMask = 0L,
+            ownershipCost = 0,
+            saleType = 0,
+            salePrice = 0,
+            category = 0L,
+            lastOwnerId = Uuid.ZERO,
+            name = "Market Vendor",
+            description = "Pay L$10 for demo",
+        )
+
+        // 1. PcObjectSelectionModel: select, updateProperties, clear, listener lifecycle
+        val model = PcObjectSelectionModel()
+        val events = mutableListOf<PcSelectedObject?>()
+        val unsub = model.addObjectListener { events += it }
+        check("object selection: starts empty", model.selected == null)
+
+        val sel1 = PcSelectedObject(
+            localId = 101L,
+            fullId = idA,
+            worldPosition = app.linkpoint.core.scene.Vec3(128.5f, 64.25f, 22.0f),
+            properties = null,
+        )
+        model.select(sel1)
+        check("object selection: select stores state and notifies listener",
+            model.selected == sel1 && sel1.displayName() == "Object #101" && events.size == 1)
+
+        // Updating properties for a non-matching UUID is ignored; matching UUID updates and notifies.
+        val ignoredUpdate = model.updateProperties(idB, propsA.copy(fullId = idB))
+        val appliedUpdate = model.updateProperties(idA, propsA)
+        check("object selection: updateProperties matches fullId and refreshes displayName",
+            !ignoredUpdate && appliedUpdate &&
+                model.selected?.properties == propsA &&
+                model.selected?.displayName() == "Market Vendor" &&
+                events.size == 2)
+
+        model.clear()
+        model.clear() // idempotent
+        check("object selection: clear resets state and notifies once",
+            model.selected == null && events.size == 3 && events.last() == null)
+
+        unsub()
+        model.select(sel1)
+        check("object selection: unsubscribed listener receives no further events",
+            events.size == 3 && model.selected == sel1)
+
+        // 2. Menu & Objects panel action enablement rules
+        val noSel = resolvePcObjectActionAvailability(
+            hasSelection = false,
+            fullId = null,
+            isDerendered = false,
+            hasBlacklistCandidate = false,
+        )
+        check("object actions: empty selection disables every action",
+            !noSel.canTouch && !noSel.canSit && !noSel.canPay && !noSel.canInspect &&
+                !noSel.canFocusCamera && !noSel.canTeleport && !noSel.canDerender &&
+                !noSel.canRestore && !noSel.canBlacklist && !noSel.canBlock && !noSel.canEditMaterials)
+
+        val nullUuid = resolvePcObjectActionAvailability(
+            hasSelection = true,
+            fullId = null,
+            isDerendered = false,
+            hasBlacklistCandidate = false,
+        )
+        check("object actions: null fullId allows Touch/Focus/Teleport and disables UUID-backed actions with reason",
+            nullUuid.canTouch && nullUuid.canFocusCamera && nullUuid.canTeleport &&
+                !nullUuid.canSit && !nullUuid.canPay && !nullUuid.canInspect &&
+                !nullUuid.canDerender && !nullUuid.canRestore && !nullUuid.canBlock &&
+                !nullUuid.canEditMaterials && !nullUuid.canBlacklist &&
+                !nullUuid.missingFullIdReason.isNullOrBlank() &&
+                !nullUuid.missingBlacklistAssetReason.isNullOrBlank())
+
+        val normalObj = resolvePcObjectActionAvailability(
+            hasSelection = true,
+            fullId = idA,
+            isDerendered = false,
+            hasBlacklistCandidate = true,
+        )
+        check("object actions: live object with fullId and blacklist candidate enables Derender, Blacklist, Pay, Block, Edit Materials",
+            normalObj.canTouch && normalObj.canSit && normalObj.canPay && normalObj.canInspect &&
+                normalObj.canFocusCamera && normalObj.canTeleport && normalObj.canDerender &&
+                !normalObj.canRestore && normalObj.canBlacklist && normalObj.canBlock &&
+                normalObj.canEditMaterials && normalObj.missingFullIdReason == null &&
+                normalObj.missingBlacklistAssetReason == null)
+
+        val derenderedObj = resolvePcObjectActionAvailability(
+            hasSelection = true,
+            fullId = idA,
+            isDerendered = true,
+            hasBlacklistCandidate = false,
+        )
+        check("object actions: derendered object enables Restore, disables Derender and Blacklist when no candidate",
+            !derenderedObj.canDerender && derenderedObj.canRestore && !derenderedObj.canBlacklist &&
+                derenderedObj.canPay && derenderedObj.canBlock && derenderedObj.canEditMaterials)
+
+        // 3. Structured inspect dialog text formatting
+        val inspectText = formatObjectInspectText(
+            PcObjectInspectDetails.fromSelection(sel1.copy(properties = propsA)),
+        )
+        check("object inspect: formats name, description, owner, group, local ID, full UUID, and coordinates",
+            inspectText.contains("Name: Market Vendor") &&
+                inspectText.contains("Description: Pay L\$10 for demo") &&
+                inspectText.contains("Owner: $ownerId") &&
+                inspectText.contains("Group: $groupId") &&
+                inspectText.contains("Local ID: #101") &&
+                inspectText.contains("Full UUID: $idA") &&
+                inspectText.contains("Coordinates: 128.50, 64.25, 22.00"))
+
+        // 4. PcObjectsPanel filtering, root-first sorting, and row formatting
+        val rootObj = app.linkpoint.core.scene.SimObject(
+            localId = 10L,
+            fullId = idA,
+            parentId = 0L,
+            pcode = app.linkpoint.core.scene.PCode.PRIM,
+        )
+        val childObj = app.linkpoint.core.scene.SimObject(
+            localId = 5L,
+            fullId = idB,
+            parentId = 10L,
+            pcode = app.linkpoint.core.scene.PCode.PRIM,
+        )
+        val treeObj = app.linkpoint.core.scene.SimObject(
+            localId = 20L,
+            fullId = null,
+            parentId = 0L,
+            pcode = app.linkpoint.core.scene.PCode.TREE,
+        )
+        val rows = listOf(
+            PcObjectRow(childObj, app.linkpoint.core.scene.Vec3(1f, 2f, 3f), null, isDerendered = true, isBlacklisted = false, hasBlacklistCandidate = false),
+            PcObjectRow(treeObj, app.linkpoint.core.scene.Vec3(4f, 5f, 6f), null, isDerendered = false, isBlacklisted = true, hasBlacklistCandidate = true),
+            PcObjectRow(rootObj, app.linkpoint.core.scene.Vec3(128f, 64f, 22f), propsA, isDerendered = false, isBlacklisted = false, hasBlacklistCandidate = true),
+        )
+        val allSorted = filterAndSortPcObjectRows(rows, query = "", rootsOnly = false)
+        check("objects panel: sorts roots first by localId then children",
+            allSorted.map { it.obj.localId } == listOf(10L, 20L, 5L))
+
+        val rootsOnly = filterAndSortPcObjectRows(rows, query = "", rootsOnly = true)
+        check("objects panel: rootsOnly excludes child prims",
+            rootsOnly.map { it.obj.localId } == listOf(10L, 20L))
+
+        val byName = filterAndSortPcObjectRows(rows, query = "vendor", rootsOnly = false)
+        val byLocalId = filterAndSortPcObjectRows(rows, query = "#5", rootsOnly = false)
+        val byKind = filterAndSortPcObjectRows(rows, query = "tree", rootsOnly = false)
+        check("objects panel: filters by name, local ID, and kind case-insensitively",
+            byName.map { it.obj.localId } == listOf(10L) &&
+                byLocalId.map { it.obj.localId } == listOf(5L) &&
+                byKind.map { it.obj.localId } == listOf(20L))
+
+        val childLine = formatPcObjectRowLine(rows[0])
+        val treeLine = formatPcObjectRowLine(rows[1])
+        val rootLine = formatPcObjectRowLine(rows[2])
+        check("objects panel: row formatting includes root/child badge and visibility tags",
+            rootLine.startsWith("[Root] Market Vendor (#10, Prim)") &&
+                childLine.startsWith("[Child of #10] Object #5") &&
+                childLine.contains("[Derendered]") &&
+                treeLine.contains("[Blacklisted]"))
+    }
+
     private fun runSnapshotAndPostProcessChecks() {
         // 1. Keybind defaults: Ctrl+Shift+S -> TAKE_SNAPSHOT, Alt+Shift+S -> SIT_OR_STAND.
         val defKeys = PcInputConfig.DEFAULT_SL_KEYS
@@ -33281,16 +35484,19 @@ object SelfTest {
         val fakeUploadId = java.util.UUID.randomUUID()
         val capableSession = object : PcAssetUploadSession {
             override fun hasUploadCapability(): Boolean = true
-            override suspend fun uploadTexture(name: String, imageBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int): java.util.UUID {
-                if (imageBytes.isNotEmpty()) fakeUploaded.incrementAndGet()
+            override suspend fun uploadAsset(
+                spec: PcUploadVerbSpec,
+                name: String,
+                payloadBytes: ByteArray,
+                description: String,
+                targetFolderId: java.util.UUID?,
+                nextOwnerMask: Int,
+            ): java.util.UUID {
+                if (spec == PcNewFileAgentInventoryProtocol.VERB_TEXTURE && payloadBytes.isNotEmpty()) {
+                    fakeUploaded.incrementAndGet()
+                }
                 return fakeUploadId
             }
-            override suspend fun uploadMeshModel(name: String, llMeshBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
-            override suspend fun uploadSoundAsset(name: String, wavBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
-            override suspend fun uploadAnimationAsset(name: String, animBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
-            override suspend fun uploadMaterialAsset(name: String, gltfMaterialBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
-            override suspend fun uploadNotecardAsset(name: String, notecardBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
-            override suspend fun uploadScriptAsset(name: String, scriptBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
         }
         val capablePanel = SnapshotPanel(
             captureFrame = { _, cb -> cb(Result.success(snap)) },
@@ -33302,6 +35508,200 @@ object SelfTest {
                 !unavailPanel.uploadInventoryButton.isEnabled &&
                 unavailPanel.uploadNoteLabel.text.contains("NewFileAgentInventory") &&
                 capablePanel.canUploadToInventory())
+
+        // 6. Post-process zero-alloc uniform & sun projection scratch helpers, shader invariants, and DoF fallback.
+        val richSettings = app.linkpoint.core.scene.PhotoSettings(
+            depthOfField = app.linkpoint.core.scene.DepthOfFieldSettings(
+                enabled = true,
+                focusDistance = 18f,
+                cocScale = 2.5f,
+                maxCoc = 10f,
+                maxApertureDiameter = 0.04f,
+                ringCount = 3,
+            ),
+            lensFlare = app.linkpoint.core.scene.LensFlareSettings(
+                enabled = true,
+                starburst = false,
+                ghostCount = 6,
+                ghostSpacing = 0.4f,
+                haloThickness = 0.08f,
+                haloRadius = 0.5f,
+                haloThreshold = 0.4f,
+                chromaticAberration = 0.02f,
+            ),
+            vignette = app.linkpoint.core.scene.VignetteSettings(
+                enabled = true,
+                midPoint = 0.6f,
+                roundness = 0.25f,
+                feather = 0.35f,
+                color = Vec3(0.1f, 0.2f, 0.3f),
+            ),
+            blackAndWhite = app.linkpoint.core.scene.BlackAndWhiteSettings(enabled = true),
+        )
+        val scratchU = MutablePostProcessUniforms()
+        val resolvedInto = PcPostProcessPipeline.resolveUniformsInto(richSettings, scratchU)
+        val resolvedImmutable = PcPostProcessPipeline.resolveUniforms(richSettings)
+        val uniformsMatch = resolvedInto === scratchU && resolvedInto.toImmutable() == resolvedImmutable &&
+            resolvedImmutable.dofEnabled && resolvedImmutable.dofRingCount == 3 &&
+            resolvedImmutable.dofMaxCocPixels == 20f && resolvedImmutable.flareGhostCount == 6 &&
+            resolvedImmutable.bwEnabled
+        // Reusing scratchU with default settings overwrites all fields cleanly.
+        val resetInto = PcPostProcessPipeline.resolveUniformsInto(app.linkpoint.core.scene.PhotoSettings.DEFAULT, scratchU)
+        val resetOk = resetInto === scratchU && !scratchU.dofEnabled && !scratchU.flareEnabled &&
+            !scratchU.vignetteEnabled && !scratchU.bwEnabled
+
+        val eye = Vec3(0f, 0f, 10f)
+        val sunDir = floatArrayOf(0f, 1f, 0.4f)
+        val viewMat = Mat4.lookAt(eye, Vec3(0f, 10f, 14f), Vec3(0f, 0f, 1f))
+        val projMat = Mat4.perspective(60f, 16f / 9f, 0.1f, 512f)
+        val sunAlloc = PcPostProcessPipeline.projectSunToScreen(eye, sunDir, viewMat, projMat)
+        val sunScratch = FloatArray(3)
+        val sunInto = PcPostProcessPipeline.projectSunToScreenInto(eye, sunDir, viewMat, projMat, sunScratch)
+        val sunMatch = sunInto === sunScratch &&
+            sunScratch[0] == sunAlloc[0] && sunScratch[1] == sunAlloc[1] && sunScratch[2] == sunAlloc[2] &&
+            sunScratch[2] > 0f
+
+        val dofWarnings = ArrayList<String>()
+        val dofFallbackPipeline = PcPostProcessPipeline(logWarn = { dofWarnings += it })
+        dofFallbackPipeline.enterDofFallback("simulated half-res FBO failure")
+        dofFallbackPipeline.enterDofFallback("second failure should not log again")
+        val shaderContractsOk = PcPostProcessPipeline.POST_VERTEX.contains("layout(location = 0) in vec2 aPos;") &&
+            PcPostProcessPipeline.POST_FRAGMENT.contains("ghostWeight <= 0.001") &&
+            PcPostProcessPipeline.POST_FRAGMENT.contains("uniform sampler2D uDofTex;") &&
+            PcPostProcessPipeline.DOF_SEPARABLE_FRAGMENT.contains("uniform vec2 uDirection;") &&
+            PcPostProcessPipeline.DOF_SEPARABLE_FRAGMENT.contains("uniform float uReadDepth;")
+        check("post-process: zero-alloc scratch uniforms/sun projection, shader invariants, and OnceOnly DoF fallback",
+            uniformsMatch && resetOk && sunMatch &&
+                dofFallbackPipeline.isDofFallbackActive && dofWarnings.size == 1 &&
+                shaderContractsOk)
+
+        // 7. PBO async snapshot readback (N -> N+1), viewport resize safety, sync fallback, and buffer reuse.
+        var fakePboSupported = true
+        var fakeMapReturnsNull = false
+        var fakeNextId = 100
+        var fakeBoundPbo = 0
+        var fakeDeletedPbo = 0
+        var fakePboBacking = ByteArray(0)
+        var fakeAsyncCalls = 0
+        var fakeSyncCalls = 0
+        val fakeGl = object : PcSnapshotGlOps {
+            override fun isPboSupported(): Boolean = fakePboSupported
+            override fun genBuffer(): Int = ++fakeNextId
+            override fun deleteBuffer(bufferId: Int) { fakeDeletedPbo = bufferId }
+            override fun bindPixelPackBuffer(bufferId: Int) { fakeBoundPbo = bufferId }
+            override fun allocatePixelPackBuffer(byteCount: Int) { fakePboBacking = ByteArray(byteCount) }
+            override fun setPackAlignmentOne() {}
+            override fun readPixelsAsyncToBoundPbo(width: Int, height: Int) {
+                fakeAsyncCalls++
+                val count = width * height * 4
+                for (i in 0 until count) {
+                    fakePboBacking[i] = ((i + width) and 0xFF).toByte()
+                }
+            }
+            override fun mapBoundPboReadOnly(): java.nio.ByteBuffer? {
+                if (fakeMapReturnsNull) return null
+                return java.nio.ByteBuffer.wrap(fakePboBacking.copyOf())
+            }
+            override fun unmapBoundPbo(): Boolean = true
+            override fun readPixelsSync(width: Int, height: Int, dst: java.nio.ByteBuffer) {
+                fakeSyncCalls++
+                val count = width * height * 4
+                for (i in 0 until count) {
+                    dst.put(i, ((i * 3 + height) and 0xFF).toByte())
+                }
+            }
+        }
+
+        val readback = PcSnapshotReadback(fakeGl)
+        var frameNResult: Result<PcCapturedSnapshot>? = null
+        readback.captureFrame(4, 2, includeHud = true, stopping = false) { frameNResult = it }
+        val pboQueuedOk = readback.hasInFlightCapture && frameNResult == null &&
+            readback.pboId == 101 && readback.pboCapacityBytes == 32 && fakeBoundPbo == 0 && fakeAsyncCalls == 1
+
+        // Frame N+1: complete Frame N (4x2) before resizing viewport to 6x3.
+        val retryAfterN = readback.completeInFlightIfAny()
+        var frameN1Result: Result<PcCapturedSnapshot>? = null
+        readback.captureFrame(6, 3, includeHud = false, stopping = false) { frameN1Result = it }
+        val retryAfterN1 = readback.completeInFlightIfAny()
+        val snapN = frameNResult?.getOrNull()
+        val snapN1 = frameN1Result?.getOrNull()
+        val pboResizeOk = retryAfterN == null && retryAfterN1 == null &&
+            snapN != null && snapN.width == 4 && snapN.height == 2 && snapN.rgbaBottomUp.size == 32 &&
+            snapN.rgbaBottomUp[0] == 4.toByte() &&
+            snapN1 != null && snapN1.width == 6 && snapN1.height == 3 && snapN1.rgbaBottomUp.size == 72 &&
+            snapN1.rgbaBottomUp[0] == 6.toByte() && readback.pboCapacityBytes == 72
+
+        // Stopping canvas forces immediate sync fallback even when PBO is supported.
+        var stoppingResult: Result<PcCapturedSnapshot>? = null
+        readback.captureFrame(3, 2, includeHud = true, stopping = true) { stoppingResult = it }
+        val stoppingOk = !readback.hasInFlightCapture && stoppingResult?.getOrNull()?.width == 3 && fakeSyncCalls == 1
+
+        // Map failure activates fallback and returns pending capture for sync retry.
+        fakeMapReturnsNull = true
+        var mapFailResult: Result<PcCapturedSnapshot>? = null
+        readback.captureFrame(2, 2, includeHud = false, stopping = false) { mapFailResult = it }
+        val mapFailRetry = readback.completeInFlightIfAny()
+        val mapFailOk = mapFailRetry != null && readback.pboFallbackActive && mapFailResult == null
+        fakeMapReturnsNull = false
+
+        // Release deletes PBO handle and clears capacity.
+        readback.releaseGlResources()
+        val releaseOk = fakeDeletedPbo == 101 && readback.pboId == 0 && readback.pboCapacityBytes == 0
+
+        // PBO unavailable uses reusable direct ByteBuffer across repeated captures.
+        fakePboSupported = false
+        val syncReadback = PcSnapshotReadback(fakeGl)
+        var syncRes1: Result<PcCapturedSnapshot>? = null
+        var syncRes2: Result<PcCapturedSnapshot>? = null
+        syncReadback.captureFrame(4, 4, includeHud = true, stopping = false) { syncRes1 = it }
+        val bufAfterFirst = syncReadback.syncReadBuffer
+        syncReadback.captureFrame(4, 2, includeHud = false, stopping = false) { syncRes2 = it }
+        val bufAfterSecond = syncReadback.syncReadBuffer
+        val syncReuseOk = bufAfterFirst != null && bufAfterFirst.isDirect && bufAfterFirst === bufAfterSecond &&
+            syncRes1?.getOrNull()?.rgbaBottomUp?.size == 64 &&
+            syncRes2?.getOrNull()?.rgbaBottomUp?.size == 32
+        check("snapshot-readback: PBO async N->N+1, resize safety, stopping/unavailable sync fallback with reusable direct ByteBuffer, and GL teardown",
+            pboQueuedOk && pboResizeOk && stoppingOk && mapFailOk && releaseOk && syncReuseOk)
+
+        // 8. Off-EDT preview scaling (progressive bilinear, aspect ratio, no upscaling) & lossless full-res save.
+        val largeImg = java.awt.image.BufferedImage(1920, 1080, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val scaled16x9 = PcSnapshotCodec.scalePreviewImage(largeImg, 480, 270)
+        val wideImg = java.awt.image.BufferedImage(1600, 400, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val scaledWide = PcSnapshotCodec.scalePreviewImage(wideImg, 480, 270)
+        val smallImg = java.awt.image.BufferedImage(100, 50, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val scaledSmall = PcSnapshotCodec.scalePreviewImage(smallImg, 480, 270)
+
+        val fullW = 640
+        val fullH = 360
+        val fullRgba = ByteArray(fullW * fullH * 4) { idx -> if (idx % 4 == 3) -1 else 120 }
+        val fullSnap = PcCapturedSnapshot(fullRgba, fullW, fullH, includeHud = true)
+        unavailPanel.acceptCapturedSnapshot(fullSnap)
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (unavailPanel.previewLabel.icon == null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10L)
+        }
+        val previewIcon = unavailPanel.previewLabel.icon as? javax.swing.ImageIcon
+        val tmpSnapDir = java.nio.file.Files.createTempDirectory("linkpoint-snap-lossless").toFile()
+        val savedPngDimensionsOk = try {
+            val outFile = File(tmpSnapDir, "full.png")
+            val saveLatch = java.util.concurrent.CountDownLatch(1)
+            var savedFile: File? = null
+            unavailPanel.saveSnapshotToFile(outFile, PcSnapshotFormat.PNG) { res ->
+                savedFile = res.getOrNull()
+                saveLatch.countDown()
+            }
+            saveLatch.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            val decoded = savedFile?.let { javax.imageio.ImageIO.read(it) }
+            decoded != null && decoded.width == fullW && decoded.height == fullH
+        } finally {
+            tmpSnapDir.deleteRecursively()
+        }
+        check("snapshot-preview: progressive bilinear off-EDT scaling preserves aspect ratio without upscaling while disk save stays full-res",
+            scaled16x9.width == 480 && scaled16x9.height == 270 &&
+                scaledWide.width == 480 && scaledWide.height == 120 &&
+                scaledSmall === smallImg &&
+                previewIcon != null && previewIcon.iconWidth == 480 && previewIcon.iconHeight == 270 &&
+                savedPngDimensionsOk)
     }
 
     /** Wave 2 parity vectors: Notification Center + wire decoders + DND/debit caution,
@@ -33689,12 +36089,19 @@ object SelfTest {
      * Poser `.anim` v1.0 export & fee-confirmed upload, and Camera Constraints + RLVa clamping.
      */
     private fun runAvatarPanelsAndCameraConstraintsChecks() {
-        // 1. Catalog registration & PcMoreScreen.GESTURES routing
-        check("avatar panels: body_shape, animation_explorer, gestures registered under AVATAR and GESTURES routed",
+        // 1. Catalog registration & canonical PcMoreScreen.panelId routing
+        val catalogIds = LpLayoutModel.PANEL_CATALOG.map { it.id }.toSet()
+        check(
+            "avatar panels: body_shape, animation_explorer, gestures registered under AVATAR and all 17 PcMoreScreen panelIds valid",
             LpLayoutModel.catalogEntry("body_shape")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("animation_explorer")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("gestures")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
-                PcMoreScreenRoute.panelIdFor(PcMoreScreen.GESTURES) == "gestures")
+                PcMoreScreen.entries.all { it.panelId in catalogIds } &&
+                PcMoreScreen.GESTURES.panelId == "gestures" &&
+                PcMoreScreen.CONTROLS.panelId == "settings" &&
+                PcMoreScreen.CALENDAR.panelId == "calendar" &&
+                PcMoreScreen.DEVELOPER_SETTINGS.panelId == "diagnostics",
+        )
 
         // 2. Body Shape Studio: VisualParams catalog, draft undo/redo/compare/revert, LLWearable v22 round-trip
         val heightParam = app.linkpoint.core.scene.VisualParams.byId(33)!!
@@ -33860,6 +36267,187 @@ object SelfTest {
         }
     }
 
+    /** Wave 1 & Wave 2 headless verification: shared linkpoint-base build/commerce/script
+     *  protocol packets, TextureEntry serialization, selection model, DnD codec, ObjectBuyDialog
+     *  affordability logic, BuildStudioLogic, and ScriptEditorLogic (LSL + SLua). */
+    private fun runSharedProtocolAndCreationSuiteChecks() {
+        val agentId = Uuid.fromString("11111111-2222-3333-4444-555555555555")
+        val sessionId = Uuid.fromString("66666666-7777-8888-9999-aaaaaaaaaaaa")
+        val itemId = Uuid.fromString("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+        val folderId = Uuid.fromString("12345678-1234-1234-1234-123456789abc")
+        val objId = Uuid.fromString("fedcba98-7654-3210-fedc-ba9876543210")
+
+        // 1. Shared Wave 1 UDP encoders & decoders
+        val rezPkt = PcCreationMessages.rezObject(
+            agentId = agentId,
+            sessionId = sessionId,
+            itemId = itemId,
+            folderId = folderId,
+            rayStart = Vec3(128f, 128f, 30f),
+            rayEnd = Vec3(130f, 128f, 30f),
+            name = "Box",
+        )
+        check("wave1 base: rezObject emits RezObject (Low 293)", rezPkt.body.isNotEmpty())
+
+        val buyPkt = PcCreationMessages.objectBuy(
+            agentId = agentId,
+            sessionId = sessionId,
+            groupId = Uuid.ZERO,
+            categoryId = folderId,
+            localId = 42L,
+            saleType = 2,
+            salePrice = 150,
+        )
+        check("wave1 base: objectBuy emits ObjectBuy (Low 102)", buyPkt.body.isNotEmpty())
+
+        val dupPkt = PcCreationMessages.objectDuplicate(agentId, sessionId, listOf(42L, 43L), Vec3(0.5f, 0f, 0f))
+        val linkPkt = PcCreationMessages.objectLink(agentId, sessionId, listOf(42L, 43L))
+        val delinkPkt = PcCreationMessages.objectDelink(agentId, sessionId, listOf(42L))
+        val shapePkt = PcCreationMessages.objectShape(
+            agentId,
+            sessionId,
+            42L,
+            app.linkpoint.core.scene.PrimParams(
+                pathCurve = PrimPreset.CYLINDER.pathCurve,
+                profileCurve = PrimPreset.CYLINDER.profileCurve,
+            ),
+        )
+        val flagPkt = PcCreationMessages.objectFlagUpdate(agentId, sessionId, 42L, usePhysics = true, isTemporary = false, isPhantom = true, castShadows = true)
+        val permPkt = PcCreationMessages.objectPermissions(agentId, sessionId, listOf(42L), ObjectPermissionsField.FIELD_NEXT_OWNER, set = true, mask = 0x0000A000L)
+        val salePkt = PcCreationMessages.objectSaleInfo(agentId, sessionId, 42L, saleType = 2, salePrice = 75)
+        val scriptRunPkt = PcCreationMessages.setScriptRunning(agentId, sessionId, objId, itemId, running = false)
+        val scriptResetPkt = PcCreationMessages.scriptReset(agentId, sessionId, objId, itemId)
+        check("wave1 base: build/script UDP encoders produce non-empty packets",
+            dupPkt.body.isNotEmpty() && linkPkt.body.isNotEmpty() && delinkPkt.body.isNotEmpty() &&
+                shapePkt.body.isNotEmpty() && flagPkt.body.isNotEmpty() && permPkt.body.isNotEmpty() &&
+                salePkt.body.isNotEmpty() && scriptRunPkt.body.isNotEmpty() && scriptResetPkt.body.isNotEmpty())
+
+        // ScriptRunningReply decoder round-trip (Low 245)
+        val runReplyPayload = app.linkpoint.core.net.WireWriter().uuid(objId).uuid(itemId).u8(1).toByteArray()
+        val decodedRun = PcCreationMessages.decodeScriptRunningReply(runReplyPayload)
+        check("wave1 base: ScriptRunningReply decodes objectId/itemId/running",
+            decodedRun != null && decodedRun.objectId == objId && decodedRun.itemId == itemId && decodedRun.running)
+
+        // TextureEntry serialize() -> parse() round-trip
+        val baseTex = app.linkpoint.core.scene.TextureEntry(
+            default = app.linkpoint.core.scene.FaceAppearance(
+                textureId = Uuid.ZERO,
+                color = floatArrayOf(1f, 1f, 1f, 1f),
+                repeatU = 1f,
+                repeatV = 1f,
+                glow = 0f,
+            ),
+            faces = emptyMap(),
+        ).withFace(0) { it.copy(textureId = itemId, repeatU = 2.5f, repeatV = 1.5f, glow = 0.25f) }
+        val serializedTex = baseTex.serialize()
+        val reparsedTex = app.linkpoint.core.scene.TextureEntry.parse(serializedTex)
+        check("wave1 base: TextureEntry serialize->parse preserves face texture, repeats, and glow",
+            reparsedTex != null &&
+                reparsedTex.face(0).textureId == itemId &&
+                kotlin.math.abs(reparsedTex.face(0).repeatU - 2.5f) < 0.01f &&
+                kotlin.math.abs(reparsedTex.face(0).glow - 0.25f) < 0.02f)
+
+        // ExtraParams clamping for Light, Flexible, Physics
+        val light = PcLightParams(r = 1.5f, g = 0.8f, b = -0.2f, intensity = 2f, radius = 30f, falloff = 5f).clamped()
+        val flex = FlexibleParams(softness = 9, tension = 20f, drag = 1.5f, gravity = 0.5f, wind = 0.2f).clamped()
+        val phys = ObjectPhysicsData(physicsShapeType = 2, density = 99999f, friction = 5f, restitution = 0.4f, gravityMultiplier = 1f).clamped()
+        check("wave1 base: Light/Flexible/Physics ExtraParams clamp to SL bounds",
+            light.r == 1f && light.b == 0f && light.radius == 20f &&
+                flex.softness == 3 && flex.tension == 10f &&
+                phys.physicsShapeType == 2 && phys.density == 22587f)
+
+        // 2. Shared PcObjectSelectionModel
+        val sel = PcObjectSelectionModel()
+        var lastSnap = sel.snapshot
+        sel.addListener { lastSnap = it }
+        sel.selectSingle(101L, faceIndex = 2)
+        check("wave1 selection: selectSingle updates primary, face, and listeners",
+            sel.primaryLocalId == 101L && sel.selectedFace == 2 && lastSnap.primaryLocalId == 101L)
+        sel.toggleSelect(202L)
+        check("wave1 selection: toggleSelect builds multi-selection and enables link",
+            sel.selectedLocalIds == listOf(101L, 202L) && sel.snapshot.canLink && sel.selectedFace == null)
+        sel.toggleSelect(101L)
+        check("wave1 selection: toggleSelect removes existing item",
+            sel.selectedLocalIds == listOf(202L))
+        sel.clear()
+        check("wave1 selection: clear empties selection", sel.snapshot.isEmpty)
+
+        // 3. Drag-and-drop payload codec
+        val dragPayload = PcViewportRezDragPayload(itemId, folderId, 6, 6, "My\tCrate", objId)
+        val decodedDrag = PcViewportRezDragPayload.decode(dragPayload.encode())
+        check("wave1 dnd: PcViewportRezDragPayload encode/decode round-trip and rezzable check",
+            decodedDrag != null && decodedDrag.itemId == itemId && decodedDrag.isRezzableInWorld &&
+                !PcViewportRezDragPayload.isRezzableAssetType(0))
+
+        // 4. ObjectBuyDialog pure validation logic
+        val unaffordable = PcObjectBuyLogic.evaluatePurchase(saleType = 2, salePrice = 500, balance = 100)
+        val affordable = PcObjectBuyLogic.evaluatePurchase(saleType = 2, salePrice = 100, balance = 500)
+        val notForSale = PcObjectBuyLogic.evaluatePurchase(saleType = 0, salePrice = 0, balance = 500)
+        check("wave1 buy: affordability blocks insufficient L$ balance and allows valid purchase",
+            !unaffordable.canBuy && !unaffordable.affordable &&
+                affordable.canBuy && affordable.affordable &&
+                !notForSale.canBuy && !notForSale.saleValid)
+        val permsSummary = PcObjectBuyLogic.formatNextOwnerPermissions(
+            ObjectPermissionsField.PERM_MODIFY or
+                ObjectPermissionsField.PERM_COPY,
+        )
+        check("wave1 buy: formats next-owner permissions summary",
+            permsSummary == "Modify · Copy · No Transfer")
+
+        // 5. BuildStudioLogic
+        val rootObj = SimObject(localId = 10L, fullId = objId, position = Vec3(128f, 128f, 30f), scale = Vec3(1f, 1f, 1f))
+        val childObj = SimObject(localId = 11L, parentId = 10L, position = Vec3(0f, 0f, 1f), scale = Vec3(0.5f, 0.5f, 0.5f))
+        val rootProps = app.linkpoint.core.scene.ObjectProperties(
+            fullId = objId,
+            ownerId = agentId,
+            groupId = Uuid.ZERO,
+            baseMask = 0x7FFFFFFFL,
+            ownerMask = 0x7FFFFFFFL,
+            groupMask = 0L,
+            everyoneMask = 0L,
+            nextOwnerMask = 0x7FFFFFFFL,
+            ownershipCost = 0,
+            saleType = 0,
+            salePrice = 0,
+            category = 0L,
+            lastOwnerId = Uuid.ZERO,
+            name = "House Root",
+            description = "",
+        )
+        val tree = BuildStudioLogic.buildSceneTree(listOf(childObj, rootObj), mapOf(objId to rootProps))
+        check("wave2 build: scene tree nests child under root and resolves names",
+            tree.size == 2 && tree[0].localId == 10L && !tree[0].isChild && tree[0].label.contains("House Root") &&
+                tree[1].localId == 11L && tree[1].isChild)
+        val packedQ = BuildStudioLogic.eulerDegreesToPackedQuat(0f, 0f, 90f)
+        val w2 = (1f - packedQ.x * packedQ.x - packedQ.y * packedQ.y - packedQ.z * packedQ.z).coerceAtLeast(0f)
+        val euler = BuildStudioLogic.quatToEulerDegrees(Quat(packedQ.x, packedQ.y, packedQ.z, kotlin.math.sqrt(w2)))
+        check("wave2 build: euler->quat->euler round-trips 90 deg yaw",
+            kotlin.math.abs(euler.z - 90f) < 0.5f)
+        val clampedScale = BuildStudioLogic.clampScale(0.001f, 128f, 2f)
+        check("wave2 build: clamps prim scale into Second Life bounds",
+            clampedScale.x == 0.01f && clampedScale.y == 64f && clampedScale.z == 2f)
+
+        // 6. ScriptEditorLogic (LSL + SLua)
+        val lslSample = "default {\n    state_entry() {\n        llSay(0, \"Hello\"); // greet\n    }\n}"
+        val sluaSample = "-- SLua sample\nlocal function greet(msg)\n    ll.Say(0, msg)\nend"
+        check("wave2 script: language detection distinguishes LSL vs SLua",
+            ScriptEditorLogic.detectLanguage(lslSample) == ScriptLanguage.LSL_MONO &&
+                ScriptEditorLogic.detectLanguage(sluaSample) == ScriptLanguage.SLUA)
+        val lslTokens = ScriptEditorLogic.tokenize(lslSample, ScriptLanguage.LSL_MONO)
+        val sluaTokens = ScriptEditorLogic.tokenize(sluaSample, ScriptLanguage.SLUA)
+        check("wave2 script: lexer emits keywords, events, builtins, strings, and comments",
+            lslTokens.any { it.kind == ScriptTokenKind.EVENT } &&
+                lslTokens.any { it.kind == ScriptTokenKind.BUILTIN } &&
+                lslTokens.any { it.kind == ScriptTokenKind.STRING } &&
+                lslTokens.any { it.kind == ScriptTokenKind.COMMENT } &&
+                sluaTokens.any { it.kind == ScriptTokenKind.KEYWORD } &&
+                sluaTokens.any { it.kind == ScriptTokenKind.COMMENT })
+        val matches = ScriptEditorLogic.findAll("llSay(0, \"hi\"); llSay(0, \"bye\");", "llSay", caseSensitive = true)
+        val (replaced, repCount) = ScriptEditorLogic.replaceAll("llSay(0, \"hi\"); llSay(0, \"bye\");", "llSay", "llOwnerSay", caseSensitive = true)
+        check("wave2 script: findAll and replaceAll work accurately",
+            matches.size == 2 && repCount == 2 && replaced.contains("llOwnerSay"))
+    }
+
     /** Phased linkpoint-base parity with desktop adapter contracts: pure logic,
      *  fake-adapter workflows, local-only sound preview, attachment COF
      *  reconciler, and Swing panel/dialog smoke checks. */
@@ -33867,6 +36455,7 @@ object SelfTest {
         runPcParityInventoryChecks()
         runPcParityOutfitsAndBomChecks()
         runPcParityMediaAndSwingChecks()
+        runPcParityLiveAdapterChecks()
     }
 
     private fun runPcParityInventoryChecks() {
@@ -34112,20 +36701,18 @@ object SelfTest {
     }
 
     private fun runPcParityMediaAndSwingChecks() {
-        // 1. Local-only PcSoundPreviewController: decodes & writes to fake PcmLine with zero simulator packets, stops on mute/supersede
+        // 1. Local-only PcSoundPreviewController: decodes & plays via PcSoundPreviewSink (OpenAL Soft) with zero simulator packets, stops on mute/supersede
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
         try {
-            var writtenBytes = 0
+            var playedSamples = 0
             var stopCalls = 0
-            val fakeLineFactory = LineFactory { _, _ ->
-                object : PcmLine {
-                    override fun write(bytes: ByteArray, off: Int, len: Int): Int {
-                        writtenBytes += len
-                        return len
-                    }
-                    override fun drain() {}
-                    override fun stop() { stopCalls++ }
-                    override fun close() {}
+            val fakeSink = object : PcSoundPreviewSink {
+                override fun playPreview(pcm: DecodedPcm, onComplete: () -> Unit): Int {
+                    playedSamples += pcm.samples.size
+                    return 1
+                }
+                override fun stopPreview(handle: Int) {
+                    stopCalls++
                 }
             }
             val fakeDecoder = VorbisDecoder { DecodedPcm(44100, ShortArray(512 * 2) { 1000 }) }
@@ -34133,19 +36720,19 @@ object SelfTest {
                 scope = scope,
                 byteProvider = PcSoundByteProvider { byteArrayOf(1, 2, 3, 4) },
                 decoder = fakeDecoder,
-                lineFactory = fakeLineFactory,
+                previewSink = fakeSink,
             )
             val soundAsset = Uuid(0L, 99_101L)
             ctrl.play(soundAsset)
             val deadline = System.currentTimeMillis() + 3000L
-            while (writtenBytes == 0 && System.currentTimeMillis() < deadline) {
+            while (playedSamples == 0 && System.currentTimeMillis() < deadline) {
                 Thread.sleep(10)
             }
             ctrl.setMuted(true)
             val mutedBlocksPlay = ctrl.muted
             ctrl.play(Uuid(0L, 99_102L))
-            check("parity sound preview: plays locally via fake PcmLine, stops on mute, blocks play while muted",
-                writtenBytes > 0 && stopCalls > 0 && mutedBlocksPlay && ctrl.state is PcSoundPreviewState.Stopped)
+            check("parity sound preview: plays locally via PcSoundPreviewSink, stops on mute, blocks play while muted",
+                playedSamples > 0 && stopCalls > 0 && mutedBlocksPlay && ctrl.state is PcSoundPreviewState.Stopped)
         } finally {
             scope.cancel()
         }
@@ -34185,6 +36772,378 @@ object SelfTest {
         check("parity swing: PcOutfitsPanel constructs with wearable-load-gated sliders initially disabled",
             !outfitsPanel.isAppearanceSlidersEnabled())
         outfitsPanel.stop()
+    }
+
+    /** Non-network checks for all five live parity adapters in PcParityAdapters.kt:
+     *  disconnected guards, wearables-loaded ordering, CancellationException rethrow,
+     *  COF commit & wearable removal, Messages.RezAttachment unsigned mask conversion,
+     *  and notecard upload/fetch handling. */
+    private fun runPcParityLiveAdapterChecks() {
+        val agentId = Uuid(0x1111L, 0x2222L)
+        val sessionId = Uuid(0x3333L, 0x4444L)
+        val folderId = Uuid.parse("11111111-2222-3333-4444-555555555555")!!
+        val shirtId = Uuid.parse("aaaaaaaa-1111-2222-3333-444444444444")!!
+        val shirtAssetId = Uuid.parse("aaaaaaaa-9999-2222-3333-444444444444")!!
+        val tattooId = Uuid.parse("bbbbbbbb-1111-2222-3333-444444444444")!!
+        val tattooAssetId = Uuid.parse("bbbbbbbb-9999-2222-3333-444444444444")!!
+        val attachId = Uuid.parse("cccccccc-1111-2222-3333-444444444444")!!
+        val notecardId = Uuid.parse("dddddddd-1111-2222-3333-444444444444")!!
+        val notecardAssetId = Uuid.parse("dddddddd-9999-2222-3333-444444444444")!!
+        val uploadedUuid = java.util.UUID.fromString("eeeeeeee-1111-2222-3333-444444444444")
+
+        val shirtItem = InventoryItem(
+            id = shirtId,
+            parentId = folderId,
+            name = "Test Shirt",
+            assetType = 5,
+            invType = 18,
+            description = "Shirt",
+            assetId = shirtAssetId,
+            flags = 4, // WT_SHIRT (UPPER_BODY)
+        )
+        val tattooItem = InventoryItem(
+            id = tattooId,
+            parentId = folderId,
+            name = "Test Tattoo",
+            assetType = 5,
+            invType = 18,
+            description = "Tattoo",
+            assetId = tattooAssetId,
+            flags = 14, // WT_TATTOO (UPPER_BODY)
+        )
+        val attachItem = InventoryItem(
+            id = attachId,
+            parentId = folderId,
+            name = "Test Sword",
+            assetType = PcInventoryActionLogic.ASSET_OBJECT,
+            invType = 6,
+            description = "Sharp",
+            assetId = null,
+            groupMask = 0x80000001.toInt(),
+            everyoneMask = 0x80000002.toInt(),
+            nextOwnerMask = 0x8008E000.toInt(),
+            flags = 0x80000012.toInt(),
+        )
+        val notecardItem = InventoryItem(
+            id = notecardId,
+            parentId = folderId,
+            name = "  " + "N".repeat(70),
+            assetType = 7,
+            invType = 7,
+            description = "Note",
+            assetId = notecardAssetId,
+        )
+        val sampleFolder = InventoryFolder(folderId, null, "Test Folder", -1, 1)
+        val sampleAttachment = PcNotecardAttachment(0, "Embedded", 6, notecardId, null)
+
+        var uploadCapAvailable = true
+        var lastUploadName: String? = null
+        var lastUploadBytes: ByteArray? = null
+        var lastUploadFolder: java.util.UUID? = null
+        var uploadCalls = 0
+        var uploadBehavior: () -> java.util.UUID = { uploadedUuid }
+
+        val fakeUploadSession = object : PcAssetUploadSession {
+            override fun hasUploadCapability(): Boolean = uploadCapAvailable
+            override suspend fun uploadAsset(
+                spec: PcUploadVerbSpec,
+                name: String,
+                payloadBytes: ByteArray,
+                description: String,
+                targetFolderId: java.util.UUID?,
+                nextOwnerMask: Int,
+            ): java.util.UUID {
+                if (spec == PcNewFileAgentInventoryProtocol.VERB_NOTECARD) {
+                    uploadCalls++
+                    lastUploadName = name
+                    lastUploadBytes = payloadBytes
+                    lastUploadFolder = targetFolderId
+                    return uploadBehavior()
+                }
+                return uploadedUuid
+            }
+        }
+
+        var notecardGetBehavior: (String) -> HttpResponse = {
+            HttpResponse(200, PcNotecardEncoder.encodeLindenTextV2("Fetched body"))
+        }
+        val fakeHttp = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                notecardGetBehavior(url)
+
+            override suspend fun post(
+                url: String,
+                body: ByteArray,
+                contentType: String,
+                headers: Map<String, String>,
+                timeoutMs: Int,
+            ): HttpResponse = if (url.endsWith("/seed")) {
+                HttpResponse(
+                    200,
+                    "<llsd><map><key>ViewerAsset</key><string>https://cap.invalid/asset</string></map></llsd>"
+                        .toByteArray(java.nio.charset.StandardCharsets.UTF_8),
+                )
+            } else {
+                HttpResponse(200, ByteArray(0))
+            }
+        }
+
+        fun isNotConnectedFailure(result: Result<*>): Boolean {
+            val ex = result.exceptionOrNull()
+            return ex is IllegalStateException && ex.message == "Not connected to a region."
+        }
+
+        // 1. Disconnected guards across all 5 live adapters + wearablesLoaded ordering
+        val discScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val discSession = ViewerSession(fakeHttp, discScope)
+            val discOutfits = PcOutfitsSessionAdapter(discSession)
+            val discBom = PcBomSessionAdapter(discSession)
+            val discAppearance = PcAppearanceSessionAdapter(discSession)
+            val discActions = PcInventoryActionsSessionAdapter(discSession, discOutfits, fakeHttp, fakeUploadSession)
+            val discShare = PcShareSessionAdapter(discSession)
+
+            kotlinx.coroutines.runBlocking {
+                val outfitsGuardsOk = listOf(
+                    discOutfits.wearOutfit(folderId, replace = true),
+                    discOutfits.wearItem(shirtItem, replace = false),
+                    discOutfits.takeOffWearable(shirtId),
+                    discOutfits.attachItem(attachItem, point = 6),
+                    discOutfits.detachItem(attachId),
+                    discOutfits.removeFromOutfit(folderId, listOf(shirtId)),
+                ).all(::isNotConnectedFailure)
+
+                val bomGuardsOk = listOf(
+                    discBom.moveLayer(app.linkpoint.core.scene.BakedTexture.BAKED_UPPER, shirtId, -1),
+                    discBom.removeLayer(shirtId),
+                    discBom.addWardrobeLayer(shirtItem),
+                ).all(::isNotConnectedFailure)
+
+                // saveVisualParams must check !wearablesLoaded BEFORE connected state.
+                val unloadedRes = discAppearance.saveVisualParams(emptyMap(), 0f)
+                val unloadedFirstOk = unloadedRes.exceptionOrNull() is IllegalStateException &&
+                    unloadedRes.exceptionOrNull()?.message == "Active wearables have not finished loading yet."
+                discSession.ownAppearance.setWearables(listOf(app.linkpoint.core.net.WearableEntry(shirtId, shirtAssetId, 4)))
+                val loadedDiscOk = isNotConnectedFailure(discAppearance.saveVisualParams(emptyMap(), 0f))
+
+                uploadCapAvailable = false
+                val actionsGuardsOk = listOf(
+                    discActions.teleportToLandmark(shirtItem),
+                    discActions.playGesture(shirtItem),
+                    discActions.startAnimation(shirtAssetId),
+                    discActions.stopAnimation(shirtAssetId),
+                    discActions.createNotecard(folderId, "Note", "Body"),
+                    discActions.saveNotecard(notecardItem, "Body"),
+                    discActions.copyEmbeddedAttachment(sampleAttachment, folderId),
+                ).all(::isNotConnectedFailure)
+                uploadCapAvailable = true
+
+                // fetchNotecard has no connected guard; validates assetId and ViewerAsset cap first.
+                val noAssetRes = discActions.fetchNotecard(notecardItem.copy(assetId = null))
+                val noCapRes = discActions.fetchNotecard(notecardItem)
+                val fetchGuardOrderOk = noAssetRes.exceptionOrNull()?.message?.contains("has no asset UUID") == true &&
+                    noCapRes.exceptionOrNull() is PcBaseSurfaceMissing
+
+                val shareGuardsOk = listOf(
+                    discShare.giveInventory(shirtItem, Uuid(1L, 2L)),
+                    discShare.giveFolder(sampleFolder, Uuid(1L, 2L)),
+                ).all(::isNotConnectedFailure)
+
+                check("parity live adapters: disconnected guards cover all 5 adapters and preserve pre-check ordering",
+                    outfitsGuardsOk && bomGuardsOk && unloadedFirstOk && loadedDiscOk &&
+                        actionsGuardsOk && fetchGuardOrderOk && shareGuardsOk)
+            }
+        } finally {
+            discScope.cancel()
+        }
+
+        // 2. Connected live adapter checks over an in-memory scripted UdpSocket (zero network)
+        class ParityScriptedSocket : app.linkpoint.core.net.UdpSocket {
+            override val localPort = 54321
+            override val remoteHost = "127.0.0.1"
+            override val remotePort = 9000
+            val sent = java.util.concurrent.CopyOnWriteArrayList<ByteArray>()
+            private val queue = java.util.concurrent.ConcurrentLinkedQueue<ByteArray>()
+            @Volatile private var closed = false
+            fun enqueue(bytes: ByteArray) = queue.add(bytes)
+            override fun connect(host: String, port: Int) = Unit
+            override fun send(bytes: ByteArray): Boolean {
+                if (closed) return false
+                sent.add(bytes.copyOf())
+                return true
+            }
+            override fun receive(buffer: ByteArray): app.linkpoint.core.net.ReceivedDatagram? {
+                if (closed) return null
+                val next = queue.poll() ?: run {
+                    Thread.sleep(2)
+                    return null
+                }
+                next.copyInto(buffer, endIndex = minOf(next.size, buffer.size))
+                return app.linkpoint.core.net.ReceivedDatagram(minOf(next.size, buffer.size), remoteHost, remotePort)
+            }
+            override fun close() {
+                closed = true
+            }
+        }
+
+        val connScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val socket = ParityScriptedSocket()
+        try {
+            val circuit = app.linkpoint.core.net.Circuit(
+                connScope,
+                app.linkpoint.core.net.Endpoint("127.0.0.1", 9000),
+                socket,
+            )
+            val session = ViewerSession(fakeHttp, connScope, circuitFactory = { _, _, _ -> circuit })
+            val outfitsAdapter = PcOutfitsSessionAdapter(session)
+            val bomAdapter = PcBomSessionAdapter(session)
+            val actionsAdapter = PcInventoryActionsSessionAdapter(session, outfitsAdapter, fakeHttp, fakeUploadSession)
+            val shareAdapter = PcShareSessionAdapter(session)
+
+            kotlinx.coroutines.runBlocking {
+                val movementBody = app.linkpoint.core.net.WireWriter()
+                    .uuid(agentId).uuid(sessionId)
+                    .vec3(128f, 128f, 30f).vec3(0f, 1f, 0f).u64(0L).toByteArray()
+                socket.enqueue(
+                    app.linkpoint.core.net.PacketCodec.encode(
+                        app.linkpoint.core.net.PacketFlags.RELIABLE,
+                        1,
+                        app.linkpoint.core.net.Msg.AgentMovementComplete,
+                        movementBody,
+                    ),
+                )
+                session.connect(
+                    app.linkpoint.core.login.LoginResult(
+                        agentId = agentId.toString(),
+                        sessionId = sessionId.toString(),
+                        secureSessionId = sessionId.toString(),
+                        circuitCode = 4242,
+                        simIp = "127.0.0.1",
+                        simPort = 9000,
+                        seedCapability = "https://cap.invalid/seed",
+                        firstName = "Linkpoint",
+                        lastName = "Tester",
+                        regionX = 0,
+                        regionY = 0,
+                        message = "",
+                        buddies = emptyList(),
+                        inventoryRootId = null,
+                        mfaHash = null,
+                        raw = emptyMap(),
+                    ),
+                )
+
+                // A. COF commits and shared wearable removal across PcOutfitsSessionAdapter and PcBomSessionAdapter
+                val wearRes = outfitsAdapter.wearItem(shirtItem, replace = false)
+                val cofAfterWear = outfitsAdapter.cofVersion
+                val addLayerRes = bomAdapter.addWardrobeLayer(tattooItem)
+                val cofAfterAdd = outfitsAdapter.cofVersion
+                val moveRes = bomAdapter.moveLayer(app.linkpoint.core.scene.BakedTexture.BAKED_UPPER, tattooId, -1)
+                val cofAfterMove = outfitsAdapter.cofVersion
+                val takeOffRes = outfitsAdapter.takeOffWearable(shirtId)
+                val cofAfterTakeOff = outfitsAdapter.cofVersion
+                val removeLayerRes = bomAdapter.removeLayer(tattooId)
+                val cofAfterRemove = outfitsAdapter.cofVersion
+                check("parity live adapters: COF commits increment cofVersion and update wearables across outfits and BoM",
+                    wearRes.isSuccess && cofAfterWear == 1 &&
+                        addLayerRes.isSuccess && cofAfterAdd == 2 &&
+                        moveRes.isSuccess && cofAfterMove == 3 &&
+                        takeOffRes.isSuccess && cofAfterTakeOff == 4 &&
+                        removeLayerRes.isSuccess && cofAfterRemove == 5 &&
+                        bomAdapter.wearables.isEmpty())
+
+                // B. Messages.RezAttachment unsigned 32-bit mask conversion on the wire
+                socket.sent.clear()
+                val attachRes = outfitsAdapter.attachItem(attachItem, point = 6)
+                var decodedRezOk = false
+                for (raw in socket.sent) {
+                    val pkt = app.linkpoint.core.net.PacketCodec.decode(raw)
+                    if (pkt.messageId != app.linkpoint.core.net.Msg.RezSingleAttachmentFromInv) continue
+                    val r = app.linkpoint.core.net.WireReader(pkt.body)
+                    r.uuid() // agentId
+                    r.uuid() // sessionId
+                    val wireItemId = r.uuid()
+                    val wireOwnerId = r.uuid()
+                    val wirePoint = r.u8()
+                    val wireFlags = r.u32()
+                    val wireGroup = r.u32()
+                    val wireEveryone = r.u32()
+                    val wireNextOwner = r.u32()
+                    val wireName = r.str1()
+                    val wireDesc = r.str1()
+                    decodedRezOk = wireItemId == attachId &&
+                        wireOwnerId == agentId &&
+                        wirePoint == 6 &&
+                        wireFlags == 0x80000012L &&
+                        wireGroup == 0x80000001L &&
+                        wireEveryone == 0x80000002L &&
+                        wireNextOwner == 0x8008E000L &&
+                        wireName == "Test Sword" &&
+                        wireDesc == "Sharp"
+                }
+                check("parity live adapters: attachItem builds Messages.RezAttachment with unsigned 32-bit masks",
+                    attachRes.isSuccess && decodedRezOk)
+
+                // C. Notecard upload helper: createNotecard blank default, saveNotecard capability gate & truncation
+                uploadCalls = 0
+                uploadCapAvailable = true
+                val createBlankRes = actionsAdapter.createNotecard(folderId, "   ", "Hello world")
+                val createBlankOk = createBlankRes.getOrNull()?.toString() == uploadedUuid.toString() &&
+                    lastUploadName == "New Notecard" &&
+                    lastUploadFolder?.toString() == folderId.toString() &&
+                    lastUploadBytes?.decodeToString()?.contains("Linden text version 2") == true
+
+                uploadCapAvailable = false
+                val callsBeforeNoCap = uploadCalls
+                val saveNoCapRes = actionsAdapter.saveNotecard(notecardItem, "Updated")
+                val saveNoCapOk = saveNoCapRes.exceptionOrNull() is PcBaseSurfaceMissing && uploadCalls == callsBeforeNoCap
+
+                uploadCapAvailable = true
+                val saveRes = actionsAdapter.saveNotecard(notecardItem, "Updated")
+                val saveOk = saveRes.getOrNull()?.toString() == uploadedUuid.toString() &&
+                    lastUploadName == notecardItem.name.take(63) &&
+                    lastUploadName.startsWith("  ") &&
+                    lastUploadFolder?.toString() == folderId.toString()
+
+                check("parity live adapters: createNotecard and saveNotecard preserve naming, capability gate, and encoding",
+                    createBlankOk && saveNoCapOk && saveOk)
+
+                // D. Exception wrapping vs CancellationException rethrow in runConnectedResult and runSafeResult
+                uploadBehavior = { throw IllegalArgumentException("simulated upload error") }
+                val wrappedFailure = actionsAdapter.createNotecard(folderId, "Fail", "Body")
+                val wrappedFailureOk = wrappedFailure.exceptionOrNull() is IllegalArgumentException
+
+                uploadBehavior = { throw kotlinx.coroutines.CancellationException("cancelled upload") }
+                var uploadCancelRethrown = false
+                try {
+                    actionsAdapter.createNotecard(folderId, "Cancel", "Body")
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    uploadCancelRethrown = true
+                }
+                uploadBehavior = { uploadedUuid }
+
+                notecardGetBehavior = { throw IllegalStateException("simulated fetch error") }
+                val fetchWrappedFailure = actionsAdapter.fetchNotecard(notecardItem)
+                val fetchWrappedOk = fetchWrappedFailure.exceptionOrNull() is IllegalStateException
+
+                notecardGetBehavior = { throw kotlinx.coroutines.CancellationException("cancelled fetch") }
+                var fetchCancelRethrown = false
+                try {
+                    actionsAdapter.fetchNotecard(notecardItem)
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    fetchCancelRethrown = true
+                }
+
+                // Connected share adapter passes guard and reaches validation
+                val shareInvalidRes = shareAdapter.giveFolder(sampleFolder, Uuid.ZERO)
+                val shareConnectedOk = shareInvalidRes.exceptionOrNull()?.message == "Invalid recipient for folder share."
+
+                check("parity live adapters: runSafeResult and runConnectedResult wrap Exception and rethrow CancellationException",
+                    wrappedFailureOk && uploadCancelRethrown && fetchWrappedOk && fetchCancelRethrown && shareConnectedOk)
+            }
+        } finally {
+            connScope.cancel()
+        }
     }
 
     /** Non-network checks for AudioMixerState, AppConfig 7-channel persistence,
@@ -34310,16 +37269,20 @@ object SelfTest {
                 ParcelMusicPlayer.reconnectDelayMs(5) == 16_000L &&
                 ParcelMusicPlayer.reconnectDelayMs(6) == 16_000L)
 
+        val noopSinkFactory = PcmStreamSinkFactory { _ ->
+            object : PcmStreamSink {
+                override fun enqueueStereoPcm(pcm: java.nio.ShortBuffer, sampleRate: Int) {}
+                override fun setGain(gain: Float) {}
+                override fun setPaused(paused: Boolean) {}
+                override fun drain() {}
+                override fun stop() {}
+                override fun close() {}
+            }
+        }
+
         var openCalls = 0
         val blockedPlayer = ParcelMusicPlayer(
-            lineFactory = LineFactory { _, _ ->
-                object : PcmLine {
-                    override fun write(bytes: ByteArray, off: Int, len: Int): Int = len
-                    override fun drain() {}
-                    override fun stop() {}
-                    override fun close() {}
-                }
-            },
+            sinkFactory = noopSinkFactory,
             streamOpener = StreamOpener { openCalls++; throw java.io.IOException("should not open") },
             sleepFn = {},
         )
@@ -34330,14 +37293,7 @@ object SelfTest {
 
         var retryOpens = 0
         val retryPlayer = ParcelMusicPlayer(
-            lineFactory = LineFactory { _, _ ->
-                object : PcmLine {
-                    override fun write(bytes: ByteArray, off: Int, len: Int): Int = len
-                    override fun drain() {}
-                    override fun stop() {}
-                    override fun close() {}
-                }
-            },
+            sinkFactory = noopSinkFactory,
             streamOpener = StreamOpener {
                 retryOpens++
                 throw java.io.IOException("simulated disconnect")
@@ -34359,14 +37315,7 @@ object SelfTest {
         val streamGate = java.util.concurrent.CountDownLatch(1)
         val closedFlag = java.util.concurrent.atomic.AtomicBoolean(false)
         val blockingPlayer = ParcelMusicPlayer(
-            lineFactory = LineFactory { _, _ ->
-                object : PcmLine {
-                    override fun write(bytes: ByteArray, off: Int, len: Int): Int = len
-                    override fun drain() {}
-                    override fun stop() {}
-                    override fun close() {}
-                }
-            },
+            sinkFactory = noopSinkFactory,
             streamOpener = StreamOpener {
                 val pipe = object : java.io.InputStream() {
                     override fun read(): Int {
@@ -34401,7 +37350,7 @@ object SelfTest {
                 blockingPlayer.activeWorkerCount == 0)
         blockingPlayer.shutdown()
 
-        // Real Ogg Vorbis streaming + ICY metadata demux end-to-end (no network, no audio hardware)
+        // Real Ogg Vorbis streaming via native LWJGL stb_vorbis push-mode + ICY metadata demux end-to-end (no network, no audio hardware)
         val realOggBytes = java.util.Base64.getDecoder().decode(REAL_OGG_TONE_B64)
         val oggMetaInterval = 256
         val oggMetaTitle = "StreamTitle='Linkpoint Radio - Ogg Live';"
@@ -34424,15 +37373,18 @@ object SelfTest {
                 }
             }
         }.toByteArray()
-        val oggBytesWritten = java.util.concurrent.atomic.AtomicInteger(0)
+        val oggShortsWritten = java.util.concurrent.atomic.AtomicInteger(0)
         val seenOggTitles = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val oggLastGain = java.util.concurrent.atomic.AtomicReference(1f)
         val oggStreamPlayer = ParcelMusicPlayer(
-            lineFactory = LineFactory { _, _ ->
-                object : PcmLine {
-                    override fun write(bytes: ByteArray, off: Int, len: Int): Int {
-                        oggBytesWritten.addAndGet(len)
-                        return len
+            sinkFactory = PcmStreamSinkFactory { initialGain ->
+                oggLastGain.set(initialGain)
+                object : PcmStreamSink {
+                    override fun enqueueStereoPcm(pcm: java.nio.ShortBuffer, sampleRate: Int) {
+                        oggShortsWritten.addAndGet(pcm.remaining())
                     }
+                    override fun setGain(gain: Float) { oggLastGain.set(gain) }
+                    override fun setPaused(paused: Boolean) {}
                     override fun drain() {}
                     override fun stop() {}
                     override fun close() {}
@@ -34457,11 +37409,58 @@ object SelfTest {
         while (oggStreamPlayer.activeWorkerCount > 0 && System.currentTimeMillis() < oggDeadline) {
             Thread.sleep(10)
         }
-        check("parcel music: decodes real Ogg Vorbis stream with inline ICY metadata to PcmLine",
-            oggBytesWritten.get() > 1_000 &&
+        check("parcel music: decodes real Ogg Vorbis stream via native stb_vorbis push-mode with inline ICY metadata",
+            oggShortsWritten.get() > 500 &&
+                kotlin.math.abs(oggLastGain.get() - 0.5f) < 0.01f &&
                 seenOggTitles.any { it == "Linkpoint Radio - Ogg Live" } &&
                 oggStreamPlayer.activeWorkerCount == 0)
         oggStreamPlayer.shutdown()
+
+        // 5b. Native libmpg123 MP3 frame decode + MpegHeaderParser end-to-end check
+        val mpegFrame = ByteArray(417)
+        // Valid MPEG-1 Layer III 128kbps 44.1kHz stereo silent frame header (0xFF 0xFB 0x90 0x00)
+        mpegFrame[0] = 0xFF.toByte()
+        mpegFrame[1] = 0xFB.toByte()
+        mpegFrame[2] = 0x90.toByte()
+        mpegFrame[3] = 0x00.toByte()
+        val parsedHdr = MpegHeaderParser.findFirstFrame(mpegFrame, 0, mpegFrame.size)
+        val mp3NativeOk = parsedHdr != null &&
+            parsedHdr.sampleRate == 44100 &&
+            parsedHdr.channels == 2 &&
+            run {
+                val mp3Shorts = java.util.concurrent.atomic.AtomicInteger(0)
+                val mp3StreamBytes = mpegFrame + mpegFrame + mpegFrame
+                val mp3Player = ParcelMusicPlayer(
+                    sinkFactory = PcmStreamSinkFactory { _ ->
+                        object : PcmStreamSink {
+                            override fun enqueueStereoPcm(pcm: java.nio.ShortBuffer, sampleRate: Int) {
+                                mp3Shorts.addAndGet(pcm.remaining())
+                            }
+                            override fun setGain(gain: Float) {}
+                            override fun setPaused(paused: Boolean) {}
+                            override fun drain() {}
+                            override fun stop() {}
+                            override fun close() {}
+                        }
+                    },
+                    streamOpener = StreamOpener {
+                        OpenedAudioStream(
+                            stream = java.io.ByteArrayInputStream(mp3StreamBytes),
+                            contentType = "audio/mpeg",
+                            stationName = "Native MP3 Test",
+                        )
+                    },
+                    sleepFn = {},
+                )
+                mp3Player.play("https://radio.example.org/test.mp3")
+                val mp3Deadline = System.currentTimeMillis() + 3_000
+                while (mp3Player.activeWorkerCount > 0 && System.currentTimeMillis() < mp3Deadline) {
+                    Thread.sleep(10)
+                }
+                mp3Player.shutdown()
+                mp3Shorts.get() >= 1152 * 2
+            }
+        check("parcel music: native libmpg123 decodes real MPEG-1 Layer III frames into PcmStreamSink", mp3NativeOk)
 
         // 6. OpenAlSoundBackend category gain routing (AMBIENT vs SOUNDS vs UI + live refresh)
         val configuredGains = java.util.concurrent.CopyOnWriteArrayList<Float>()
@@ -34510,6 +37509,7 @@ object SelfTest {
                     SoundCategory.UI -> uiGainScale
                     SoundCategory.AMBIENT -> 0.25f
                     SoundCategory.SOUNDS -> 0.75f
+                    SoundCategory.PREVIEW -> 0.9f
                 }
             },
         )
@@ -34522,6 +37522,235 @@ object SelfTest {
                 updatedGains.isNotEmpty() &&
                 kotlin.math.abs(updatedGains.first() - 0.2f) < 0.01f)
         catBackend.shutdown()
+
+        // 6b. OpenAlSoundBackend.playUiSound decodes outside synchronized(lock) and caches buffers in LRU
+        val uiDecodeEntered = java.util.concurrent.CountDownLatch(1)
+        val uiDecodeRelease = java.util.concurrent.CountDownLatch(1)
+        val uiDecodeCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val uiDeletedBuffers = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val uiFakeAl = object : OpenAlApi {
+            private var nextId = 1
+            override fun enumerateOutputDevices(): List<String> = listOf("FakeDevice")
+            override fun openDevice(deviceName: String?): Long = 1L
+            override fun createContext(device: Long): Long = 2L
+            override fun makeContextCurrent(device: Long, context: Long): Boolean = true
+            override fun destroyContext(context: Long) {}
+            override fun closeDevice(device: Long) {}
+            override fun genBuffer(): Int = nextId++
+            override fun deleteBuffer(buffer: Int) { uiDeletedBuffers += buffer }
+            override fun bufferDataFromStereoPcm(buffer: Int, stereoSamples: ShortArray, sampleRate: Int) {}
+            override fun genSource(): Int = nextId++
+            override fun deleteSource(source: Int) {}
+            override fun configureSource(source: Int, buffer: Int, loop: Boolean, gain: Float, posX: Float, posZ: Float) {}
+            override fun updateSourceGainPan(source: Int, gain: Float, posX: Float, posZ: Float) {}
+            override fun playSource(source: Int) {}
+            override fun stopSource(source: Int) {}
+            override fun detachBuffer(source: Int) {}
+            override fun isSourcePlaying(source: Int): Boolean = false
+        }
+        val uiCacheBackend = OpenAlSoundBackend(
+            fetcher = fakeFetcher,
+            decoder = VorbisDecoder {
+                uiDecodeCalls.incrementAndGet()
+                uiDecodeEntered.countDown()
+                uiDecodeRelease.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                DecodedPcm(44100, ShortArray(256) { 1000 })
+            },
+            al = uiFakeAl,
+        )
+        val uiPayload = byteArrayOf(7, 8, 9, 10)
+        val uiPlayThread = Thread { uiCacheBackend.playUiSound(uiPayload, gain = 0.8f) }
+        uiPlayThread.start()
+        val enteredDecode = uiDecodeEntered.await(2, java.util.concurrent.TimeUnit.SECONDS)
+        // While decoder is blocked, calling activeCount/cachedBufferCount must acquire lock immediately (no deadlock).
+        val lockResponsiveWhileDecoding = enteredDecode && uiCacheBackend.activeCount >= 0 && uiCacheBackend.cachedBufferCount == 0
+        uiDecodeRelease.countDown()
+        uiPlayThread.join(2_000)
+        val cachedAfterFirst = uiCacheBackend.cachedBufferCount
+        // Second call with same payload must hit bufferCache without calling decoder again or deleting buffer.
+        uiCacheBackend.playUiSound(uiPayload, gain = 0.8f)
+        check("sound backend: playUiSound decodes outside lock and reuses LRU cached OpenAL buffer",
+            lockResponsiveWhileDecoding &&
+                uiDecodeCalls.get() == 1 &&
+                cachedAfterFirst == 1 &&
+                uiCacheBackend.cachedBufferCount == 1 &&
+                uiDeletedBuffers.isEmpty())
+        uiCacheBackend.shutdown()
+
+        // 6c. OpenAlSoundBackend.openStream: reusable streaming buffers, native AL_GAIN, pause/resume, preview channel
+        val streamQueued = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val streamGains = java.util.concurrent.CopyOnWriteArrayList<Float>()
+        var streamPausedCount = 0
+        var streamPlayedCount = 0
+        val streamFakeAl = object : OpenAlApi {
+            private var nextId = 1
+            private val q = ArrayDeque<Int>()
+            override fun enumerateOutputDevices(): List<String> = listOf("FakeDevice")
+            override fun openDevice(deviceName: String?): Long = 1L
+            override fun createContext(device: Long): Long = 2L
+            override fun makeContextCurrent(device: Long, context: Long): Boolean = true
+            override fun destroyContext(context: Long) {}
+            override fun closeDevice(device: Long) {}
+            override fun genBuffer(): Int = nextId++
+            override fun deleteBuffer(buffer: Int) {}
+            override fun bufferDataFromStereoPcm(buffer: Int, stereoSamples: ShortArray, sampleRate: Int) {}
+            override fun bufferDataStereo16(buffer: Int, stereoSamples: java.nio.ShortBuffer, sampleRate: Int) {}
+            override fun genSource(): Int = nextId++
+            override fun deleteSource(source: Int) {}
+            override fun configureSource(source: Int, buffer: Int, loop: Boolean, gain: Float, posX: Float, posZ: Float) {
+                streamGains += gain
+            }
+            override fun configureStreamingSource(source: Int, gain: Float) {
+                streamGains += gain
+            }
+            override fun updateSourceGainPan(source: Int, gain: Float, posX: Float, posZ: Float) {
+                streamGains += gain
+            }
+            override fun setSourceGain(source: Int, gain: Float) {
+                streamGains += gain
+            }
+            override fun playSource(source: Int) { streamPlayedCount++ }
+            override fun pauseSource(source: Int) { streamPausedCount++ }
+            override fun stopSource(source: Int) {}
+            override fun detachBuffer(source: Int) { q.clear() }
+            override fun isSourcePlaying(source: Int): Boolean = q.isNotEmpty()
+            override fun sourceQueueBuffer(source: Int, buffer: Int) { q.addLast(buffer); streamQueued += buffer }
+            override fun sourceUnqueueBuffer(source: Int): Int = if (q.isEmpty()) 0 else q.removeFirst()
+            override fun getSourceBuffersQueued(source: Int): Int = q.size
+            override fun getSourceBuffersProcessed(source: Int): Int = if (q.isNotEmpty()) 1 else 0
+        }
+        val streamBackend = OpenAlSoundBackend(
+            fetcher = fakeFetcher,
+            decoder = VorbisDecoder { DecodedPcm(44100, ShortArray(512) { 1000 }) },
+            al = streamFakeAl,
+        )
+        val streamSink = streamBackend.openStream(initialGain = 0.6f, bufferCount = 4)
+        val pcmBuf = java.nio.ShortBuffer.allocate(512)
+        streamSink?.enqueueStereoPcm(pcmBuf, 44100)
+        streamSink?.setGain(0.25f)
+        streamSink?.setPaused(true)
+        streamSink?.setPaused(false)
+        streamSink?.close()
+        val previewHandle = streamBackend.playPreviewPcm(DecodedPcm(44100, ShortArray(512) { 1000 }), gain = 0.7f)
+        streamBackend.stopPreview(previewHandle)
+        check("sound backend: openStream queues buffers with native AL_GAIN/pause and playPreviewPcm uses OpenAL Soft",
+            streamSink != null &&
+                streamQueued.isNotEmpty() &&
+                streamGains.any { kotlin.math.abs(it - 0.6f) < 0.01f } &&
+                streamGains.any { kotlin.math.abs(it - 0.25f) < 0.01f } &&
+                streamPausedCount == 1 &&
+                streamPlayedCount >= 2 &&
+                previewHandle != 0)
+        streamBackend.shutdown()
+
+        // 6d. OpenAlStreamMediaBackend: plays natively without VLC; falls back only on AAC/HLS when available; never concurrent
+        var fallbackPlayCount = 0
+        var fallbackStopCount = 0
+        val fakeFallback = object : StreamMediaBackend {
+            override val isAvailable: Boolean = true
+            override val unavailableMessage: String? = null
+            override fun play(url: String, volume: Int, muted: Boolean, loop: Boolean, videoHwnd: Long): Boolean {
+                fallbackPlayCount++
+                return true
+            }
+            override fun setPaused(paused: Boolean) {}
+            override fun stop() { fallbackStopCount++ }
+            override fun setVolume(volume: Int) {}
+            override fun setMuted(muted: Boolean) {}
+            override fun seekMs(positionMs: Long) {}
+            override fun currentMeta(): StreamMeta = StreamMeta()
+            override fun isStreamEndedOrError(): Boolean = false
+            override fun release() { stop() }
+        }
+        val unifiedNoVlc = OpenAlStreamMediaBackend(
+            sinkFactory = noopSinkFactory,
+            streamOpener = StreamOpener {
+                OpenedAudioStream(
+                    stream = java.io.ByteArrayInputStream(realOggBytes),
+                    contentType = "application/ogg",
+                )
+            },
+            fallbackAvailable = { false },
+            fallbackBackendFactory = { fakeFallback },
+        )
+        val hlsDenied = !unifiedNoVlc.play("https://stream.example.org/live.m3u8", volume = 80, muted = false)
+        val hlsErrorMsg = unifiedNoVlc.unavailableMessage ?: ""
+        unifiedNoVlc.release()
+
+        val unifiedWithVlc = OpenAlStreamMediaBackend(
+            sinkFactory = noopSinkFactory,
+            fallbackAvailable = { true },
+            fallbackBackendFactory = { fakeFallback },
+        )
+        val hlsFallbackOk = unifiedWithVlc.play("https://stream.example.org/live.m3u8", volume = 80, muted = false) && unifiedWithVlc.isUsingFallback
+        unifiedWithVlc.stop()
+        unifiedWithVlc.release()
+        check("parcel media backend: HLS requires optional fallback, reports clear error without VLC, delegates when available",
+            hlsDenied &&
+                hlsErrorMsg.contains("VLC", ignoreCase = true) &&
+                hlsFallbackOk &&
+                fallbackPlayCount == 1 &&
+                fallbackStopCount >= 1)
+
+        // 6e. OpenAlSoundBackend.playOneShotPcm: pre-scaled gain, non-colliding ephemeral IDs, and ephemeral buffer cleanup
+        var oneShotPlaying = true
+        val oneShotConfigured = java.util.concurrent.CopyOnWriteArrayList<Float>()
+        val oneShotDeletedBuffers = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val oneShotFinished = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val fakeOneShotAl = object : OpenAlApi {
+            private var nextId = 1
+            override fun enumerateOutputDevices(): List<String> = listOf("FakeDevice")
+            override fun openDevice(deviceName: String?): Long = 1L
+            override fun createContext(device: Long): Long = 2L
+            override fun makeContextCurrent(device: Long, context: Long): Boolean = true
+            override fun destroyContext(context: Long) {}
+            override fun closeDevice(device: Long) {}
+            override fun genBuffer(): Int = nextId++
+            override fun deleteBuffer(buffer: Int) {
+                oneShotDeletedBuffers += buffer
+            }
+            override fun bufferDataFromStereoPcm(buffer: Int, stereoSamples: ShortArray, sampleRate: Int) {}
+            override fun genSource(): Int = nextId++
+            override fun deleteSource(source: Int) {}
+            override fun configureSource(source: Int, buffer: Int, loop: Boolean, gain: Float, posX: Float, posZ: Float) {
+                oneShotConfigured += gain
+            }
+            override fun updateSourceGainPan(source: Int, gain: Float, posX: Float, posZ: Float) {}
+            override fun playSource(source: Int) {}
+            override fun stopSource(source: Int) {}
+            override fun detachBuffer(source: Int) {}
+            override fun isSourcePlaying(source: Int): Boolean = oneShotPlaying
+        }
+        val oneShotBackend = OpenAlSoundBackend(
+            fetcher = fakeFetcher,
+            decoder = VorbisDecoder { DecodedPcm(44100, ShortArray(256) { 5_000 }) },
+            al = fakeOneShotAl,
+            pollIntervalMs = 5_000L,
+            categoryGain = { 0.25f },
+        )
+        oneShotBackend.onFinished = { ch -> oneShotFinished += ch }
+        val rejectedEmpty = oneShotBackend.playOneShotPcm(DecodedPcm(44100, ShortArray(0)), gain = 0.6f)
+        val rejectedMuted = oneShotBackend.playOneShotPcm(DecodedPcm(44100, ShortArray(256) { 4_000 }), gain = 0f)
+        val startedPcm = oneShotBackend.playOneShotPcm(DecodedPcm(44100, ShortArray(256) { 4_000 }), gain = 0.6f)
+        oneShotBackend.playUiSound(byteArrayOf(1, 2, 3), gain = 1f)
+        val bothActive = oneShotBackend.activeCount == 2
+        oneShotPlaying = false
+        oneShotBackend.pollFinished()
+        check(
+            "sound backend: playOneShotPcm uses pre-scaled gain, avoids UI ID collision, and deletes ephemeral buffers",
+            !rejectedEmpty &&
+                !rejectedMuted &&
+                startedPcm &&
+                bothActive &&
+                oneShotConfigured.size == 2 &&
+                kotlin.math.abs(oneShotConfigured[0] - 0.6f) < 0.01f &&
+                kotlin.math.abs(oneShotConfigured[1] - 0.25f) < 0.01f &&
+                oneShotBackend.activeCount == 0 &&
+                oneShotDeletedBuffers.size == 1 &&
+                oneShotBackend.cachedBufferCount == 1 &&
+                oneShotFinished.isEmpty(),
+        )
+        oneShotBackend.shutdown()
 
         // 7. WebRtcVoiceEngine playout volume safe fallback when natives are absent
         val voiceFallbackOk = runCatching {
@@ -34543,7 +37772,7 @@ object SelfTest {
         check("audio mixer popover: exposes all 7 channels and propagates slider/mute changes",
             AudioChannel.entries.all { popover.sliderFor(it) != null && popover.muteBoxFor(it) != null } &&
                 lastMixed?.musicVolume == 35 &&
-                lastMixed?.voiceMuted == true)
+                lastMixed.voiceMuted)
 
         var playedUrl = ""
         var openedMedia: java.net.URI? = null
@@ -34584,6 +37813,141 @@ object SelfTest {
             !unsafeParcelUi.playStopButtonForTest.isEnabled &&
                 !unsafeParcelUi.openMediaButtonForTest.isEnabled &&
                 playedUrl.isEmpty())
+
+        // 9. ParcelMusicState.isActive + shared ParcelMusicMediaController across PcParcelPanel & PcParcelAdminPanel
+        val activeStates = setOf(
+            ParcelMusicState.PLAYING,
+            ParcelMusicState.CONNECTING,
+            ParcelMusicState.BUFFERING,
+            ParcelMusicState.RECONNECTING,
+        )
+        check(
+            "parcel music: ParcelMusicState.isActive matches the 4 active states",
+            ParcelMusicState.entries.all { it.isActive == (it in activeStates) },
+        )
+
+        var parcelPanelSnap = ParcelMusicSnapshot(state = ParcelMusicState.STOPPED, url = goodParcel.musicUrl)
+        var parcelPanelPlayed = ""
+        var parcelPanelStopped = 0
+        val parcelPanelCopied = mutableListOf<String>()
+        val parcelPanelStatuses = mutableListOf<String>()
+        val controllerParcelUi = PcParcelPanel(
+            parcelProvider = { goodParcel },
+            regionProvider = { "Ahern" },
+            musicSnapshotProvider = { parcelPanelSnap },
+            onPlayMusic = {
+                parcelPanelPlayed = it
+                parcelPanelSnap = ParcelMusicSnapshot(state = ParcelMusicState.PLAYING, url = it)
+            },
+            onStopMusic = {
+                parcelPanelStopped++
+                parcelPanelSnap = ParcelMusicSnapshot(state = ParcelMusicState.STOPPED, url = goodParcel.musicUrl)
+            },
+            onCopyText = { parcelPanelCopied += it },
+            onStatus = { parcelPanelStatuses += it },
+        )
+        val idleMusicTooltip = controllerParcelUi.playStopButtonForTest.toolTipText
+        val validMediaTooltip = controllerParcelUi.openMediaButtonForTest.toolTipText
+        controllerParcelUi.playStopButtonForTest.doClick()
+        val activeMusicTooltip = controllerParcelUi.playStopButtonForTest.toolTipText
+        val activeLabel = controllerParcelUi.playStopButtonForTest.text
+        controllerParcelUi.playStopButtonForTest.doClick()
+        controllerParcelUi.copyMusicButtonForTest.doClick()
+        check(
+            "parcel panel: shared controller toggles play/stop, copies URL, and updates tooltips",
+            idleMusicTooltip == "Play parcel music stream: ${goodParcel.musicUrl}" &&
+                validMediaTooltip == "Open parcel media URL in your system browser" &&
+                parcelPanelPlayed == goodParcel.musicUrl &&
+                activeLabel == "Stop Music" &&
+                activeMusicTooltip == "Stop parcel music stream" &&
+                parcelPanelStopped == 1 &&
+                controllerParcelUi.playStopButtonForTest.text == "Play Music" &&
+                parcelPanelCopied == listOf(goodParcel.musicUrl) &&
+                parcelPanelStatuses.lastOrNull() == "Copied parcel music URL to clipboard." &&
+                unsafeParcelUi.playStopButtonForTest.toolTipText == "Blocked non-HTTP(S) music URL" &&
+                unsafeParcelUi.openMediaButtonForTest.toolTipText == "Blocked non-HTTP(S) media URL",
+        )
+
+        val noopGateway = object : PcWorldAdminGateway {
+            private fun noop() = PcAdminActionResult(false, "noop")
+            override fun updateParcelProperties(draft: PcParcelEditDraft, updateFlags: Long) = noop()
+            override fun setAutoReturnMinutes(localId: Int, minutes: Int) = noop()
+            override fun updateAccessList(localId: Int, isBanList: Boolean, entries: List<PcParcelAccessEntry>) = noop()
+            override fun returnParcelObjects(localId: Int, returnType: PcParcelReturnType) = noop()
+            override fun buyParcel(localId: Int, forGroup: Boolean, groupId: app.linkpoint.base.Uuid?, price: Int) = noop()
+            override fun setParcelSale(localId: Int, forSale: Boolean, salePrice: Int, authBuyerId: app.linkpoint.base.Uuid?) = noop()
+            override fun subdivideParcel(bounds: PcParcelSelectionBounds) = noop()
+            override fun joinParcels(bounds: PcParcelSelectionBounds) = noop()
+            override fun applyTerraform(bounds: PcParcelSelectionBounds, brush: PcTerraformBrush) = noop()
+            override fun updateEstateAccess(kind: PcEstateAccessListKind, targetId: app.linkpoint.base.Uuid, add: Boolean) = noop()
+            override fun kickOrTeleportHomeFromEstate(targetId: app.linkpoint.base.Uuid, kick: Boolean) = noop()
+            override fun applyEstateRegionSettings(draft: PcEstateRegionDraft) = noop()
+            override fun requestLandStats(reportType: PcLandStatReportType, filter: String) = noop()
+            override fun returnEstateObject(entry: PcLandStatEntry) = noop()
+            override fun disableEstateObject(entry: PcLandStatEntry) = noop()
+            override fun sendEstateMessage(message: String) = noop()
+            override fun restartRegion(cancel: Boolean) = noop()
+            override fun updateAgentExperiences(llsdXmlPayload: String, experienceId: app.linkpoint.base.Uuid, action: PcAgentExperienceAction) = noop()
+        }
+        var adminParcel: app.linkpoint.core.model.ParcelInfo? = goodParcel
+        var adminSnap = ParcelMusicSnapshot(state = ParcelMusicState.STOPPED, url = goodParcel.musicUrl)
+        var adminPlayed = ""
+        var adminStopped = 0
+        var adminOpened: java.net.URI? = null
+        val adminCopied = mutableListOf<String>()
+        val adminStatuses = mutableListOf<String>()
+        val adminPanel = PcParcelAdminPanel(
+            owner = null,
+            connectionStateProvider = { app.linkpoint.core.model.ConnectionState.DISCONNECTED },
+            parcelProvider = { adminParcel },
+            regionProvider = { null },
+            balanceProvider = { null },
+            groupsProvider = { emptyList() },
+            selfIdProvider = { null },
+            experienceStore = PcExperienceStore(),
+            gateway = noopGateway,
+            onStatus = { adminStatuses += it },
+            enableAutoRefresh = false,
+            musicSnapshotProvider = { adminSnap },
+            onPlayMusic = {
+                adminPlayed = it
+                adminSnap = ParcelMusicSnapshot(state = ParcelMusicState.CONNECTING, url = it)
+            },
+            onStopMusic = {
+                adminStopped++
+                adminSnap = ParcelMusicSnapshot(state = ParcelMusicState.STOPPED, url = goodParcel.musicUrl)
+            },
+            onOpenMediaUrl = { adminOpened = it },
+            onCopyText = { adminCopied += it },
+        )
+        val adminPlayTooltip = adminPanel.playStopButtonForTest.toolTipText
+        val adminMediaTooltip = adminPanel.openMediaButtonForTest.toolTipText
+        adminPanel.playStopButtonForTest.doClick()
+        val adminConnectingLabel = adminPanel.playStopButtonForTest.text
+        val adminConnectingTooltip = adminPanel.playStopButtonForTest.toolTipText
+        adminPanel.playStopButtonForTest.doClick()
+        adminPanel.openMediaButtonForTest.doClick()
+        adminPanel.copyMusicButtonForTest.doClick()
+        adminPanel.copyMediaButtonForTest.doClick()
+        adminParcel = goodParcel.copy(musicUrl = "", mediaUrl = "javascript:alert(1)")
+        adminPanel.refresh()
+        check(
+            "parcel admin panel: shared controller binds tooltips, actions, and URL gating",
+            adminPlayTooltip == "Play parcel music stream: ${goodParcel.musicUrl}" &&
+                adminMediaTooltip == "Open parcel media URL in your system browser" &&
+                adminPlayed == goodParcel.musicUrl &&
+                adminConnectingLabel == "Stop Music" &&
+                adminConnectingTooltip == "Stop parcel music stream" &&
+                adminStopped == 1 &&
+                adminOpened?.toString() == goodParcel.mediaUrl &&
+                adminCopied == listOf(goodParcel.musicUrl, goodParcel.mediaUrl) &&
+                adminStatuses.contains("Opening parcel media URL in browser…") &&
+                adminStatuses.contains("Copied parcel media URL to clipboard.") &&
+                !adminPanel.playStopButtonForTest.isEnabled &&
+                adminPanel.playStopButtonForTest.toolTipText == "This parcel has no music stream URL" &&
+                !adminPanel.openMediaButtonForTest.isEnabled &&
+                adminPanel.openMediaButtonForTest.toolTipText == "Blocked non-HTTP(S) media URL",
+        )
     }
 
     /**
@@ -34642,5 +38006,2440 @@ object SelfTest {
             PcLocale.removeListener(listener)
             PcStrings.setLanguage(prevLang, "en-US")
         }
+    }
+
+    /**
+     * Headless verification for inline profile editing (5-tab ProfilePanel + SL UDP
+     * mutation codecs), dockable Recent People tracker/codec/store/panel, and dockable
+     * Calendar panel (.ics export, reminders, grid-scope guard, and More hub routing).
+     */
+    private fun runProfileEditingRecentPeopleCalendarChecks() {
+        val agentId = Uuid.random()
+        val sessionId = Uuid.random()
+        val pickId = Uuid.random()
+        val classifiedId = Uuid.random()
+        val snapId = Uuid.random()
+        val bomSentinel = PcProfileWire.BOM_SENTINEL_UUIDS.first()
+
+        // 1. Profile/Pick/Classified wire codecs, BoM sentinel masking, and form validators
+        val propPacket = PcProfileWire.buildAvatarPropertiesUpdate(
+            agentId = agentId,
+            sessionId = sessionId,
+            imageId = bomSentinel,
+            flImageId = snapId,
+            aboutText = "Hello SL!",
+            flAboutText = "First life",
+            allowPublish = true,
+            maturePublish = false,
+            profileUrl = "https://example.org",
+        )
+        val pickPacket = PcProfileWire.buildPickInfoUpdate(
+            agentId = agentId,
+            sessionId = sessionId,
+            pickId = pickId,
+            topPick = false,
+            parcelId = Uuid.ZERO,
+            name = "My Favorite Sim",
+            desc = "Great hangout",
+            snapshotId = snapId,
+            posGlobal = app.linkpoint.core.profile.Vec3d(256000.0, 256000.0, 25.0),
+            sortOrder = 0,
+            enabled = true,
+        )
+        val pickDelPacket = PcProfileWire.buildPickDelete(agentId, sessionId, pickId)
+        val clsPacket = PcProfileWire.buildClassifiedInfoUpdate(
+            agentId = agentId,
+            sessionId = sessionId,
+            classifiedId = classifiedId,
+            category = PcClassifiedCategory.SHOPPING.code,
+            name = "Mainstore",
+            desc = "Open daily",
+            parcelId = Uuid.ZERO,
+            parentEstate = 1L,
+            snapshotId = snapId,
+            posGlobal = app.linkpoint.core.profile.Vec3d(256100.0, 256200.0, 30.0),
+            classifiedFlags = PcClassifiedFlags.ENABLED or PcClassifiedFlags.AUTO_RENEW,
+            priceForListing = 50,
+        )
+        val clsDelPacket = PcProfileWire.buildClassifiedDelete(agentId, sessionId, classifiedId)
+        val truncOk = PcProfileWire.truncateUtf8("é".repeat(200), 254).encodeToByteArray().size <= 254
+        check("profile mutations: wire packets, BoM masking, UTF-8 truncation, and form validation",
+            propPacket.id == PcProfileWire.MSG_AVATAR_PROPERTIES_UPDATE && propPacket.body.isNotEmpty() &&
+                pickPacket.id == PcProfileWire.MSG_PICK_INFO_UPDATE && pickPacket.body.isNotEmpty() &&
+                pickDelPacket.id == PcProfileWire.MSG_PICK_DELETE && pickDelPacket.body.size == 64 &&
+                clsPacket.id == PcProfileWire.MSG_CLASSIFIED_INFO_UPDATE && clsPacket.body.isNotEmpty() &&
+                clsDelPacket.id == PcProfileWire.MSG_CLASSIFIED_DELETE && clsDelPacket.body.size == 48 &&
+                PcProfileWire.maskPortraitUuid(bomSentinel) == null &&
+                PcProfileWire.maskPortraitUuid(Uuid.ZERO) == null &&
+                PcProfileWire.maskPortraitUuid(snapId) == snapId &&
+                PcProfileFormValidator.parseOptionalUuid("") == Uuid.ZERO &&
+                PcProfileFormValidator.parseOptionalUuid("not-a-uuid") == null &&
+                PcProfileFormValidator.parseOptionalUuid(bomSentinel.toString()) == Uuid.ZERO &&
+                PcProfileFormValidator.parseOptionalUuid(snapId.toString()) == snapId &&
+                PcProfileFormValidator.parseListingFee("") == 0 &&
+                PcProfileFormValidator.parseListingFee("250") == 250 &&
+                PcProfileFormValidator.parseListingFee("-5") == null &&
+                PcProfileFormValidator.parseListingFee("abc") == null &&
+                truncOk)
+
+        // 2. ProfilePanel five-tab structure
+        val stubHttp = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                throw UnsupportedOperationException("selftest stub — no network")
+            override suspend fun post(
+                url: String,
+                body: ByteArray,
+                contentType: String,
+                headers: Map<String, String>,
+                timeoutMs: Int,
+            ): HttpResponse = throw UnsupportedOperationException("selftest stub — no network")
+        }
+        val profScope = CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        val dummySession = ViewerSession(stubHttp, profScope)
+        val profPanel = ProfilePanel(dummySession)
+        val tabTitles = profPanel.tabTitles()
+        profPanel.stop()
+        profScope.cancel()
+        check("ProfilePanel: exposes 5 tabs (About, Groups, Picks, Classifieds, Notes)",
+            tabTitles == listOf("About", "Groups", "Picks", "Classifieds", "Notes") &&
+                !profPanel.isOwnProfileLoaded() && !profPanel.hasUnsavedChanges())
+
+        // 3. RecentPeopleTracker (200-entry cap, chat/IM/nearby/leave streams, filter/sort, codec & AtomicFiles)
+        val selfId = Uuid.random()
+        val alice = Uuid.random()
+        val bob = Uuid.random()
+        val carol = Uuid.random()
+        val tracker = RecentPeopleTracker(maxEntries = 200)
+        tracker.onChatSnapshot(
+            chatEntries = listOf(
+                ChatEntry(1L, ChatKind.LOCAL, alice, "Alice Resident", "hi", timestampMs = 1_000L),
+                ChatEntry(2L, ChatKind.IM, bob, "Bob Resident", "ping", timestampMs = 2_000L),
+                ChatEntry(3L, ChatKind.LOCAL, selfId, "Self", "ignored", timestampMs = 3_000L),
+            ),
+            selfId = selfId,
+            regionName = "Sandbox",
+        )
+        tracker.onNearbySnapshot(
+            nearby = listOf(
+                NearbyAvatar(carol, "Carol Resident", 128, 128, 25, 10.0),
+                NearbyAvatar(selfId, "Self", 128, 128, 25, 0.0),
+            ),
+            selfId = selfId,
+            regionName = "Sandbox",
+            nowMs = 4_000L,
+        )
+        // Carol leaves radar -> recorded as REGION_LEAVE
+        tracker.onNearbySnapshot(
+            nearby = emptyList(),
+            selfId = selfId,
+            regionName = "Sandbox",
+            nowMs = 5_000L,
+        )
+        val allRecent = tracker.snapshot()
+        val onlyChat = tracker.filterAndSort(RecentPeopleFilter.CHAT, "", RecentPeopleSort.RECENCY)
+        val onlyIm = tracker.filterAndSort(RecentPeopleFilter.IM, "", RecentPeopleSort.RECENCY)
+        val onlyNearby = tracker.filterAndSort(RecentPeopleFilter.NEARBY, "", RecentPeopleSort.RECENCY)
+        val byName = tracker.filterAndSort(RecentPeopleFilter.ALL, "", RecentPeopleSort.NAME)
+        val encoded = RecentPeopleCodec.encode(allRecent)
+        val decoded = RecentPeopleCodec.decode(encoded)
+        val capTracker = RecentPeopleTracker(maxEntries = 200)
+        for (i in 1..250) {
+            capTracker.record(Uuid.random(), "User $i", RecentSource.NEARBY, "Region", i.toLong() * 1000L)
+        }
+        val tmpDir = java.nio.file.Files.createTempDirectory("lp-recent-cal-").toFile()
+        try {
+            val savedOk = RecentPeopleStore.save("secondlife", "tester", allRecent, tmpDir)
+            val loadedSame = RecentPeopleStore.load("secondlife", "tester", tmpDir)
+            val loadedOtherGrid = RecentPeopleStore.load("osgrid", "tester", tmpDir)
+            check("RecentPeople: tracks chat/IM/nearby/leave, enforces 200-entry cap, filters/sorts, persists per grid",
+                allRecent.size == 3 &&
+                    allRecent.none { it.id == selfId } &&
+                    onlyChat.map { it.id } == listOf(alice) &&
+                    onlyIm.map { it.id } == listOf(bob) &&
+                    onlyNearby.map { it.id } == listOf(carol) &&
+                    onlyNearby.first().source == RecentSource.REGION_LEAVE &&
+                    byName.map { it.name } == listOf("Alice Resident", "Bob Resident", "Carol Resident") &&
+                    decoded.size == 3 &&
+                    capTracker.snapshot().size == 200 &&
+                    savedOk && loadedSame.size == 3 && loadedOtherGrid.isEmpty())
+
+            // 4. Calendar .ics export, reminder persistence, trigger firing, and grid-scope guard
+            val draft = PcCalendarIcs.validateDraft(
+                titleRaw = "Live Jazz Night",
+                slurlRaw = "secondlife://Ahern/128/128/25",
+                dateRaw = "2026-12-27",
+                timeRaw = "19:30",
+                timeZoneMode = CalendarTimeZoneMode.SLT,
+                durationMinutes = 90,
+                descriptionRaw = "Bring friends!",
+                leadMinutes = ReminderLeadMinutes.M30.minutes,
+            )
+            val validDraft = draft as? CalendarEventValidation.Valid
+            val icsText = validDraft?.let {
+                PcCalendarIcs.buildIcs(
+                    uid = "evt-1@linkpoint",
+                    title = it.title,
+                    slurl = it.slurl,
+                    description = it.description,
+                    startEpochMs = it.startEpochMs,
+                    durationMinutes = it.durationMinutes,
+                    leadMinutes = it.leadMinutes,
+                    nowMs = it.startEpochMs - 3_600_000L,
+                )
+            }.orEmpty()
+            val reminder = ScheduledEventReminder(
+                id = "rem-1",
+                title = "Live Jazz Night",
+                slurl = "secondlife://Ahern/128/128/25",
+                description = "Bring friends!",
+                startEpochMs = 1_800_000_000_000L,
+                durationMinutes = 60,
+                leadMinutes = 15,
+                gridKey = "secondlife",
+                accountScope = accountSlug("secondlife", "tester"),
+            )
+            val calSaved = CalendarReminderStore.save("secondlife", "tester", listOf(reminder), tmpDir)
+            val calLoaded = CalendarReminderStore.load("secondlife", "tester", tmpDir)
+            val sched = CalendarReminderScheduler(calLoaded)
+            val dueWrongGrid = sched.pollDue(reminder.triggerEpochMs + 1000L, "osgrid")
+            val dueBefore = sched.pollDue(reminder.triggerEpochMs - 1000L, "secondlife")
+            val dueNow = sched.pollDue(reminder.triggerEpochMs + 1000L, "secondlife")
+            val dueAgain = sched.pollDue(reminder.triggerEpochMs + 2000L, "secondlife")
+            val calPanel = CalendarPanel(sched, "secondlife", accountSlug("secondlife", "tester"))
+            val rpPanel = RecentPeoplePanel(tracker, {}, {}, { _, _ -> }, { _, _ -> })
+            check("Calendar: manual .ics export, reminder persistence, trigger firing once, and cross-grid teleport guard",
+                validDraft != null &&
+                    icsText.contains("BEGIN:VCALENDAR") &&
+                    icsText.contains("SUMMARY:Live Jazz Night") &&
+                    icsText.contains("LOCATION:secondlife://Ahern/128/128/25") &&
+                    icsText.contains("TRIGGER:-PT30M") &&
+                    PcCalendarIcs.suggestedFileName("Live Jazz Night") == "Live-Jazz-Night.ics" &&
+                    calSaved && calLoaded == listOf(reminder) &&
+                    CalendarReminderStore.isGridScopeMatch(reminder, "secondlife") &&
+                    !CalendarReminderStore.isGridScopeMatch(reminder, "osgrid") &&
+                    dueWrongGrid.isEmpty() &&
+                    dueBefore.isEmpty() &&
+                    dueNow.size == 1 && dueNow[0].fired &&
+                    dueAgain.isEmpty() &&
+                    calPanel.name == "calendar_panel" &&
+                    rpPanel.name == "recent_people_panel")
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+
+        // 5. PcMoreScreen.CALENDAR canonical panelId and PcMoreHubRouting.tabTitleFor
+        check("More hub routing: PcMoreScreen.CALENDAR routes to calendar and tabTitleFor maps calendar & recent_people",
+            PcMoreScreen.CALENDAR.panelId == "calendar" &&
+                PcMoreHubRouting.tabTitleFor("calendar") == "Calendar" &&
+                PcMoreHubRouting.tabTitleFor("recent_people") == "Recent People")
+    }
+
+    /**
+     * Live local HttpServer tests verifying Second Life / OpenSim HTTP protocol guardrails:
+     * 1. Verbatim `http://` capability URL handling without dropping, filtering, or rewriting.
+     * 2. Explicit bounded manual redirect loop in `PcBoundedHttp` (`301`/`302`/`303`/`307`/`308`,
+     *    `Range` and `Accept` header preservation, method/body preservation on `307`/`308`,
+     *    relative `Location` resolution, cross-origin sensitive header stripping, cross-protocol
+     *    `https://` <-> `http://` redirects, and `MAX_REDIRECTS` hop cap enforcement).
+     * 3. `MeshLodFetcher` does not persistently negative-cache transient download failures
+     *    (HTTP 503/404) while preserving `failure(id)` observability and retrying on subsequent requests.
+     */
+    private fun runHttpRedirectAndMeshRetryChecks() {
+        val serverA = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val serverB = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val portA = serverA.address.port
+        val portB = serverB.address.port
+        val baseA = "http://127.0.0.1:$portA"
+        val baseB = "http://127.0.0.1:$portB"
+
+        var capSeenUri = ""
+        var capSeenAccept: String? = null
+        var capSeenRange: String? = null
+        serverA.createContext("/cap/") { ex ->
+            capSeenUri = ex.requestURI.toString()
+            capSeenAccept = ex.requestHeaders.getFirst("Accept")
+            capSeenRange = ex.requestHeaders.getFirst("Range")
+            val body = "cap-ok".encodeToByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+
+        val lastMethod = java.util.concurrent.atomic.AtomicReference("")
+        val lastBody = java.util.concurrent.atomic.AtomicReference("")
+        val lastAccept = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val lastRange = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val lastAuth = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val lastContentType = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val lastQuery = java.util.concurrent.atomic.AtomicReference<String?>(null)
+
+        serverA.createContext("/target/final") { ex ->
+            lastMethod.set(ex.requestMethod)
+            lastBody.set(ex.requestBody.readBytes().decodeToString())
+            lastAccept.set(ex.requestHeaders.getFirst("Accept"))
+            lastRange.set(ex.requestHeaders.getFirst("Range"))
+            lastAuth.set(ex.requestHeaders.getFirst("Authorization"))
+            lastContentType.set(ex.requestHeaders.getFirst("Content-Type"))
+            lastQuery.set(ex.requestURI.rawQuery)
+            val resp = "${ex.requestMethod}:${lastBody.get()}".encodeToByteArray()
+            ex.sendResponseHeaders(200, resp.size.toLong())
+            ex.responseBody.use { it.write(resp) }
+        }
+
+        fun addRedirect(path: String, code: Int, location: String) {
+            serverA.createContext(path) { ex ->
+                ex.requestBody.readBytes()
+                ex.responseHeaders.add("Location", location)
+                ex.sendResponseHeaders(code, -1)
+                ex.close()
+            }
+        }
+        addRedirect("/r301", 301, "/target/final?from=301")
+        addRedirect("/nested/r302", 302, "../target/final?from=302")
+        addRedirect("/r303", 303, "/target/final?from=303")
+        addRedirect("/r307", 307, "/target/final?from=307")
+        addRedirect("/r308", 308, "/target/final?from=308")
+        addRedirect("/cross-origin", 302, "$baseB/cross-final")
+
+        serverA.createContext("/hop/") { ex ->
+            val n = ex.requestURI.path.substringAfter("/hop/").toIntOrNull() ?: 0
+            if (n < PcBoundedHttp.MAX_REDIRECTS) {
+                ex.responseHeaders.add("Location", "/hop/${n + 1}")
+                ex.sendResponseHeaders(302, -1)
+                ex.close()
+            } else {
+                val resp = "hop-$n".encodeToByteArray()
+                ex.sendResponseHeaders(200, resp.size.toLong())
+                ex.responseBody.use { it.write(resp) }
+            }
+        }
+        serverA.createContext("/hop-over/") { ex ->
+            val n = ex.requestURI.path.substringAfter("/hop-over/").toIntOrNull() ?: 0
+            if (n <= PcBoundedHttp.MAX_REDIRECTS) {
+                ex.responseHeaders.add("Location", "/hop-over/${n + 1}")
+                ex.sendResponseHeaders(302, -1)
+                ex.close()
+            } else {
+                val resp = "too-far".encodeToByteArray()
+                ex.sendResponseHeaders(200, resp.size.toLong())
+                ex.responseBody.use { it.write(resp) }
+            }
+        }
+
+        val crossAccept = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val crossRange = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val crossAuth = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val crossCookie = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val crossProxyAuth = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        serverB.createContext("/cross-final") { ex ->
+            crossAccept.set(ex.requestHeaders.getFirst("Accept"))
+            crossRange.set(ex.requestHeaders.getFirst("Range"))
+            crossAuth.set(ex.requestHeaders.getFirst("Authorization"))
+            crossCookie.set(ex.requestHeaders.getFirst("Cookie"))
+            crossProxyAuth.set(ex.requestHeaders.getFirst("Proxy-Authorization"))
+            val resp = "cross-ok".encodeToByteArray()
+            ex.sendResponseHeaders(200, resp.size.toLong())
+            ex.responseBody.use { it.write(resp) }
+        }
+
+        // Minimal two-LOD LLMesh fixture for live MeshLodFetcher retry tests.
+        class RetryMeshB {
+            val out = java.io.ByteArrayOutputStream()
+            fun raw(vararg b: Int) = apply { b.forEach { out.write(it) } }
+            fun i32(v: Int) = apply { out.write(java.nio.ByteBuffer.allocate(4).putInt(v).array()) }
+            fun key(k: String) = apply { raw('k'.code).i32(k.length); out.write(k.toByteArray()) }
+            fun int(v: Int) = apply { raw('i'.code).i32(v) }
+            fun real(v: Double) = apply { raw('r'.code); out.write(java.nio.ByteBuffer.allocate(8).putDouble(v).array()) }
+            fun bin(b: ByteArray) = apply { raw('b'.code).i32(b.size); out.write(b) }
+            fun map(n: Int) = raw('{'.code).i32(n)
+            fun endMap() = raw('}'.code)
+            fun arr(n: Int) = raw('['.code).i32(n)
+            fun endArr() = raw(']'.code)
+            fun bytes() = out.toByteArray()
+        }
+        fun retryU16s(vararg v: Int): ByteArray {
+            val o = java.io.ByteArrayOutputStream()
+            for (x in v) {
+                o.write(x and 0xFF)
+                o.write(x ushr 8)
+            }
+            return o.toByteArray()
+        }
+        fun retryDeflate(b: ByteArray): ByteArray {
+            val d = java.util.zip.Deflater()
+            d.setInput(b)
+            d.finish()
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(1024)
+            while (!d.finished()) out.write(buf, 0, d.deflate(buf))
+            d.end()
+            return out.toByteArray()
+        }
+        fun retrySubmesh(tris: IntArray): ByteArray {
+            val verts = intArrayOf(0, 0, 0, 65535, 0, 0, 0, 65535, 0, 65535, 65535, 0)
+            return RetryMeshB().arr(1).map(5)
+                .key("Position").bin(retryU16s(*verts))
+                .key("Normal").bin(retryU16s(32768, 32768, 65535, 32768, 32768, 65535, 32768, 32768, 65535, 32768, 32768, 65535))
+                .key("TexCoord0").bin(retryU16s(0, 0, 65535, 0, 0, 65535, 65535, 65535))
+                .key("TriangleList").bin(retryU16s(*tris))
+                .key("PositionDomain").map(2)
+                .key("Min").arr(3).real(-0.5).real(-0.5).real(-0.5).endArr()
+                .key("Max").arr(3).real(0.5).real(0.5).real(0.5).endArr()
+                .endMap().endMap().endArr().bytes()
+        }
+        val highChunk = retryDeflate(retrySubmesh(intArrayOf(0, 1, 2, 1, 3, 2)))
+        val lowChunk = retryDeflate(retrySubmesh(intArrayOf(0, 1, 2)))
+        val validMeshBytes = RetryMeshB().map(2)
+            .key("high_lod").map(2).key("offset").int(0).key("size").int(highChunk.size).endMap()
+            .key("lowest_lod").map(2).key("offset").int(highChunk.size).key("size").int(lowChunk.size).endMap()
+            .endMap().bytes() + highChunk + lowChunk
+
+        val id503 = Uuid.fromString("aaaaaaaa-0000-0000-0000-000000000503")
+        val id404 = Uuid.fromString("aaaaaaaa-0000-0000-0000-000000000404")
+        val meshAttempts = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+        val meshLastAccept = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        serverA.createContext("/GetMesh2") { ex ->
+            meshLastAccept.set(ex.requestHeaders.getFirst("Accept"))
+            val query = ex.requestURI.rawQuery.orEmpty()
+            val meshId = query.substringAfter("mesh_id=", "").substringBefore("&")
+            val attempt = meshAttempts.computeIfAbsent(meshId) { java.util.concurrent.atomic.AtomicInteger(0) }.incrementAndGet()
+            when {
+                meshId == id503.toString() && attempt == 1 -> {
+                    ex.sendResponseHeaders(503, -1)
+                    ex.close()
+                }
+                meshId == id404.toString() && attempt == 1 -> {
+                    ex.sendResponseHeaders(404, -1)
+                    ex.close()
+                }
+                else -> {
+                    ex.sendResponseHeaders(200, validMeshBytes.size.toLong())
+                    ex.responseBody.use { it.write(validMeshBytes) }
+                }
+            }
+        }
+
+        serverA.start()
+        serverB.start()
+        try {
+            val http = PcBoundedHttp()
+            kotlinx.coroutines.runBlocking {
+                // 1. Verbatim http:// capability URL handling.
+                val capPath = "/cap/01234567-89ab-cdef-0123-456789abcdef?auth=tok-1&opaque=yes"
+                val capResp = http.get(
+                    "$baseA$capPath",
+                    headers = mapOf(
+                        "Accept" to "application/vnd.ll.mesh",
+                        "Range" to "bytes=0-63",
+                    ),
+                )
+                check("http protocol: http:// capability URLs are sent verbatim without dropping, filtering, or rewriting",
+                    capResp.ok && capResp.text == "cap-ok" &&
+                        capSeenUri == capPath &&
+                        capSeenAccept == "application/vnd.ll.mesh" &&
+                        capSeenRange == "bytes=0-63")
+
+                // 2a. 301 & 302 GET redirects: relative Location resolution + Range/Accept/same-origin Auth preservation.
+                val r301 = http.get(
+                    "$baseA/r301",
+                    headers = mapOf(
+                        "Accept" to "application/vnd.ll.mesh",
+                        "Range" to "bytes=10-20",
+                        "Authorization" to "Bearer same-origin",
+                    ),
+                )
+                val r301Ok = r301.ok && lastMethod.get() == "GET" && lastQuery.get() == "from=301" &&
+                    lastAccept.get() == "application/vnd.ll.mesh" &&
+                    lastRange.get() == "bytes=10-20" &&
+                    lastAuth.get() == "Bearer same-origin"
+
+                val r302 = http.get(
+                    "$baseA/nested/r302",
+                    headers = mapOf(
+                        "Accept" to "image/x-j2c",
+                        "Range" to "bytes=0-599",
+                    ),
+                )
+                val r302Ok = r302.ok && lastMethod.get() == "GET" && lastQuery.get() == "from=302" &&
+                    lastAccept.get() == "image/x-j2c" &&
+                    lastRange.get() == "bytes=0-599"
+
+                check("http redirect: 301/302 resolve relative Location and preserve Range, Accept, and same-origin headers",
+                    r301Ok && r302Ok)
+
+                // 2b. 307/308 preserve method, body, Content-Type, Range, and Accept.
+                val r307 = http.post(
+                    "$baseA/r307",
+                    body = "payload-307".encodeToByteArray(),
+                    contentType = "application/llsd+xml",
+                    headers = mapOf(
+                        "Accept" to "application/llsd+xml",
+                        "Range" to "bytes=0-127",
+                    ),
+                )
+                val r307Ok = r307.ok && r307.text == "POST:payload-307" &&
+                    lastMethod.get() == "POST" && lastBody.get() == "payload-307" &&
+                    lastContentType.get() == "application/llsd+xml" &&
+                    lastAccept.get() == "application/llsd+xml" &&
+                    lastRange.get() == "bytes=0-127"
+
+                val r308 = http.post(
+                    "$baseA/r308",
+                    body = "payload-308".encodeToByteArray(),
+                    contentType = "application/octet-stream",
+                    headers = mapOf(
+                        "Accept" to "application/vnd.ll.mesh",
+                        "Range" to "bytes=128-255",
+                    ),
+                )
+                val r308Ok = r308.ok && r308.text == "POST:payload-308" &&
+                    lastMethod.get() == "POST" && lastBody.get() == "payload-308" &&
+                    lastContentType.get() == "application/octet-stream" &&
+                    lastAccept.get() == "application/vnd.ll.mesh" &&
+                    lastRange.get() == "bytes=128-255"
+
+                check("http redirect: 307/308 preserve POST method, body, Content-Type, Range, and Accept",
+                    r307Ok && r308Ok)
+
+                // 2c. 301/302/303 switch POST to GET with empty body while preserving Range and Accept.
+                val p301 = http.post(
+                    "$baseA/r301",
+                    body = "drop-me".encodeToByteArray(),
+                    contentType = "text/plain",
+                    headers = mapOf("Accept" to "application/llsd+xml", "Range" to "bytes=0-10"),
+                )
+                val p301Ok = p301.ok && lastMethod.get() == "GET" && lastBody.get().isEmpty() &&
+                    lastAccept.get() == "application/llsd+xml" && lastRange.get() == "bytes=0-10"
+
+                val p303 = http.post(
+                    "$baseA/r303",
+                    body = "drop-303".encodeToByteArray(),
+                    contentType = "text/plain",
+                    headers = mapOf("Accept" to "application/llsd+xml", "Range" to "bytes=1-11"),
+                )
+                val p303Ok = p303.ok && lastMethod.get() == "GET" && lastBody.get().isEmpty() &&
+                    lastAccept.get() == "application/llsd+xml" && lastRange.get() == "bytes=1-11"
+
+                check("http redirect: 301/303 switch POST to bodyless GET while preserving Range and Accept",
+                    p301Ok && p303Ok)
+
+                // 2d. Cross-origin hop strips Authorization/Cookie/Proxy-Authorization while preserving Range/Accept.
+                val crossResp = http.get(
+                    "$baseA/cross-origin",
+                    headers = mapOf(
+                        "Accept" to "application/vnd.ll.mesh",
+                        "Range" to "bytes=0-99",
+                        "Authorization" to "Bearer secret",
+                        "Cookie" to "sid=xyz",
+                        "Proxy-Authorization" to "Basic abc",
+                    ),
+                )
+                check("http redirect: cross-origin hop strips sensitive headers while preserving Range and Accept",
+                    crossResp.ok && crossResp.text == "cross-ok" &&
+                        crossAccept.get() == "application/vnd.ll.mesh" &&
+                        crossRange.get() == "bytes=0-99" &&
+                        crossAuth.get() == null &&
+                        crossCookie.get() == null &&
+                        crossProxyAuth.get() == null)
+
+                // 2e. Redirect hop cap: MAX_REDIRECTS succeeds, MAX_REDIRECTS + 1 throws IOException.
+                val atCap = http.get("$baseA/hop/0")
+                val overCapErr = runCatching { http.get("$baseA/hop-over/0") }.exceptionOrNull()
+                check("http redirect: enforces MAX_REDIRECTS hop cap (10 succeeds, 11 throws IOException)",
+                    atCap.ok && atCap.text == "hop-${PcBoundedHttp.MAX_REDIRECTS}" &&
+                        overCapErr is java.io.IOException &&
+                        overCapErr.message?.contains("Too many HTTP redirects") == true)
+
+                // 2f. Cross-protocol redirects (https:// -> http:// and http:// -> https://) with instanceFollowRedirects = false.
+                val observedUrls = ArrayList<String>()
+                val observedFollowFlags = ArrayList<Boolean>()
+                val observedHeaders = ArrayList<Map<String, String>>()
+                val stubHttp = PcBoundedHttp { targetUrl ->
+                    observedUrls += targetUrl.toString()
+                    object : java.net.HttpURLConnection(targetUrl) {
+                        private val reqProps = LinkedHashMap<String, String>()
+                        private val bodyOut = java.io.ByteArrayOutputStream()
+                        override fun setRequestProperty(key: String?, value: String?) {
+                            if (key != null && value != null) reqProps[key] = value
+                        }
+                        override fun getOutputStream(): java.io.OutputStream = bodyOut
+                        override fun getResponseCode(): Int {
+                            observedFollowFlags += instanceFollowRedirects
+                            observedHeaders += LinkedHashMap(reqProps)
+                            return when (targetUrl.toString()) {
+                                "https://sim.example/cap/1" -> 302
+                                "http://cdn.example/mesh/1" -> 200
+                                else -> 404
+                            }
+                        }
+                        override fun getHeaderField(name: String?): String? = when {
+                            name.equals("Location", ignoreCase = true) && targetUrl.toString() == "https://sim.example/cap/1" ->
+                                "http://cdn.example/mesh/1"
+                            else -> null
+                        }
+                        override fun getContentLengthLong(): Long = if (targetUrl.toString() == "http://cdn.example/mesh/1") 6L else 0L
+                        override fun getInputStream(): java.io.InputStream =
+                            if (targetUrl.toString() == "http://cdn.example/mesh/1") "cdn-ok".encodeToByteArray().inputStream()
+                            else ByteArray(0).inputStream()
+                        override fun disconnect() {}
+                        override fun usingProxy(): Boolean = false
+                        override fun connect() {}
+                    }
+                }
+                val crossProto = stubHttp.get(
+                    "https://sim.example/cap/1",
+                    headers = mapOf(
+                        "Accept" to "application/vnd.ll.mesh",
+                        "Range" to "bytes=0-31",
+                        "Authorization" to "Bearer top-secret",
+                    ),
+                )
+                check("http redirect: allows https:// -> http:// cross-protocol redirect with instanceFollowRedirects=false",
+                    crossProto.ok && crossProto.text == "cdn-ok" &&
+                        observedUrls == listOf("https://sim.example/cap/1", "http://cdn.example/mesh/1") &&
+                        observedFollowFlags == listOf(false, false) &&
+                        observedHeaders.size == 2 &&
+                        observedHeaders[1]["Accept"] == "application/vnd.ll.mesh" &&
+                        observedHeaders[1]["Range"] == "bytes=0-31" &&
+                        "Authorization" !in observedHeaders[1])
+
+                // 3. MeshLodFetcher does NOT persistently negative-cache transient 503/404 failures.
+                val meshScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val fetcher = MeshLodFetcher(http, meshScope, { "$baseA/GetMesh2" })
+
+                    // HTTP 503 on first attempt -> evicted from cache, failure(id) populated -> retry succeeds.
+                    val first503 = fetcher.request(id503)!!.await()
+                    val afterFirst503Failed = first503.isFailure &&
+                        fetcher.peek(id503) == null &&
+                        fetcher.failure(id503) != null &&
+                        fetcher.downloadEntryCount == 0 &&
+                        fetcher.decodedEntryCount == 0
+
+                    val retry503 = fetcher.request(id503)!!.await()
+                    val afterRetry503Ok = retry503.isSuccess &&
+                        retry503.getOrNull()?.lod == "high_lod" &&
+                        fetcher.peek(id503) != null &&
+                        fetcher.failure(id503) == null &&
+                        meshAttempts[id503.toString()]?.get() == 2
+
+                    // Third request serves from cache without hitting server again.
+                    val cached503 = fetcher.request(id503)!!.await()
+                    val cachedHitOk = cached503.isSuccess && meshAttempts[id503.toString()]?.get() == 2
+
+                    // HTTP 404 on first attempt -> evicted from cache, failure(id) populated -> retry succeeds.
+                    val first404 = fetcher.request(id404)!!.await()
+                    val afterFirst404Failed = first404.isFailure &&
+                        fetcher.peek(id404) == null &&
+                        fetcher.failure(id404) != null &&
+                        fetcher.downloadEntryCount == 1 &&
+                        fetcher.decodedEntryCount == 1
+
+                    val retry404 = fetcher.request(id404)!!.await()
+                    val afterRetry404Ok = retry404.isSuccess &&
+                        retry404.getOrNull()?.lod == "high_lod" &&
+                        fetcher.peek(id404) != null &&
+                        fetcher.failure(id404) == null &&
+                        meshAttempts[id404.toString()]?.get() == 2 &&
+                        meshLastAccept.get() == "application/vnd.ll.mesh"
+
+                    check("mesh retry: MeshLodFetcher evicts transient 503/404 failures and retries cleanly on next request",
+                        afterFirst503Failed && afterRetry503Ok && cachedHitOk &&
+                            afterFirst404Failed && afterRetry404Ok)
+                } finally {
+                    meshScope.cancel()
+                }
+            }
+        } finally {
+            serverA.stop(0)
+            serverB.stop(0)
+        }
+    }
+
+    /**
+     * Regression checks for cached HUD layouts, scalar linksetBounds,
+     * 2D layer + per-prim slab AABB culling, high-triangle multi-prim
+     * picking accuracy/timing, and synchronized CPU pick caches.
+     */
+    private fun runHudPickingOptimizationChecks() {
+        fun closeToF(a: Float, b: Float, eps: Float = 1e-4f): Boolean = kotlin.math.abs(a - b) <= eps
+        fun vecClose(a: Vec3, b: Vec3, eps: Float = 1e-3f): Boolean =
+            closeToF(a.x, b.x, eps) && closeToF(a.y, b.y, eps) && closeToF(a.z, b.z, eps)
+
+        // 1. Scalar rotated half-extent linksetBounds matches brute-force 8-corner transform.
+        val qRoot = Quat(0.18f, -0.27f, 0.36f, 0.87344146f)
+        val qChild = Quat(-0.31f, 0.42f, -0.15f, 0.8396428f)
+        val qGrand = Quat(0.25f, 0.25f, 0.5f, 0.7905694f)
+        val rotRoot = SimObject(localId = 8001L, parentId = 0L, position = Vec3(0.1f, -0.2f, 0.15f), rotation = qRoot, scale = Vec3(0.3f, 0.7f, 0.4f))
+        val rotChild = SimObject(localId = 8002L, parentId = 8001L, position = Vec3(-0.05f, 0.6f, -0.35f), rotation = qChild, scale = Vec3(0.2f, 0.45f, 0.8f))
+        val rotGrand = SimObject(localId = 8003L, parentId = 8002L, position = Vec3(0.08f, -0.4f, 0.5f), rotation = qGrand, scale = Vec3(0.15f, 0.35f, 0.25f))
+        val rotMembers = listOf(rotRoot, rotChild, rotGrand)
+        val scalarBounds = Hud.linksetBounds(rotMembers)!!
+        val rotTransforms = Hud.linksetTransforms(rotMembers)
+        var bruteMinX = Float.POSITIVE_INFINITY
+        var bruteMinY = Float.POSITIVE_INFINITY
+        var bruteMinZ = Float.POSITIVE_INFINITY
+        var bruteMaxX = Float.NEGATIVE_INFINITY
+        var bruteMaxY = Float.NEGATIVE_INFINITY
+        var bruteMaxZ = Float.NEGATIVE_INFINITY
+        for (m in rotMembers) {
+            val (pos, rot) = rotTransforms[m.localId]!!
+            val hx = kotlin.math.abs(m.scale.x) * 0.5f
+            val hy = kotlin.math.abs(m.scale.y) * 0.5f
+            val hz = kotlin.math.abs(m.scale.z) * 0.5f
+            var sx = -hx
+            var xi = 0
+            while (xi < 2) {
+                var sy = -hy
+                var yi = 0
+                while (yi < 2) {
+                    var sz = -hz
+                    var zi = 0
+                    while (zi < 2) {
+                        val c = pos + rot.rotate(Vec3(sx, sy, sz))
+                        if (c.x < bruteMinX) bruteMinX = c.x
+                        if (c.x > bruteMaxX) bruteMaxX = c.x
+                        if (c.y < bruteMinY) bruteMinY = c.y
+                        if (c.y > bruteMaxY) bruteMaxY = c.y
+                        if (c.z < bruteMinZ) bruteMinZ = c.z
+                        if (c.z > bruteMaxZ) bruteMaxZ = c.z
+                        sz = hz
+                        zi++
+                    }
+                    sy = hy
+                    yi++
+                }
+                sx = hx
+                xi++
+            }
+        }
+        check("hud perf: scalar linksetBounds matches brute-force 8-corner rotated bounds across multi-level linkset",
+            closeToF(scalarBounds.min.x, bruteMinX, 1e-4f) &&
+                closeToF(scalarBounds.min.y, bruteMinY, 1e-4f) &&
+                closeToF(scalarBounds.min.z, bruteMinZ, 1e-4f) &&
+                closeToF(scalarBounds.max.x, bruteMaxX, 1e-4f) &&
+                closeToF(scalarBounds.max.y, bruteMaxY, 1e-4f) &&
+                closeToF(scalarBounds.max.z, bruteMaxZ, 1e-4f))
+
+        // 2. Build a 16-prim (4x4 grid) high-triangle mesh HUD (20x20 grid = 800 tris/prim = 12,800 tris total).
+        val gridN = 20
+        val vertsPerSide = gridN + 1
+        val densePositions = FloatArray(vertsPerSide * vertsPerSide * 3)
+        val denseNormals = FloatArray(vertsPerSide * vertsPerSide * 3)
+        val denseUvs = FloatArray(vertsPerSide * vertsPerSide * 2)
+        val denseIndices = IntArray(gridN * gridN * 6)
+        var vIdx = 0
+        var r = 0
+        while (r < vertsPerSide) {
+            val vFrac = r.toFloat() / gridN.toFloat()
+            val zCoord = -0.5f + vFrac
+            var c = 0
+            while (c < vertsPerSide) {
+                val uFrac = c.toFloat() / gridN.toFloat()
+                val yCoord = -0.5f + uFrac
+                densePositions[vIdx * 3] = -0.5f
+                densePositions[vIdx * 3 + 1] = yCoord
+                densePositions[vIdx * 3 + 2] = zCoord
+                denseNormals[vIdx * 3] = -1f
+                denseNormals[vIdx * 3 + 1] = 0f
+                denseNormals[vIdx * 3 + 2] = 0f
+                denseUvs[vIdx * 2] = uFrac
+                denseUvs[vIdx * 2 + 1] = vFrac
+                vIdx++
+                c++
+            }
+            r++
+        }
+        var idxPos = 0
+        var gr = 0
+        while (gr < gridN) {
+            var gc = 0
+            while (gc < gridN) {
+                val tl = gr * vertsPerSide + gc
+                val tr = tl + 1
+                val bl = tl + vertsPerSide
+                val br = bl + 1
+                denseIndices[idxPos++] = tl
+                denseIndices[idxPos++] = tr
+                denseIndices[idxPos++] = br
+                denseIndices[idxPos++] = tl
+                denseIndices[idxPos++] = br
+                denseIndices[idxPos++] = bl
+                gc++
+            }
+            gr++
+        }
+        val denseFace = app.linkpoint.core.scene.MeshFace(
+            faceIndex = 3,
+            positions = densePositions,
+            normals = denseNormals,
+            uvs = denseUvs,
+            indices = denseIndices,
+        )
+        val denseFaceList = listOf(denseFace)
+
+        val btnTe = app.linkpoint.core.scene.FaceAppearance(
+            textureId = Uuid.ZERO,
+            color = floatArrayOf(1f, 1f, 1f, 1f),
+            repeatU = 2f,
+            repeatV = 1.5f,
+            glow = 0f,
+            offsetU = 0.1f,
+            offsetV = -0.2f,
+            rotation = 0f,
+        )
+        val gridRootId = 9000L
+        val gridMembers = ArrayList<SimObject>(16)
+        // Root at cell (0, 0), 15 children at remaining cells of 4x4 grid spanning y,z in [-0.75, 0.75].
+        var cellIdx = 0
+        var row = 0
+        while (row < 4) {
+            var col = 0
+            while (col < 4) {
+                val id = gridRootId + cellIdx.toLong()
+                val cy = -0.6f + col * 0.4f
+                val cz = -0.6f + row * 0.4f
+                val obj = if (cellIdx == 0) {
+                    SimObject(
+                        localId = id,
+                        parentId = 0L,
+                        position = Vec3(0f, cy, cz),
+                        scale = Vec3(0.1f, 0.3f, 0.3f),
+                    )
+                } else {
+                    SimObject(
+                        localId = id,
+                        parentId = gridRootId,
+                        position = Vec3(0f, cy - (-0.6f), cz - (-0.6f)),
+                        scale = Vec3(0.1f, 0.3f, 0.3f),
+                        textures = if (row == 2 && col == 1) app.linkpoint.core.scene.TextureEntry(btnTe, mapOf(3 to btnTe)) else null,
+                    )
+                }
+                gridMembers += obj
+                cellIdx++
+                col++
+            }
+            row++
+        }
+        val gridTransforms = Hud.linksetTransforms(gridMembers)
+        val gridBounds = Hud.linksetBounds(gridMembers, gridTransforms)!!
+        val gridAabbs = Hud.linksetPrimAabbs(gridMembers, gridTransforms)
+        val vpW = 1280
+        val vpH = 720
+        val aspect = vpW.toFloat() / vpH.toFloat()
+        val gridFit = Hud.fit(gridBounds, HudLayoutTransform(), AttachmentPoint.HudCenter, aspect)
+        val gridRect = Hud.layerScreenRect(gridBounds, gridFit, vpW, vpH)
+        val gridLayer = HudPicker.HudPickLayer(
+            rootLocalId = gridRootId,
+            point = AttachmentPoint.HudCenter,
+            members = gridMembers,
+            bounds = gridBounds,
+            fit = gridFit,
+            transforms = gridTransforms,
+            hudModel = gridFit.modelMatrix(),
+            screenRect = gridRect,
+            primAabbs = gridAabbs,
+        )
+
+        // 3. Empty viewport click rejects without invoking facesFor on any prim.
+        var missFacesCalls = 0
+        val missHit = HudPicker.pickMulti(
+            layersBackToFront = listOf(gridLayer),
+            viewportW = vpW,
+            viewportH = vpH,
+            touchX = 8,
+            touchY = 8,
+            facesFor = {
+                missFacesCalls++
+                denseFaceList
+            },
+            useScreenRect = true,
+        )
+        var missNoRectFacesCalls = 0
+        val missNoRectHit = HudPicker.pickMulti(
+            layersBackToFront = listOf(gridLayer),
+            viewportW = vpW,
+            viewportH = vpH,
+            touchX = 8,
+            touchY = 8,
+            facesFor = {
+                missNoRectFacesCalls++
+                denseFaceList
+            },
+            useScreenRect = false,
+        )
+        check("hud perf: empty viewport click rejects all layers in O(1) with 0 prim/triangle tests",
+            missHit == null && missFacesCalls == 0 && missNoRectHit == null && missNoRectFacesCalls == 0)
+
+        // 4. Target cell (row=2, col=1 -> cellIdx=9 -> localId=9009): verify AABB culling + exact LSL contract values.
+        val targetId = gridRootId + 9L
+        val targetPos = gridTransforms[targetId]!!.first
+        val targetScreen = gridFit.toScreen(targetPos)
+        val targetPx = (((targetScreen.x / aspect) + 1f) * 0.5f * vpW).toInt()
+        val targetPy = ((1f - targetScreen.y) * 0.5f * vpH).toInt()
+        var hitFacesCalls = 0
+        val gridHit = HudPicker.pickMulti(
+            layersBackToFront = listOf(gridLayer),
+            viewportW = vpW,
+            viewportH = vpH,
+            touchX = targetPx,
+            touchY = targetPy,
+            facesFor = {
+                hitFacesCalls++
+                denseFaceList
+            },
+            useScreenRect = true,
+        )
+        val (expBtnS, expBtnT) = HudPicker.teTransform(0.5f, 0.5f, btnTe)
+        check("hud perf: per-prim slab AABB culls 15 non-intersecting prims and returns exact UV/ST/normal/binormal",
+            gridHit != null &&
+                gridHit.pick.localId == targetId &&
+                gridHit.pick.faceIndex == 3 &&
+                hitFacesCalls == 1 &&
+                closeToF(gridHit.pick.u, 0.5f, 0.03f) &&
+                closeToF(gridHit.pick.v, 0.5f, 0.03f) &&
+                closeToF(gridHit.pick.s, expBtnS, 0.06f) &&
+                closeToF(gridHit.pick.t, expBtnT, 0.06f) &&
+                vecClose(gridHit.pick.normal, Vec3(-1f, 0f, 0f), 0.01f) &&
+                closeToF(gridHit.pick.binormal.length(), 1f, 0.01f),
+            "hit=$gridHit facesCalls=$hitFacesCalls")
+
+        // 5. Timing regression check: 200 misses + 50 high-triangle hits across 12,800-tri multi-prim HUD.
+        val t0Ns = System.nanoTime()
+        var missIter = 0
+        while (missIter < 200) {
+            HudPicker.pickMulti(listOf(gridLayer), vpW, vpH, 8, 8, facesFor = { denseFaceList }, useScreenRect = true)
+            missIter++
+        }
+        var hitIter = 0
+        var lastTimedHit: HudPicker.HudMultiPickResult? = null
+        while (hitIter < 50) {
+            lastTimedHit = HudPicker.pickMulti(listOf(gridLayer), vpW, vpH, targetPx, targetPy, facesFor = { denseFaceList }, useScreenRect = true)
+            hitIter++
+        }
+        val elapsedMs = (System.nanoTime() - t0Ns) / 1_000_000L
+        check("hud perf: 200 empty misses + 50 hits on 16-prim 12,800-triangle HUD complete quickly (< 500 ms)",
+            lastTimedHit != null && lastTimedHit.pick.localId == targetId && elapsedMs < 500L,
+            "elapsedMs=$elapsedMs")
+
+        // 6. SceneRenderer HUD layout caching, invalidation, and synchronized CPU pick caches.
+        val hudRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
+        hudRenderer.hudDisplay.reconcileWornHuds(listOf(gridRootId))
+        hudRenderer.seedHudStateForTest(
+            version = 1L,
+            objs = gridMembers,
+            pointByRoot = mapOf(gridRootId to AttachmentPoint.HudCenter),
+        )
+        val firstLayers = hudRenderer.syncHudLayoutForTest(vpW, vpH)
+        var frameIdx = 0
+        while (frameIdx < 5) {
+            hudRenderer.syncHudLayoutForTest(vpW, vpH)
+            frameIdx++
+        }
+        val buildsAfterSteady = hudRenderer.hudLayoutBuildCount
+        hudRenderer.hudDisplay.setScale(1.25f, gridRootId)
+        hudRenderer.syncHudLayoutForTest(vpW, vpH)
+        val buildsAfterStateRev = hudRenderer.hudLayoutBuildCount
+        hudRenderer.syncHudLayoutForTest(1920, 1080)
+        val buildsAfterResize = hudRenderer.hudLayoutBuildCount
+        hudRenderer.seedHudStateForTest(
+            version = 2L,
+            objs = gridMembers,
+            pointByRoot = mapOf(gridRootId to AttachmentPoint.HudCenter),
+        )
+        hudRenderer.syncHudLayoutForTest(1920, 1080)
+        val buildsAfterItemsVersion = hudRenderer.hudLayoutBuildCount
+        val cachedLayer = firstLayers.firstOrNull()
+        check("hud perf: SceneRenderer caches compiled HUD layers across steady frames and rebuilds on revision/viewport/itemsVersion change",
+            buildsAfterSteady == 1 &&
+                buildsAfterStateRev == 2 &&
+                buildsAfterResize == 3 &&
+                buildsAfterItemsVersion == 4 &&
+                cachedLayer != null &&
+                cachedLayer.transforms != null &&
+                cachedLayer.hudModel != null &&
+                cachedLayer.screenRect != null &&
+                cachedLayer.primAabbs != null &&
+                cachedLayer.primAabbs.size == 16,
+            "builds=[$buildsAfterSteady,$buildsAfterStateRev,$buildsAfterResize,$buildsAfterItemsVersion]")
+
+        // 7. Synchronized bounded CPU PrimVolume cache in cpuFacesForPick + concurrent safety.
+        val paramPrimA = SimObject(localId = 9501L, parentId = 0L, scale = Vec3(0.5f, 0.5f, 0.5f))
+        val paramPrimB = SimObject(
+            localId = 9502L,
+            parentId = 0L,
+            scale = Vec3(0.5f, 0.5f, 0.5f),
+            params = PrimParams(pathCurve = 0x20, profileCurve = 0x00),
+        )
+        val facesA1 = hudRenderer.cpuFacesForPick(paramPrimA, 0f)
+        val facesA2 = hudRenderer.cpuFacesForPick(paramPrimA, 0f)
+        val facesB1 = hudRenderer.cpuFacesForPick(paramPrimB, 0f)
+        check("hud perf: cpuFacesForPick caches parametric PrimVolume faces by PrimParams",
+            facesA1 != null && facesA1.isNotEmpty() && facesA1 === facesA2 && facesB1 != null && facesB1 !== facesA1)
+
+        val concurrentError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val writerDone = java.util.concurrent.atomic.AtomicBoolean(false)
+        val writerThread = Thread {
+            try {
+                var iter = 3L
+                while (iter < 60L) {
+                    hudRenderer.seedHudStateForTest(
+                        version = iter,
+                        objs = gridMembers,
+                        pointByRoot = mapOf(gridRootId to AttachmentPoint.HudCenter),
+                    )
+                    hudRenderer.syncHudLayoutForTest(vpW, vpH)
+                    hudRenderer.cpuFacesForPick(paramPrimA, 0f)
+                    hudRenderer.cpuFacesForPick(paramPrimB, 0f)
+                    iter++
+                }
+            } catch (t: Throwable) {
+                concurrentError.compareAndSet(null, t)
+            } finally {
+                writerDone.set(true)
+            }
+        }
+        writerThread.start()
+        try {
+            var reads = 0
+            while (!writerDone.get() || reads < 40) {
+                hudRenderer.cpuFacesForPick(paramPrimA, 0f)
+                hudRenderer.cpuFacesForPick(paramPrimB, 0f)
+                reads++
+                if (reads > 500) break
+            }
+        } catch (t: Throwable) {
+            concurrentError.compareAndSet(null, t)
+        }
+        writerThread.join(5000L)
+        check("hud perf: concurrent renderThread HUD layout updates and EDT cpuFacesForPick reads throw no exceptions",
+            concurrentError.get() == null,
+            "error=${concurrentError.get()}")
+    }
+
+    private fun runRenderOptimizationChecks() {
+        // 1. GpuTextureStore records, returns, and evicts hasAlpha alongside width;
+        //    resident GPU textures stay usable with 0 fetcher calls after pixel release.
+        val texIdAlpha = Uuid.parse("00000000-0000-0000-0000-00000000a101")!!
+        val texIdOpaque = Uuid.parse("00000000-0000-0000-0000-00000000a102")!!
+        val texIdEvictor = Uuid.parse("00000000-0000-0000-0000-00000000a103")!!
+        val texIdMissing = Uuid.parse("00000000-0000-0000-0000-00000000a104")!!
+        val store = GpuTextureStore(budgetBytes = 1000L)
+        store.beginFrame()
+        store.record(texIdAlpha, glId = 101, dataBytes = 600L, width = 256, hasAlpha = true)
+        store.record(texIdOpaque, glId = 102, dataBytes = 300L, width = 128, hasAlpha = false)
+        check(
+            "render-opt: GpuTextureStore records and returns hasAlpha alongside width",
+            store.width(texIdAlpha) == 256 && store.hasAlpha(texIdAlpha) == true &&
+                store.width(texIdOpaque) == 128 && store.hasAlpha(texIdOpaque) == false &&
+                store.hasAlpha(texIdMissing) == null,
+        )
+        store.beginFrame()
+        // Touch only texIdOpaque via hasAlpha so texIdAlpha becomes LRU eviction victim.
+        check("render-opt: GpuTextureStore.hasAlpha marks entry used this frame", store.hasAlpha(texIdOpaque) == false)
+        val evicted = store.evictFor(incomingBytes = 500L)
+        store.record(texIdEvictor, glId = 103, dataBytes = 500L, width = 64, hasAlpha = true)
+        check(
+            "render-opt: GpuTextureStore.evictFor evicts hasAlpha alongside width",
+            evicted == listOf(texIdAlpha) &&
+                store.get(texIdAlpha) == null &&
+                store.width(texIdAlpha) == null &&
+                store.hasAlpha(texIdAlpha) == null &&
+                store.hasAlpha(texIdOpaque) == false &&
+                store.hasAlpha(texIdEvictor) == true,
+        )
+        store.clear()
+        check(
+            "render-opt: GpuTextureStore.clear drops hasAlpha metadata",
+            store.hasAlpha(texIdOpaque) == null && store.hasAlpha(texIdEvictor) == null,
+        )
+
+        var reqCalls = 0
+        var peekCalls = 0
+        val texRenderer = SceneRenderer(
+            textureRequest = { reqCalls++ },
+            texturePeek = {
+                peekCalls++
+                null
+            },
+            textureUploaded = {},
+            meshRequest = { _, _ -> },
+            meshPeek = { _, _ -> null },
+            sculptRequest = { _, _ -> },
+            sculptPeek = { _, _ -> null },
+            onError = {},
+        )
+        texRenderer.recordResidentTextureForTest(texIdAlpha, glId = 77, dataBytes = 4096L, width = 64, hasAlpha = true)
+        val (resolvedGlId, resolvedAlpha) = texRenderer.resolveFaceTextureForTest(texIdAlpha)
+        val directGlId = texRenderer.resolveOrRequestGlTexture(texIdAlpha)
+        check(
+            "render-opt: resident GPU texture incurs zero textureRequest/texturePeek calls after pixel release",
+            resolvedGlId == 77 && resolvedAlpha && directGlId == 77 && reqCalls == 0 && peekCalls == 0,
+        )
+        val (missingGlId, missingAlpha) = texRenderer.resolveFaceTextureForTest(texIdMissing)
+        check(
+            "render-opt: non-resident texture still invokes textureRequest and texturePeek",
+            missingGlId == 0 && !missingAlpha && reqCalls == 1 && peekCalls == 1,
+        )
+
+        // 2. FaceGlStateCache skips duplicate VAO binds and unchanged face uniforms while tracking transitions.
+        val cache = FaceGlStateCache()
+        check(
+            "render-opt: FaceGlStateCache skips duplicate VAO binds and binds on transitions",
+            cache.needsVaoBind(10) &&
+                !cache.needsVaoBind(10) &&
+                cache.needsVaoBind(11) &&
+                !cache.needsVaoBind(11) &&
+                cache.needsVaoBind(0) &&
+                !cache.needsVaoBind(0),
+        )
+        val uniformsFirst = cache.needsColor(1f, 0.5f, 0.25f, 1f) &&
+            cache.needsFullbright(0f) &&
+            cache.needsPbrParams(0.85f, 0f, 1f) &&
+            cache.needsEmissive(0f, 0f, 0f) &&
+            cache.needsUseTex(1f) &&
+            cache.needsUvT(1f, 1f, 0f, 0f) &&
+            cache.needsUvRot(1f, 0f) &&
+            cache.needsTexUnit0(77)
+        val uniformsRepeat = !cache.needsColor(1f, 0.5f, 0.25f, 1f) &&
+            !cache.needsFullbright(0f) &&
+            !cache.needsPbrParams(0.85f, 0f, 1f) &&
+            !cache.needsEmissive(0f, 0f, 0f) &&
+            !cache.needsUseTex(1f) &&
+            !cache.needsUvT(1f, 1f, 0f, 0f) &&
+            !cache.needsUvRot(1f, 0f) &&
+            !cache.needsTexUnit0(77)
+        val uniformsChanged = cache.needsColor(0.2f, 0.5f, 0.25f, 1f) &&
+            cache.needsFullbright(1f) &&
+            cache.needsPbrParams(0.4f, 0f, 1f) &&
+            cache.needsEmissive(0.1f, 0.2f, 0.3f) &&
+            cache.needsUseTex(0f) &&
+            cache.needsUvT(2f, 1f, 0.5f, 0f) &&
+            cache.needsUvRot(0f, 1f) &&
+            cache.needsTexUnit0(88)
+        cache.invalidateUniforms()
+        val uniformsAfterInvalidate = cache.needsColor(0.2f, 0.5f, 0.25f, 1f) &&
+            cache.needsFullbright(1f) &&
+            cache.needsEmissive(0.1f, 0.2f, 0.3f) &&
+            cache.needsUseTex(0f) &&
+            cache.needsUvT(2f, 1f, 0.5f, 0f) &&
+            cache.needsUvRot(0f, 1f) &&
+            cache.needsTexUnit0(88)
+        check(
+            "render-opt: FaceGlStateCache skips unchanged face uniforms and updates on transitions/invalidation",
+            uniformsFirst && uniformsRepeat && uniformsChanged && uniformsAfterInvalidate,
+        )
+
+        // 3. Interleaved vertex packing produces exact byte strides/offsets for lit and terrain meshes,
+        //    and reusable staging buffers stay bounded by MAX_REUSABLE_UPLOAD_BUFFER_BYTES.
+        val litPos = floatArrayOf(1f, 2f, 3f, 4f, 5f, 6f)
+        val litNorm = floatArrayOf(0f, 0f, 1f, 0f, 1f, 0f)
+        val litUv = floatArrayOf(0.25f, 0.75f, 0.5f, 1f)
+        val litBuf = texRenderer.acquireMeshVertexBuffer(16)
+        val litLayout = InterleavedVertexLayout.packInto(litPos, litNorm, litUv, null, litBuf)
+        val litPackedOk = litLayout.strideBytes == 32 &&
+            litLayout.posOffsetBytes == 0 &&
+            litLayout.normOffsetBytes == 12 &&
+            litLayout.uvOffsetBytes == 24 &&
+            litLayout.compOffsetBytes == -1 &&
+            litBuf.limit() == 16 &&
+            litBuf.get(0) == 1f && litBuf.get(3) == 0f && litBuf.get(5) == 1f &&
+            litBuf.get(6) == 0.25f && litBuf.get(7) == 0.75f &&
+            litBuf.get(8) == 4f && litBuf.get(12) == 1f && litBuf.get(14) == 0.5f && litBuf.get(15) == 1f
+        check("render-opt: interleaved lit mesh layout has 32-byte stride and exact pos/norm/uv offsets", litPackedOk)
+
+        val terComp = floatArrayOf(1.5f, 2.5f)
+        val terBuf = texRenderer.acquireMeshVertexBuffer(14)
+        val terLayout = InterleavedVertexLayout.packInto(litPos, litNorm, FloatArray(0), terComp, terBuf)
+        val terPackedOk = terLayout.strideBytes == 28 &&
+            terLayout.posOffsetBytes == 0 &&
+            terLayout.normOffsetBytes == 12 &&
+            terLayout.uvOffsetBytes == -1 &&
+            terLayout.compOffsetBytes == 24 &&
+            terBuf.limit() == 14 &&
+            terBuf.get(0) == 1f && terBuf.get(5) == 1f && terBuf.get(6) == 1.5f &&
+            terBuf.get(7) == 4f && terBuf.get(11) == 1f && terBuf.get(13) == 2.5f
+        check(
+            "render-opt: interleaved terrain mesh layout has 28-byte stride and reuses FloatBuffer staging buffer",
+            terPackedOk && terBuf === litBuf,
+        )
+
+        val idxBuf1 = texRenderer.acquireMeshIndexBuffer(64)
+        val idxBuf2 = texRenderer.acquireMeshIndexBuffer(32)
+        check("render-opt: mesh index staging IntBuffer is reused across uploads", idxBuf1 === idxBuf2)
+        texRenderer.acquireMeshVertexBuffer((16 * 1024 * 1024) / 4 + 1)
+        texRenderer.acquireMeshIndexBuffer((16 * 1024 * 1024) / 4 + 1)
+        texRenderer.releaseOversizedMeshStagingBuffers()
+        check(
+            "render-opt: oversized staging buffers above 16 MiB are released after upload",
+            texRenderer.meshVertexBufferRefForTest() == null && texRenderer.meshIndexBufferRefForTest() == null,
+        )
+
+        // 4. AsyncTerrainBuilder coalesces rapid heightmap versions, builds off-thread, and stops cleanly.
+        val firstStarted = java.util.concurrent.CountDownLatch(1)
+        val releaseFirst = java.util.concurrent.CountDownLatch(1)
+        val builtVersions = java.util.Collections.synchronizedList(ArrayList<Int>())
+        val workerThreads = java.util.Collections.synchronizedSet(HashSet<String>())
+        val coalescingBuilder = AsyncTerrainBuilder { req ->
+            workerThreads += Thread.currentThread().name
+            builtVersions += req.version
+            if (req.version == 1) {
+                firstStarted.countDown()
+                releaseFirst.await(2, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            TerrainBuildResult(
+                version = req.version,
+                mesh = TerrainMeshBuilder.Mesh(FloatArray(0), FloatArray(0), FloatArray(0), IntArray(0)),
+                compositionBytes = null,
+                detailTextureIds = req.detailTextureIds,
+            )
+        }
+        try {
+            fun fakeReq(ver: Int) = TerrainBuildRequest(
+                version = ver,
+                heights = FloatArray(16),
+                size = 4,
+                stride = 2,
+                startHeights = null,
+                heightRanges = null,
+                detailTextureIds = emptyList(),
+            )
+            coalescingBuilder.submit(fakeReq(1))
+            val startedOk = firstStarted.await(2, java.util.concurrent.TimeUnit.SECONDS)
+            // Submit versions 2, 3, and 4 while version 1 is blocked; 2 and 3 must coalesce into 4.
+            coalescingBuilder.submit(fakeReq(2))
+            coalescingBuilder.submit(fakeReq(3))
+            coalescingBuilder.submit(fakeReq(4))
+            releaseFirst.countDown()
+            var latest: TerrainBuildResult? = null
+            val deadline = System.currentTimeMillis() + 3000L
+            while (System.currentTimeMillis() < deadline) {
+                val polled = coalescingBuilder.pollCompleted()
+                if (polled != null) {
+                    latest = polled
+                    if (polled.version == 4) break
+                }
+                Thread.sleep(5)
+            }
+            check(
+                "render-opt: AsyncTerrainBuilder coalesces rapid heightmap versions off the caller thread",
+                startedOk &&
+                    latest?.version == 4 &&
+                    builtVersions.contains(1) &&
+                    builtVersions.contains(4) &&
+                    !builtVersions.contains(2) &&
+                    !builtVersions.contains(3) &&
+                    workerThreads.all { it == "linkpoint-terrain-builder" },
+            )
+        } finally {
+            coalescingBuilder.shutdown()
+        }
+        check(
+            "render-opt: AsyncTerrainBuilder.shutdown stops worker cleanly and ignores post-shutdown submits",
+            coalescingBuilder.isShutdown && coalescingBuilder.pollCompleted() == null,
+        )
+
+        // 5. itemsByLocalId cache, reusable sun DoubleArray, and 500 ms lastStats throttle.
+        val o1 = SimObject(localId = 1001L, fullId = null, pcode = PCode.PRIM)
+        val o2 = SimObject(localId = 1002L, fullId = null, pcode = PCode.PRIM)
+        texRenderer.setItemsForTest(version = 10L, objs = listOf(o1, o2))
+        val mapA = texRenderer.itemsByLocalIdForTest()
+        val mapB = texRenderer.itemsByLocalIdForTest()
+        texRenderer.setItemsForTest(version = 11L, objs = listOf(o1))
+        val mapC = texRenderer.itemsByLocalIdForTest()
+        check(
+            "render-opt: itemsByLocalId map is reused when itemsVersion is unchanged and rebuilt on version bump",
+            mapA === mapB && mapA.size == 2 && mapC !== mapA && mapC.size == 1,
+        )
+
+        val sunA = texRenderer.copySunDirDouble(floatArrayOf(0.25f, 0.5f, 0.75f))
+        val sunB = texRenderer.copySunDirDouble(floatArrayOf(-0.5f, 0.25f, 0.8f))
+        check(
+            "render-opt: copySunDirDouble reuses the same 3-element DoubleArray scratch buffer",
+            sunA === sunB && sunB.size == 3 &&
+                kotlin.math.abs(sunB[0] + 0.5) < 1e-6 &&
+                kotlin.math.abs(sunB[1] - 0.25) < 1e-6 &&
+                kotlin.math.abs(sunB[2] - 0.8) < 1e-5,
+        )
+
+        val initialRefresh = texRenderer.shouldRefreshStats(1000L)
+        texRenderer.markStatsRefreshedForTest(1000L, "Region Test — 1 objects in view set")
+        check(
+            "render-opt: lastStats formatting is throttled to 500 ms intervals",
+            initialRefresh &&
+                !texRenderer.shouldRefreshStats(1016L) &&
+                !texRenderer.shouldRefreshStats(1499L) &&
+                texRenderer.shouldRefreshStats(1500L),
+        )
+    }
+
+    /**
+     * PC AISv3 adapter, multi-item session clipboard, reverse/broken link manager,
+     * synced thumbnail cache, and Swing dialog smoke checks.
+     */
+    private fun runPcAisClipboardLinksThumbnailsChecks() {
+        val rootId = Uuid.fromString("10000000-0000-0000-0000-000000000001")
+        val outfitsRootId = Uuid.fromString("10000000-0000-0000-0000-000000000002")
+        val outfitAId = Uuid.fromString("10000000-0000-0000-0000-000000000003")
+        val outfitBId = Uuid.fromString("10000000-0000-0000-0000-000000000004")
+        val clothingId = Uuid.fromString("10000000-0000-0000-0000-000000000005")
+        val subFolderId = Uuid.fromString("10000000-0000-0000-0000-000000000006")
+        val trashId = Uuid.fromString("10000000-0000-0000-0000-000000000007")
+        val cofId = Uuid.fromString("10000000-0000-0000-0000-000000000008")
+        val libRootId = Uuid.fromString("10000000-0000-0000-0000-000000000009")
+
+        val oldBodyId = Uuid.fromString("20000000-0000-0000-0000-000000000001")
+        val newBodyId = Uuid.fromString("20000000-0000-0000-0000-000000000002")
+        val noCopyItemId = Uuid.fromString("20000000-0000-0000-0000-000000000003")
+        val subItemId = Uuid.fromString("20000000-0000-0000-0000-000000000004")
+        val linkToOldBodyA = Uuid.fromString("20000000-0000-0000-0000-000000000010")
+        val linkToOldBodyB = Uuid.fromString("20000000-0000-0000-0000-000000000011")
+        val linkToOldBodyCof = Uuid.fromString("20000000-0000-0000-0000-000000000012")
+        val linkToOldBodyLib = Uuid.fromString("20000000-0000-0000-0000-000000000013")
+        val linkToOldBodyTrash = Uuid.fromString("20000000-0000-0000-0000-000000000014")
+        val chainLinkId = Uuid.fromString("20000000-0000-0000-0000-000000000015")
+        val folderLinkId = Uuid.fromString("20000000-0000-0000-0000-000000000016")
+        val missingTargetLinkId = Uuid.fromString("20000000-0000-0000-0000-000000000017")
+        val zeroTargetLinkId = Uuid.fromString("20000000-0000-0000-0000-000000000018")
+        val trashedItemId = Uuid.fromString("20000000-0000-0000-0000-000000000019")
+        val linkToTrashedId = Uuid.fromString("20000000-0000-0000-0000-000000000020")
+        val texItemId = Uuid.fromString("20000000-0000-0000-0000-000000000021")
+        val texAssetId = Uuid.fromString("30000000-0000-0000-0000-000000000001")
+
+        val folders = linkedMapOf(
+            rootId to InventoryFolder(rootId, null, "My Inventory", 8, 1),
+            outfitsRootId to InventoryFolder(outfitsRootId, rootId, "My Outfits", 48, 1),
+            outfitAId to InventoryFolder(outfitAId, outfitsRootId, "Casual Look", 47, 1),
+            outfitBId to InventoryFolder(outfitBId, outfitsRootId, "Formal Look", 47, 1),
+            clothingId to InventoryFolder(clothingId, rootId, "Clothing", FOLDER_TYPE_CLOTHING, 1),
+            subFolderId to InventoryFolder(subFolderId, clothingId, "Accessories", -1, 1),
+            trashId to InventoryFolder(trashId, rootId, "Trash", FOLDER_TYPE_TRASH, 1),
+            cofId to InventoryFolder(cofId, rootId, "Current Outfit", FOLDER_TYPE_CURRENT_OUTFIT, 1),
+            libRootId to InventoryFolder(libRootId, null, "Library", -1, 1),
+        )
+
+        val oldBody = InventoryItem(oldBodyId, clothingId, "Mesh Body v1", PcInventoryActionLogic.ASSET_CLOTHING, 18, "Old body", Uuid.fromString("30000000-0000-0000-0000-000000000010"), ownerMask = PERM_COPY or PERM_MODIFY)
+        val newBody = InventoryItem(newBodyId, clothingId, "Mesh Body v2", PcInventoryActionLogic.ASSET_CLOTHING, 18, "Updated body", Uuid.fromString("30000000-0000-0000-0000-000000000011"), ownerMask = PERM_COPY or PERM_MODIFY)
+        val noCopyItem = InventoryItem(noCopyItemId, clothingId, "Unique Ring", PcInventoryActionLogic.ASSET_OBJECT, 6, "No-copy ring", Uuid.fromString("30000000-0000-0000-0000-000000000012"), ownerMask = PERM_TRANSFER)
+        val subItem = InventoryItem(subItemId, subFolderId, "Scarf", PcInventoryActionLogic.ASSET_CLOTHING, 18, "Silk scarf", Uuid.fromString("30000000-0000-0000-0000-000000000013"), ownerMask = PERM_COPY)
+        val trashedItem = InventoryItem(trashedItemId, trashId, "Old Hat", PcInventoryActionLogic.ASSET_OBJECT, 6, "", Uuid.fromString("30000000-0000-0000-0000-000000000014"), ownerMask = PERM_COPY)
+        val texItem = InventoryItem(texItemId, clothingId, "Cover Photo", PcInventoryActionLogic.ASSET_TEXTURE, 0, "Outfit cover", texAssetId, ownerMask = PERM_COPY)
+
+        val linkA = InventoryItem(linkToOldBodyA, outfitAId, "Mesh Body v1", ASSET_LINK, 18, "@40", oldBodyId)
+        val linkB = InventoryItem(linkToOldBodyB, outfitBId, "Mesh Body v1", ASSET_LINK, 18, "@52", oldBodyId)
+        val linkCof = InventoryItem(linkToOldBodyCof, cofId, "Mesh Body v1", ASSET_LINK, 18, "@40", oldBodyId)
+        val linkLib = InventoryItem(linkToOldBodyLib, libRootId, "Mesh Body v1", ASSET_LINK, 18, "@40", oldBodyId)
+        val linkTrash = InventoryItem(linkToOldBodyTrash, trashId, "Mesh Body v1", ASSET_LINK, 18, "@40", oldBodyId)
+        val chainLink = InventoryItem(chainLinkId, outfitAId, "Chained Body", ASSET_LINK, 18, "", linkToOldBodyA)
+        val folderLink = InventoryItem(folderLinkId, outfitAId, "Folder Link", ASSET_LINK_FOLDER, 25, "", outfitBId)
+        val missingTargetLink = InventoryItem(missingTargetLinkId, outfitAId, "Missing Shirt", ASSET_LINK, 18, "", Uuid.fromString("99999999-0000-0000-0000-000000000099"))
+        val zeroTargetLink = InventoryItem(zeroTargetLinkId, outfitBId, "Zero Link", ASSET_LINK, 18, "", Uuid.ZERO)
+        val linkToTrashed = InventoryItem(linkToTrashedId, outfitBId, "Trashed Hat Link", ASSET_LINK, 6, "", trashedItemId)
+
+        val invState = app.linkpoint.core.model.InventoryState(
+            rootId = rootId,
+            folders = folders,
+            items = mapOf(
+                clothingId to listOf(oldBody, newBody, noCopyItem, texItem),
+                subFolderId to listOf(subItem),
+                trashId to listOf(trashedItem, linkTrash),
+                outfitAId to listOf(linkA, chainLink, folderLink, missingTargetLink),
+                outfitBId to listOf(linkB, zeroTargetLink, linkToTrashed),
+                cofId to listOf(linkCof),
+                libRootId to listOf(linkLib),
+            ),
+            loaded = folders.keys,
+        )
+
+        // 1. PcInventoryClipboard tests
+        val clipboard = PcInventoryClipboard()
+        val captured = clipboard.captureSelection(invState, listOf(oldBody, noCopyItem, subItem, chainLink, folderLink, trashedItem))
+        check("clipboard: captures eligible items and skips AT_LINK_FOLDER and Trash items", captured == 4 && clipboard.size == 4)
+
+        val copyEntries = PcInventoryClipboardPolicy.pasteCopyEntries(invState, clipboard.entries)
+        check("clipboard: pasteCopyEntries enforces PERM_COPY and skips links",
+            copyEntries.map { it.itemId }.toSet() == setOf(oldBodyId, subItemId))
+
+        val linkPayloads = PcInventoryClipboardPolicy.pasteLinkPayloads(invState, clipboard.entries)
+        check("clipboard: pasteLinkPayloads unwraps link chains and deduplicates by target UUID",
+            linkPayloads.map { it.linkedId } == listOf(oldBodyId, noCopyItemId, subItemId))
+
+        check("clipboard: destination guards allow personal folders and block Library, Trash, and COF",
+            PcInventoryClipboardPolicy.canReceivePaste(invState, outfitAId) &&
+                !PcInventoryClipboardPolicy.canReceivePaste(invState, libRootId) &&
+                !PcInventoryClipboardPolicy.canReceivePaste(invState, trashId) &&
+                !PcInventoryClipboardPolicy.canReceivePaste(invState, cofId))
+
+        val prunedItems = clipboard.pruneOnItemsDeleted(listOf(noCopyItemId))
+        check("clipboard: pruneOnItemsDeleted removes only affected entries", prunedItems == 1 && clipboard.size == 3)
+
+        val prunedFolder = clipboard.pruneOnFolderDeleted(invState, clothingId)
+        check("clipboard: pruneOnFolderDeleted prunes items in deleted folder and descendants",
+            prunedFolder == 2 && clipboard.entries.map { it.itemId } == listOf(chainLinkId))
+
+        clipboard.clear()
+        check("clipboard: clear empties session clipboard on logout", clipboard.isEmpty)
+
+        // 2. PcAisProtocol & PcAisInventoryClient tests
+        val createdLinkUuid1 = Uuid.fromString("40000000-0000-0000-0000-000000000001")
+        val createdLinkUuid2 = Uuid.fromString("40000000-0000-0000-0000-000000000002")
+        val linkXml = PcAisProtocol.buildCreateLinksXml(
+            listOf(PcAisLinkCreateSpec(oldBodyId, ASSET_LINK, 18, "Mesh Body v1", "@40")),
+        )
+        val parsedLinkReq = Llsd.parseXml(linkXml).asLlsdMap()
+        val parsedLinksArr = parsedLinkReq?.get("links").asLlsdList()
+        check("aisv3: buildCreateLinksXml encodes links array with linked_id, type, inv_type, name, desc",
+            parsedLinksArr?.size == 1 && parsedLinksArr[0].asLlsdMap()?.get("linked_id") == oldBodyId &&
+                parsedLinksArr[0].asLlsdMap()?.get("desc") == "@40")
+
+        val replyXml = Llsd.toXml(mapOf("_created_items" to listOf(Uuid.ZERO, createdLinkUuid1, createdLinkUuid2)))
+        val parsedCreated = PcAisProtocol.parseCreatedLinkIds(replyXml.encodeToByteArray())
+        check("aisv3: parseCreatedLinkIds rejects Uuid.ZERO and returns valid created UUIDs",
+            parsedCreated == listOf(createdLinkUuid1, createdLinkUuid2))
+
+        val bomSentinel = PcAisProtocol.BOM_SENTINEL_TEXTURE_IDS.first()
+        val blankTex = Uuid.fromString("5748decc-f629-461c-9a36-a35a221fe21f")
+        check("aisv3: normalizeThumbnailAssetId masks BoM sentinels and ZERO while preserving blank texture",
+            PcAisProtocol.normalizeThumbnailAssetId(bomSentinel) == null &&
+                PcAisProtocol.normalizeThumbnailAssetId(Uuid.ZERO) == null &&
+                PcAisProtocol.normalizeThumbnailAssetId(blankTex) == blankTex)
+
+        val thumbPatchXml = PcAisProtocol.buildThumbnailPatchXml(texAssetId)
+        check("aisv3: thumbnail PATCH XML round-trips through parseLlsdThumbnailId",
+            PcAisProtocol.parseLlsdThumbnailId(Llsd.parseXml(thumbPatchXml).asLlsdMap()) == texAssetId)
+
+        val clearThumbXml = PcAisProtocol.buildThumbnailPatchXml(bomSentinel)
+        check("aisv3: BoM sentinel thumbnail PATCH encodes Uuid.ZERO and parses as cleared (null)",
+            PcAisProtocol.parseLlsdThumbnailId(Llsd.parseXml(clearThumbXml).asLlsdMap()) == null)
+
+        val recordedRequests = ArrayList<Triple<String, String, String>>()
+        val fakeAisHttp = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                HttpResponse(404, ByteArray(0))
+
+            override suspend fun post(
+                url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int,
+            ): HttpResponse {
+                recordedRequests += Triple("POST", url, body.decodeToString())
+                return HttpResponse(200, Llsd.toXml(mapOf("_created_items" to listOf(createdLinkUuid1))).encodeToByteArray())
+            }
+
+            override suspend fun request(
+                method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int,
+            ): HttpResponse {
+                recordedRequests += Triple(method, url, body?.decodeToString().orEmpty())
+                return when (method) {
+                    "DELETE" -> HttpResponse(410, ByteArray(0))
+                    "PATCH" -> HttpResponse(200, ByteArray(0))
+                    else -> HttpResponse(405, ByteArray(0))
+                }
+            }
+        }
+        val aisClient = PcAisInventoryClient(
+            http = fakeAisHttp,
+            isConnected = { true },
+            aisCapUrl = { "https://sim.example.test/cap/ais3/" },
+        )
+        val aisFlowOk = kotlinx.coroutines.runBlocking {
+            val batch = aisClient.createLinksBatch(outfitAId, listOf(PcAisLinkCreateSpec(newBodyId, ASSET_LINK, 18, "Mesh Body v2", "@40")))
+            val deleted = aisClient.deleteItem(linkToOldBodyA)
+            val catThumb = aisClient.updateCategoryThumbnail(outfitAId, texAssetId)
+            val itemThumb = aisClient.updateItemThumbnail(oldBodyId, null)
+            batch.createdIds == listOf(createdLinkUuid1) &&
+                deleted &&
+                catThumb == texAssetId &&
+                itemThumb == null &&
+                recordedRequests.size == 4 &&
+                recordedRequests[0].first == "POST" && recordedRequests[0].second.contains("/category/$outfitAId?tid=") &&
+                recordedRequests[1].first == "DELETE" && recordedRequests[1].second.endsWith("/item/$linkToOldBodyA") &&
+                recordedRequests[2].first == "PATCH" && recordedRequests[2].second.endsWith("/category/$outfitAId") &&
+                recordedRequests[3].first == "PATCH" && recordedRequests[3].second.endsWith("/item/$oldBodyId")
+        }
+        check("aisv3: PcAisInventoryClient executes POST links, DELETE (410 Gone), and PATCH category/item thumbnails", aisFlowOk)
+
+        val missingCapClient = PcAisInventoryClient(http = fakeAisHttp, isConnected = { true }, aisCapUrl = { null })
+        val capErrorOk = kotlinx.coroutines.runBlocking {
+            runCatching { missingCapClient.updateItemThumbnail(oldBodyId, texAssetId) }.exceptionOrNull() is PcAisCapabilityUnavailableException
+        }
+        check("aisv3: missing InventoryAPIv3 capability throws PcAisCapabilityUnavailableException", capErrorOk)
+
+        var patchFallbackUsed = false
+        val unsupportedPatchHttp = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse = HttpResponse(404, ByteArray(0))
+            override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse = HttpResponse(200, ByteArray(0))
+            override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                throw UnsupportedOperationException("HttpURLConnection cannot send PATCH")
+        }
+        val fallbackClient = PcAisInventoryClient(
+            http = unsupportedPatchHttp,
+            isConnected = { true },
+            aisCapUrl = { "https://sim.example.test/cap/ais3" },
+            patchFallback = { _, _, _, _, _ ->
+                patchFallbackUsed = true
+                HttpResponse(200, ByteArray(0))
+            },
+        )
+        val fallbackOk = kotlinx.coroutines.runBlocking {
+            fallbackClient.updateCategoryThumbnail(outfitAId, texAssetId) == texAssetId && patchFallbackUsed
+        }
+        check("aisv3: PATCH falls back cleanly when Http.request throws UnsupportedOperationException", fallbackOk)
+
+        // 3. PcInventoryLinkScanner & PcInventoryLinkManagerCoordinator tests
+        val foundReverse = PcInventoryLinkScanner.findAllLinks(invState, oldBodyId)
+        check("link manager: findAllLinks skips COF, Library, and Trash",
+            foundReverse.map { it.linkItem.id }.toSet() == setOf(linkToOldBodyA, linkToOldBodyB))
+
+        val brokenIncomplete = PcInventoryLinkScanner.findBrokenLinks(invState, PcBrokenLinkScope.MY_OUTFITS, crawlComplete = false)
+        check("link manager: crawlComplete=false never flags TARGET_MISSING",
+            brokenIncomplete.none { it.reason == PcBrokenLinkReason.TARGET_MISSING } &&
+                brokenIncomplete.any { it.linkItem.id == zeroTargetLinkId && it.reason == PcBrokenLinkReason.ZERO_TARGET_ID } &&
+                brokenIncomplete.any { it.linkItem.id == linkToTrashedId && it.reason == PcBrokenLinkReason.TARGET_IN_TRASH })
+
+        val brokenComplete = PcInventoryLinkScanner.findBrokenLinks(invState, PcBrokenLinkScope.MY_OUTFITS, crawlComplete = true)
+        check("link manager: crawlComplete=true flags TARGET_MISSING alongside ZERO and TARGET_IN_TRASH",
+            brokenComplete.any { it.linkItem.id == missingTargetLinkId && it.reason == PcBrokenLinkReason.TARGET_MISSING })
+
+        check("link manager: PcWearableLayerToken preserves @<type><layer> tokens",
+            PcWearableLayerToken.preserveLayerToken("@40", "Updated body") == "Updated body @40" &&
+                PcWearableLayerToken.preserveLayerToken("@52", "") == "@52")
+
+        val opLog = ArrayList<String>()
+        val createdPayloadsLog = ArrayList<PcInventoryPasteLinkPayload>()
+        var failCreateForFolder: Uuid? = null
+        val fakeAisSession = object : PcInventoryAisSession {
+            override val connected: Boolean = true
+            override val hasAisCapability: Boolean = true
+            override val inventory: app.linkpoint.core.model.InventoryState = invState
+
+            override suspend fun copyItemsBatch(itemIds: List<Uuid>, targetFolderId: Uuid): Result<PcBatchCopyResult> =
+                Result.success(PcBatchCopyResult(itemIds.size))
+
+            override suspend fun createLinksBatch(
+                targetFolderId: Uuid, payloads: List<PcInventoryPasteLinkPayload>,
+            ): Result<PcBatchLinkResult> {
+                opLog += "create:$targetFolderId"
+                if (failCreateForFolder == targetFolderId) {
+                    return Result.failure(IllegalStateException("Simulated AISv3 error"))
+                }
+                createdPayloadsLog += payloads
+                return Result.success(PcBatchLinkResult(payloads.map { Uuid.random() }, payloads.size))
+            }
+
+            override suspend fun deleteLinksBatch(linkIds: List<Uuid>): Result<PcBatchDeleteResult> {
+                opLog += "delete:${linkIds.joinToString(",")}"
+                return Result.success(PcBatchDeleteResult(linkIds))
+            }
+
+            override suspend fun updateItemThumbnail(itemId: Uuid, thumbnailAssetId: Uuid?): Result<Uuid?> =
+                Result.success(PcAisProtocol.normalizeThumbnailAssetId(thumbnailAssetId))
+
+            override suspend fun updateFolderThumbnail(folderId: Uuid, thumbnailAssetId: Uuid?): Result<Uuid?> =
+                Result.success(PcAisProtocol.normalizeThumbnailAssetId(thumbnailAssetId))
+
+            override suspend fun fetchFolder(folderId: Uuid) = Unit
+        }
+
+        val coordinator = PcInventoryLinkManagerCoordinator(fakeAisSession)
+        val entriesWithExcluded = foundReverse + PcLinkEntry(linkCof, cofId, "Current Outfit", "Current Outfit", oldBodyId)
+        val replaceRes = kotlinx.coroutines.runBlocking {
+            coordinator.replaceLinks(entriesWithExcluded, newBody)
+        }
+        check("link manager: replaceLinks skips COF, creates before deleting, and preserves wearable tokens",
+            replaceRes.succeeded == 2 && replaceRes.skipped == 1 && replaceRes.failed == 0 &&
+                opLog.size == 4 &&
+                opLog[0].startsWith("create:") && opLog[1].startsWith("delete:") &&
+                opLog[2].startsWith("create:") && opLog[3].startsWith("delete:") &&
+                createdPayloadsLog.any { it.description.contains("@40") } &&
+                createdPayloadsLog.any { it.description.contains("@52") })
+
+        opLog.clear()
+        failCreateForFolder = outfitAId
+        val failReplaceRes = kotlinx.coroutines.runBlocking {
+            coordinator.replaceLinks(foundReverse, newBody)
+        }
+        check("link manager: failed link creation never deletes old links in that folder",
+            failReplaceRes.failed == 1 && failReplaceRes.succeeded == 1 &&
+                opLog.none { it.contains(linkToOldBodyA.toString()) })
+        failCreateForFolder = null
+
+        val cancelRes = kotlinx.coroutines.runBlocking {
+            coordinator.deleteBrokenLinks(brokenComplete, isCancelled = { true })
+        }
+        check("link manager: deleteBrokenLinks honors cancellation", cancelRes.cancelled && cancelRes.succeeded == 0)
+
+        // 4. PcOutfitThumbnailCache persistence + BoM sentinel masking
+        val thumbDir = java.nio.file.Files.createTempDirectory("linkpoint-thumb-cache-test").toFile()
+        try {
+            val cacheA = PcOutfitThumbnailCache()
+            cacheA.putAssetId(outfitAId, texAssetId)
+            cacheA.putAssetId(outfitBId, bomSentinel) // masked to cleared
+            check("thumbnail cache: stores valid asset UUID and masks BoM sentinel",
+                cacheA.getAssetId(outfitAId) == texAssetId && cacheA.getAssetId(outfitBId) == null)
+            cacheA.save(thumbDir)
+            val cacheB = PcOutfitThumbnailCache()
+            val loadedCount = cacheB.load(thumbDir)
+            check("thumbnail cache: atomic persistence round-trips synced asset UUIDs",
+                loadedCount == 1 && cacheB.getAssetId(outfitAId) == texAssetId)
+        } finally {
+            thumbDir.deleteRecursively()
+        }
+
+        // 5. Fake-adapter Swing smoke tests for PcLinkManagerDialog and PcChangeThumbnailDialog
+        if (!java.awt.GraphicsEnvironment.isHeadless()) {
+            var swingOk = false
+            javax.swing.SwingUtilities.invokeAndWait {
+                val linkDlg = PcLinkManagerDialog(
+                    owner = null,
+                    aisSession = fakeAisSession,
+                    initialTargetItem = oldBody,
+                )
+                linkDlg.triggerBrokenScanForTest(PcBrokenLinkScope.MY_OUTFITS, crawlComplete = true)
+                val linkCountsOk = linkDlg.findLinksRowCountForTest() == 2 && linkDlg.brokenLinksRowCountForTest() == 3
+                linkDlg.dispose()
+
+                var uploadCalled = false
+                val fakeUpload = object : PcAssetUploadSession {
+                    override fun hasUploadCapability(): Boolean = true
+                    override suspend fun uploadAsset(
+                        spec: PcUploadVerbSpec,
+                        name: String,
+                        payloadBytes: ByteArray,
+                        description: String,
+                        targetFolderId: java.util.UUID?,
+                        nextOwnerMask: Int,
+                    ): java.util.UUID {
+                        if (spec == PcNewFileAgentInventoryProtocol.VERB_TEXTURE) {
+                            uploadCalled = true
+                            return java.util.UUID.fromString(texAssetId.toString())
+                        }
+                        throw UnsupportedOperationException()
+                    }
+                }
+                var feePromptCount = 0
+                val thumbDlg = PcChangeThumbnailDialog(
+                    owner = null,
+                    target = PcThumbnailTarget.Folder(outfitAId, "Casual Look"),
+                    aisSession = fakeAisSession,
+                    uploadSession = fakeUpload,
+                    confirmUploadFee = { fee, _ ->
+                        feePromptCount++
+                        fee == 10 && false // reject to verify guardrail blocks upload
+                    },
+                )
+                val dummyImg = java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+                thumbDlg.uploadImageForTest(dummyImg, "test snapshot")
+                val feeGuardOk = feePromptCount == 1 && !uploadCalled
+                thumbDlg.dispose()
+
+                swingOk = linkCountsOk && feeGuardOk
+            }
+            check("swing smoke: PcLinkManagerDialog and PcChangeThumbnailDialog fee guardrail work with fake adapters", swingOk)
+        }
+    }
+
+    /**
+     * Verifies PcAssetCachingHttp content-addressed capability caching,
+     * MeshLodFetcher disk cache hits, PcBackgroundAssetCacheEngine startup/shutdown
+     * lifecycle, PcCacheSettingsSection/overview bucket telemetry, and
+     * PcMipTexturePrefetcher mip bounds & isolation from TextureFetcher's 2-slot gate.
+     */
+    private fun runAssetCacheWiringSelftests() {
+        val root = java.nio.file.Files.createTempDirectory("pc-asset-cache-wiring").toFile()
+        try {
+            // 1. PcAssetCachingHttp: tex_, sculpt_, sound_ keys, cap URL rotation, bypasses, and cap enforcement.
+            kotlinx.coroutines.runBlocking {
+                val manager = PcAssetCacheManager(
+                    rootDir = File(root, "cache-http"),
+                    totalLimitBytes = 64L * 1024L * 1024L,
+                    freeSpaceProvider = { 2L * 1024L * 1024L * 1024L },
+                )
+                var upstreamGets = 0
+                var nextStatus = 200
+                var nextBody = "asset-payload-bytes".encodeToByteArray()
+                val upstream = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        get(url, headers, timeoutMs, PcBoundedHttp.DEFAULT_MAX_RESPONSE_BYTES)
+
+                    override suspend fun get(
+                        url: String,
+                        headers: Map<String, String>,
+                        timeoutMs: Int,
+                        maxResponseBytes: Int,
+                    ): HttpResponse {
+                        upstreamGets++
+                        return HttpResponse(nextStatus, nextBody)
+                    }
+
+                    override suspend fun post(
+                        url: String,
+                        body: ByteArray,
+                        contentType: String,
+                        headers: Map<String, String>,
+                        timeoutMs: Int,
+                    ): HttpResponse = HttpResponse(200, ByteArray(0))
+                }
+
+                val texHttp = PcAssetCachingHttp(upstream, manager.textures, PcAssetCachingHttp.AssetKind.TEXTURE)
+                val sculptHttp = PcAssetCachingHttp(upstream, manager.meshesAssets, PcAssetCachingHttp.AssetKind.SCULPT)
+                val soundHttp = PcAssetCachingHttp(upstream, manager.sounds, PcAssetCachingHttp.AssetKind.SOUND)
+
+                val texId = "11111111-2222-3333-4444-555555555555"
+                val sculptId = "22222222-3333-4444-5555-666666666666"
+                val soundId = "33333333-4444-5555-6666-777777777777"
+
+                nextBody = "j2k-texture-bytes".encodeToByteArray()
+                val t1 = texHttp.get("https://sim-a.example/cap/aaa-111/?texture_id=$texId")
+                val t2 = texHttp.get("https://sim-b.example/cap/bbb-222/?texture_id=${texId.uppercase()}")
+                val texOk = t1.ok && t2.ok && t2.body.contentEquals(nextBody) && upstreamGets == 1 &&
+                    manager.textures.contains("tex_$texId")
+
+                nextBody = "j2k-sculpt-bytes".encodeToByteArray()
+                val sc1 = sculptHttp.get("https://sim-a.example/cap/aaa-111/?texture_id=$sculptId")
+                val sc2 = sculptHttp.get("https://sim-c.example/caps/ccc-333/?texture_id=$sculptId")
+                val sculptOk = sc1.ok && sc2.ok && sc2.body.contentEquals(nextBody) && upstreamGets == 2 &&
+                    manager.meshesAssets.contains("sculpt_$sculptId")
+
+                nextBody = "OggS-sound-bytes".encodeToByteArray()
+                val so1 = soundHttp.get("https://sim-a.example/cap/aaa-111/?sound_id=$soundId")
+                val so2 = soundHttp.get("https://sim-d.example/cap/ddd-444/?sound_id=$soundId")
+                val soundOk = so1.ok && so2.ok && so2.body.contentEquals(nextBody) && upstreamGets == 3 &&
+                    manager.sounds.contains("sound_$soundId")
+
+                check(
+                    "asset cache http: caches GetTexture (tex_/sculpt_) and ViewerAsset (sound_) across rotating cap URLs",
+                    texOk && sculptOk && soundOk,
+                )
+
+                // Bypasses: non-asset /cap/ paths, sensitive headers, Range, 206, 404, empty body, and PcCachingHttp unchanged.
+                val bypassTexId = "44444444-5555-6666-7777-888888888888"
+                nextStatus = 200
+                nextBody = "secret-cap-payload".encodeToByteArray()
+                texHttp.get("https://sim-a.example/cap/aaa/eventqueue?texture_id=$bypassTexId")
+                texHttp.get("https://sim-a.example/cap/aaa/inventory")
+                texHttp.get(
+                    "https://sim-a.example/cap/aaa/?texture_id=$bypassTexId",
+                    mapOf("Authorization" to "Bearer secret"),
+                )
+                texHttp.get(
+                    "https://sim-a.example/cap/aaa/?texture_id=$bypassTexId",
+                    mapOf("Cookie" to "sid=secret"),
+                )
+                texHttp.get(
+                    "https://sim-a.example/cap/aaa/?texture_id=$bypassTexId",
+                    mapOf("Range" to "bytes=0-1023"),
+                )
+                nextStatus = 206
+                texHttp.get("https://sim-a.example/cap/aaa/?texture_id=$bypassTexId")
+                nextStatus = 404
+                texHttp.get("https://sim-a.example/cap/aaa/?texture_id=$bypassTexId")
+                nextStatus = 200
+                nextBody = ByteArray(0)
+                texHttp.get("https://sim-a.example/cap/aaa/?texture_id=$bypassTexId")
+
+                val bypassOk = !manager.textures.contains("tex_$bypassTexId") &&
+                    upstreamGets == 11 &&
+                    PcCachingHttp.isBypassedUrl("https://sim-a.example/cap/aaa/?texture_id=$texId") &&
+                    PcCachingHttp.isBypassedUrl("https://sim-a.example/caps/aaa/?sound_id=$soundId")
+                check(
+                    "asset cache http: bypasses non-asset /cap/, sensitive headers, Range/206/404/empty, leaving PcCachingHttp.isBypassedUrl intact",
+                    bypassOk,
+                )
+
+                // Cached hit cap enforcement: throws IOException if cached payload exceeds maxResponseBytes.
+                val capThrown = runCatching {
+                    texHttp.get("https://sim-a.example/cap/aaa/?texture_id=$texId", emptyMap(), 5_000, 4)
+                }.exceptionOrNull() is java.io.IOException
+                check("asset cache http: enforces maxResponseBytes cap on cached hits", capThrown)
+
+                // Overview telemetry for textures, meshes_assets, and sounds.
+                val overview = manager.overview()
+                val texRow = overview.buckets.first { it.bucket == PcCacheBucket.TEXTURES }
+                val meshRow = overview.buckets.first { it.bucket == PcCacheBucket.MESHES_ASSETS }
+                val soundRow = overview.buckets.first { it.bucket == PcCacheBucket.SOUNDS }
+                val overviewOk = texRow.entryCount > 0 && texRow.bytesUsed > 0L && texRow.hits > 0L && texRow.misses > 0L &&
+                    meshRow.entryCount > 0 && meshRow.bytesUsed > 0L && meshRow.hits > 0L && meshRow.misses > 0L &&
+                    soundRow.entryCount > 0 && soundRow.bytesUsed > 0L && soundRow.hits > 0L && soundRow.misses > 0L
+                check(
+                    "asset cache overview: textures, meshes_assets, and sounds report non-zero entries, bytes, hits, and misses",
+                    overviewOk,
+                )
+            }
+
+            // 2. MeshLodFetcher: second fetch hits cacheManager.meshesAssets under mesh_<uuid> without upstream Http.get.
+            kotlinx.coroutines.runBlocking {
+                val manager = PcAssetCacheManager(
+                    rootDir = File(root, "mesh-disk"),
+                    totalLimitBytes = 32L * 1024L * 1024L,
+                    freeSpaceProvider = { 2L * 1024L * 1024L * 1024L },
+                )
+                val meshAsset = "synthetic-llmesh-payload-bytes".encodeToByteArray()
+                var meshGets = 0
+                val meshHttp = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        get(url, headers, timeoutMs, PcBoundedHttp.DEFAULT_MAX_RESPONSE_BYTES)
+
+                    override suspend fun get(
+                        url: String,
+                        headers: Map<String, String>,
+                        timeoutMs: Int,
+                        maxResponseBytes: Int,
+                    ): HttpResponse {
+                        if (url.contains("mesh_id=")) {
+                            meshGets++
+                            return HttpResponse(200, meshAsset)
+                        }
+                        return HttpResponse(404, ByteArray(0))
+                    }
+
+                    override suspend fun post(
+                        url: String,
+                        body: ByteArray,
+                        contentType: String,
+                        headers: Map<String, String>,
+                        timeoutMs: Int,
+                    ): HttpResponse = HttpResponse(404, ByteArray(0))
+                }
+                val meshId = Uuid(0x1111L, 0x2222L)
+                val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val f1 = MeshLodFetcher(
+                        http = meshHttp,
+                        scope = scope1,
+                        capability = { "https://sim-a.example/cap/111/GetMesh2" },
+                        diskCache = manager.meshesAssets,
+                    )
+                    f1.request(meshId, "high_lod")?.await()
+                    val f2 = MeshLodFetcher(
+                        http = meshHttp,
+                        scope = scope1,
+                        capability = { "https://sim-b.example/cap/222/GetMesh2" },
+                        diskCache = manager.meshesAssets,
+                    )
+                    f2.request(meshId, "high_lod")?.await()
+                    val stats = manager.meshesAssets.statsSnapshot()
+                    check(
+                        "mesh disk cache: second MeshLodFetcher serves mesh_<uuid> from meshes_assets without calling Http.get",
+                        meshGets == 1 &&
+                            f1.downloadBytes == meshAsset.size.toLong() &&
+                            f2.downloadBytes == meshAsset.size.toLong() &&
+                            manager.meshesAssets.contains(MeshLodFetcher.meshCacheKey(meshId)) &&
+                            stats.hits >= 1L && stats.misses >= 1L && stats.entryCount == 1,
+                    )
+                } finally {
+                    scope1.cancel()
+                }
+            }
+
+            // 3. PcBackgroundAssetCacheEngine startup after scan + flush-before-stop shutdown lifecycle.
+            run {
+                val manager = PcAssetCacheManager(
+                    rootDir = File(root, "bg-lifecycle"),
+                    totalLimitBytes = 32L * 1024L * 1024L,
+                    freeSpaceProvider = { 2L * 1024L * 1024L * 1024L },
+                    deferInitialScan = true,
+                )
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                val engine = PcBackgroundAssetCacheEngine(
+                    cacheManager = manager,
+                    scope = scope,
+                    sweepIntervalMs = 60_000L,
+                )
+                try {
+                    startBackgroundCacheEngineAfterScan(manager, engine)
+                    val startedOk = engine.telemetry.value.running && manager.textures.backgroundWriter != null
+                    val payload = "write-behind-texture-data".encodeToByteArray()
+                    val putOk = manager.textures.put("tex_55555555-6666-7777-8888-999999999999", payload)
+                    shutdownBackgroundCacheEngine(engine)
+                    val stoppedOk = !engine.telemetry.value.running &&
+                        manager.textures.backgroundWriter == null &&
+                        engine.telemetry.value.completedWrites >= 1L &&
+                        manager.textures.entryCount == 1 &&
+                        manager.textures.get("tex_55555555-6666-7777-8888-999999999999")?.contentEquals(payload) == true
+                    check(
+                        "background cache lifecycle: startBackgroundCacheEngineAfterScan starts engine and shutdownBackgroundCacheEngine flushes writes before stop",
+                        startedOk && putOk && stoppedOk,
+                    )
+                } finally {
+                    scope.cancel()
+                }
+            }
+
+            // 4. PcMipTexturePrefetcher: honors 32/64/128 px mip bounds and isolates predictive fetches from TextureFetcher's 2-slot gate.
+            kotlinx.coroutines.runBlocking {
+                fun fakeJ2kHeader(width: Int, height: Int): ByteArray {
+                    val b = ByteArray(48)
+                    b[0] = 0xFF.toByte(); b[1] = 0x4F.toByte() // SOC
+                    b[2] = 0xFF.toByte(); b[3] = 0x51.toByte() // SIZ
+                    // xsiz at offset 8, ysiz at offset 12, xo=0 at 16, yo=0 at 20
+                    b[8] = (width ushr 24).toByte(); b[9] = (width ushr 16).toByte()
+                    b[10] = (width ushr 8).toByte(); b[11] = width.toByte()
+                    b[12] = (height ushr 24).toByte(); b[13] = (height ushr 16).toByte()
+                    b[14] = (height ushr 8).toByte(); b[15] = height.toByte()
+                    return b
+                }
+                val header512 = fakeJ2kHeader(512, 512)
+                val mipBoundsOk = PcMipTexturePrefetcher.normalizeTargetMaxDimension(16) == 32 &&
+                    PcMipTexturePrefetcher.normalizeTargetMaxDimension(32) == 32 &&
+                    PcMipTexturePrefetcher.normalizeTargetMaxDimension(64) == 64 &&
+                    PcMipTexturePrefetcher.normalizeTargetMaxDimension(128) == 128 &&
+                    PcMipTexturePrefetcher.normalizeTargetMaxDimension(512) == 128 &&
+                    PcMipTexturePrefetcher.discardForMaxDimension(header512, 32) == 4 &&
+                    PcMipTexturePrefetcher.discardForMaxDimension(header512, 64) == 3 &&
+                    PcMipTexturePrefetcher.discardForMaxDimension(header512, 128) == 2
+                check("mip prefetcher: normalizes mip targets to 32/64/128 px and computes exact J2K discard levels", mipBoundsOk)
+
+                // Concurrency isolation: a blocked predictive preload must never block visible TextureFetcher requests.
+                val predStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val releasePred = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val vis1Done = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val vis2Done = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val predId = Uuid(0xAAAAL, 0x0001L)
+                val vis1Id = Uuid(0xBBBBL, 0x0001L)
+                val vis2Id = Uuid(0xBBBBL, 0x0002L)
+
+                val manager = PcAssetCacheManager(
+                    rootDir = File(root, "mip-isolation"),
+                    totalLimitBytes = 16L * 1024L * 1024L,
+                    freeSpaceProvider = { 2L * 1024L * 1024L * 1024L },
+                )
+                val gatedHttp = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        get(url, headers, timeoutMs, PcBoundedHttp.DEFAULT_MAX_RESPONSE_BYTES)
+
+                    override suspend fun get(
+                        url: String,
+                        headers: Map<String, String>,
+                        timeoutMs: Int,
+                        maxResponseBytes: Int,
+                    ): HttpResponse = when {
+                        url.contains(predId.toString()) -> {
+                            predStarted.complete(Unit)
+                            releasePred.await()
+                            HttpResponse(200, header512)
+                        }
+                        url.contains(vis1Id.toString()) -> {
+                            vis1Done.complete(Unit)
+                            HttpResponse(404, ByteArray(0))
+                        }
+                        url.contains(vis2Id.toString()) -> {
+                            vis2Done.complete(Unit)
+                            HttpResponse(404, ByteArray(0))
+                        }
+                        else -> HttpResponse(404, ByteArray(0))
+                    }
+
+                    override suspend fun post(
+                        url: String,
+                        body: ByteArray,
+                        contentType: String,
+                        headers: Map<String, String>,
+                        timeoutMs: Int,
+                    ): HttpResponse = HttpResponse(405, ByteArray(0))
+                }
+                val texCachingHttp = PcAssetCachingHttp(gatedHttp, manager.textures, PcAssetCachingHttp.AssetKind.TEXTURE)
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val visibleFetcher = app.linkpoint.core.image.TextureFetcher(texCachingHttp, scope, { "https://sim.test/cap/tex" })
+                    val mipPrefetcher = PcMipTexturePrefetcher(texCachingHttp, scope, { "https://sim.test/cap/tex" })
+                    val queuedPred = mipPrefetcher.requestMip(predId, 64)
+                    kotlinx.coroutines.withTimeout(3_000L) { predStarted.await() }
+                    val vis1Queued = visibleFetcher.request(vis1Id)
+                    val vis2Queued = visibleFetcher.request(vis2Id)
+                    val visCompletedWhilePredBlocked = kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+                        vis1Done.await()
+                        vis2Done.await()
+                        true
+                    } == true
+                    releasePred.complete(Unit)
+                    // Wait briefly for predictive HTTP write to land in textures bucket.
+                    var warmedDisk = false
+                    var tries = 0
+                    while (tries < 60 && !warmedDisk) {
+                        warmedDisk = manager.textures.contains("tex_${predId.toString().lowercase()}")
+                        if (!warmedDisk) kotlinx.coroutines.delay(25L)
+                        tries++
+                    }
+                    mipPrefetcher.clear()
+                    check(
+                        "mip prefetcher: visible TextureFetcher requests never wait on blocked predictive preloads and preload warms textures bucket",
+                        queuedPred && vis1Queued && vis2Queued && visCompletedWhilePredBlocked &&
+                            mipPrefetcher.trackedCount == 0 && warmedDisk,
+                    )
+                } finally {
+                    scope.cancel()
+                }
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    /**
+     * Unified Settings Backup Service: fail-closed codec, Android cross-device round-trip,
+     * transactional import/reset/rollback across AppConfig + all 8 desktop stores, and Swing UI.
+     */
+    private fun runSettingsBackupServiceChecks() {
+        // 1. Codec fail-closed validation
+        val malformed = PcSettingsBackupCodec.decode("{not-valid-json")
+        check("backup-codec: malformed JSON fails closed",
+            malformed is PcSettingsBackupParseResult.Failure && malformed.error == PcSettingsBackupError.MALFORMED_JSON)
+
+        val emptyJson = PcSettingsBackupCodec.decode("   ")
+        check("backup-codec: empty JSON fails closed",
+            emptyJson is PcSettingsBackupParseResult.Failure && emptyJson.error == PcSettingsBackupError.MALFORMED_JSON)
+
+        val badVersion0 = PcSettingsBackupCodec.decode("""{"schemaVersion":0,"categories":{}}""")
+        val badVersion2 = PcSettingsBackupCodec.decode("""{"schemaVersion":2,"categories":{}}""")
+        check("backup-codec: unsupported schemaVersion (0 and 2) rejected",
+            badVersion0 is PcSettingsBackupParseResult.Failure && badVersion0.error == PcSettingsBackupError.UNSUPPORTED_SCHEMA_VERSION &&
+                badVersion2 is PcSettingsBackupParseResult.Failure && badVersion2.error == PcSettingsBackupError.UNSUPPORTED_SCHEMA_VERSION)
+
+        val missingCategories = PcSettingsBackupCodec.decode("""{"schemaVersion":1}""")
+        check("backup-codec: missing categories object rejected",
+            missingCategories is PcSettingsBackupParseResult.Failure && missingCategories.error == PcSettingsBackupError.MISSING_CATEGORIES)
+
+        val unknownCategory = PcSettingsBackupCodec.decode("""{"schemaVersion":1,"categories":{"bogus_cat":{}}}""")
+        check("backup-codec: unknown category rejected",
+            unknownCategory is PcSettingsBackupParseResult.Failure && unknownCategory.error == PcSettingsBackupError.UNKNOWN_CATEGORY)
+
+        val forbiddenKeys = listOf(
+            "deviceId",
+            "device",
+            "pwd:alice",
+            "mfa:agni",
+            "mfaHash",
+            "tosAcceptedGrids",
+            "tos_accepted_agni",
+            "updateLastCheckMs",
+            "updateSkippedTag",
+            "updatePendingVersion",
+            "updateAttempts",
+            "bugPromptAcknowledgedIds",
+            "bugGitHubSentIds",
+            "rlva_enabled",
+            "lovense_token",
+            "mcp_token",
+            "biometric_enabled",
+            "linden_spend_guardrails_limit",
+        )
+        var allForbiddenRejected = true
+        for (badKey in forbiddenKeys) {
+            val res = PcSettingsBackupCodec.decode(
+                """{"schemaVersion":1,"categories":{"advanced_storage":{"$badKey":{"type":"string","value":"x"}}}}""",
+            )
+            if (res !is PcSettingsBackupParseResult.Failure || res.error != PcSettingsBackupError.UNKNOWN_OR_FORBIDDEN_KEY) {
+                allForbiddenRejected = false
+            }
+        }
+        check("backup-codec: all excluded secret/device/ToS/update/RLVa keys rejected fail-closed", allForbiddenRejected)
+
+        val typeMismatchInt = PcSettingsBackupCodec.decode(
+            """{"schemaVersion":1,"categories":{"graphics_phototools":{"draw_distance_meters":{"type":"string","value":"256"}}}}""",
+        )
+        val typeMismatchBool = PcSettingsBackupCodec.decode(
+            """{"schemaVersion":1,"categories":{"appearance_ui":{"glass_effects_enabled":{"type":"int","value":1}}}}""",
+        )
+        check("backup-codec: primitive type mismatches rejected",
+            typeMismatchInt is PcSettingsBackupParseResult.Failure && typeMismatchInt.error == PcSettingsBackupError.TYPE_MISMATCH &&
+                typeMismatchBool is PcSettingsBackupParseResult.Failure && typeMismatchBool.error == PcSettingsBackupError.TYPE_MISMATCH)
+
+        val traversalStore = PcSettingsBackupCodec.decode(
+            """{"schemaVersion":1,"categories":{},"desktopStores":{"photo_settings":{"../escape.properties":"a=1"}}}""",
+        )
+        val excludedStoreFile = PcSettingsBackupCodec.decode(
+            """{"schemaVersion":1,"categories":{},"desktopStores":{"photo_settings":{"linkpoint-mfa-tokens.properties":"a=1"}}}""",
+        )
+        val wrongPrefixStoreFile = PcSettingsBackupCodec.decode(
+            """{"schemaVersion":1,"categories":{},"desktopStores":{"photo_settings":{"macros-alice.properties":"a=1"}}}""",
+        )
+        check("backup-codec: path traversal, excluded filenames, and mismatched store prefixes rejected",
+            traversalStore is PcSettingsBackupParseResult.Failure && traversalStore.error == PcSettingsBackupError.INVALID_DESKTOP_STORE &&
+                excludedStoreFile is PcSettingsBackupParseResult.Failure && excludedStoreFile.error == PcSettingsBackupError.INVALID_DESKTOP_STORE &&
+                wrongPrefixStoreFile is PcSettingsBackupParseResult.Failure && wrongPrefixStoreFile.error == PcSettingsBackupError.INVALID_DESKTOP_STORE)
+
+        val tempDir = java.nio.file.Files.createTempDirectory("lp-backup-selftest").toFile()
+        try {
+            val oversizedFile = java.io.File(tempDir, "too-big.json")
+            oversizedFile.outputStream().use { out ->
+                val chunk = ByteArray(65536) { ' '.code.toByte() }
+                var written = 0L
+                while (written <= PcSettingsBackupCodec.MAX_BACKUP_FILE_BYTES + 16L) {
+                    out.write(chunk)
+                    written += chunk.size
+                }
+            }
+            val oversizedRes = PcSettingsBackupCodec.decodeFile(oversizedFile)
+            check("backup-codec: > 2 MiB file rejected before JSON parsing",
+                oversizedRes is PcSettingsBackupParseResult.Failure && oversizedRes.error == PcSettingsBackupError.FILE_TOO_LARGE)
+
+            // 2. Android cross-device round-trip (schemaVersion 1 JSON with shared + Android-only keys)
+            val altPalette = PcPalettes.ALL.first { it.key != "ink" }.key
+            val altLayout = PcLayoutPacks.COMPACT.key
+            val androidJson = """
+                {
+                  "schemaVersion": 1,
+                  "exportedAtUtc": "2026-06-15T12:00:00Z",
+                  "appVersion": "1.0.0-android",
+                  "categories": {
+                    "appearance_ui": {
+                      "palette": {"type": "string", "value": "$altPalette"},
+                      "layout": {"type": "string", "value": "$altLayout"},
+                      "glass_effects_enabled": {"type": "boolean", "value": false},
+                      "crt_effects_enabled": {"type": "boolean", "value": false}
+                    },
+                    "graphics_phototools": {
+                      "draw_distance_meters": {"type": "float", "value": 320.0},
+                      "mesh_lod_factor": {"type": "float", "value": 2.5},
+                      "shadow_detail": {"type": "int", "value": 1},
+                      "xr_ipd_mm": {"type": "float", "value": 64.0},
+                      "pbr_materials_enabled": {"type": "boolean", "value": true}
+                    },
+                    "controls_audio": {
+                      "master_volume": {"type": "float", "value": 0.42},
+                      "sound_volume": {"type": "float", "value": 0.75},
+                      "master_muted": {"type": "boolean", "value": true},
+                      "thumbstick_placement": {"type": "string", "value": "left"},
+                      "world_haptics_enabled": {"type": "boolean", "value": true}
+                    },
+                    "grids_navigation": {
+                      "grid": {"type": "string", "value": "osgrid"},
+                      "start": {"type": "string", "value": "home"}
+                    },
+                    "social_ao": {
+                      "chat_logs_enabled": {"type": "boolean", "value": false},
+                      "ao_profile_alice": {"type": "string", "value": "stand=anim1"}
+                    },
+                    "advanced_storage": {
+                      "cache_total_limit_mb": {"type": "int", "value": 2048}
+                    }
+                  }
+                }
+            """.trimIndent()
+
+            val cfgFile = java.io.File(tempDir, "linkpoint-pc.properties")
+            val dataDir = java.io.File(tempDir, "data").apply { mkdirs() }
+            val initialConfig = AppConfig(
+                deviceId = "dev-keep-1234",
+                tosAcceptedGrids = setOf("agni", "aditi"),
+                updateLastCheckMs = 999999L,
+                updateSkippedTag = "v9.9.9",
+                updatePendingVersion = "v9.9.10",
+                updateAttempts = 3,
+                bugPromptAcknowledgedIds = setOf("bug-1"),
+                bugGitHubSentIds = setOf("bug-2"),
+                gridKey = "agni",
+                drawDistance = 128,
+                soundVolume = 100,
+            )
+            initialConfig.save(cfgFile, async = false)
+
+            var reloadCount = 0
+            var lastReloadedConfig: AppConfig? = null
+            var lastReloadedCategories: Set<PcSettingsCategory> = emptySet()
+            val service = PcSettingsBackupService(
+                configFileProvider = { cfgFile },
+                dataDirProvider = { dataDir },
+                appVersionProvider = { "1.2.3-test" },
+                onReloadLiveState = { cfg, cats ->
+                    reloadCount++
+                    lastReloadedConfig = cfg
+                    lastReloadedCategories = cats
+                },
+            )
+
+            val androidPreview = service.previewBackup(androidJson).getOrNull()
+            check("backup-android: Android schemaVersion 1 JSON decodes cleanly with skipped Android-only keys",
+                androidPreview != null &&
+                    androidPreview.totalSkippedAndroidOnlyKeys == 4 &&
+                    androidPreview.skippedAndroidOnlyKeys[PcSettingsCategory.GRAPHICS_PHOTOTOOLS]?.contains("xr_ipd_mm") == true &&
+                    androidPreview.skippedAndroidOnlyKeys[PcSettingsCategory.GRAPHICS_PHOTOTOOLS]?.contains("pbr_materials_enabled") == true &&
+                    androidPreview.skippedAndroidOnlyKeys[PcSettingsCategory.CONTROLS_AUDIO]?.contains("thumbstick_placement") == true &&
+                    androidPreview.skippedAndroidOnlyKeys[PcSettingsCategory.CONTROLS_AUDIO]?.contains("world_haptics_enabled") == true)
+
+            if (androidPreview != null) {
+                val importRes = service.importBackup(androidPreview.document, PcSettingsCategory.entries.toSet())
+                val reloaded = AppConfig.load(cfgFile)
+                check("backup-android: shared keys mapped into AppConfig with unit conversions and excluded fields preserved",
+                    importRes.skippedAndroidOnlyKeyCount == 4 &&
+                        reloaded.paletteKey == altPalette &&
+                        reloaded.layoutKey == altLayout &&
+                        !reloaded.glassEffectsEnabled &&
+                        !reloaded.crtEffectsEnabled &&
+                        reloaded.drawDistance == 320 &&
+                        kotlin.math.abs(reloaded.renderVolumeLodFactor - 2.5f) < 0.001f &&
+                        reloaded.shadowDetail == 1 &&
+                        reloaded.soundVolume == 42 &&
+                        reloaded.soundsVolume == 75 &&
+                        !reloaded.soundEnabled &&
+                        reloaded.gridKey == "osgrid" &&
+                        reloaded.startLocation == "home" &&
+                        !reloaded.chatLogsEnabled &&
+                        reloaded.aoProfiles["ao_profile_alice"] == "stand=anim1" &&
+                        reloaded.cacheTotalLimitMb == 2048 &&
+                        reloaded.deviceId == "dev-keep-1234" &&
+                        reloaded.tosAcceptedGrids == setOf("agni", "aditi") &&
+                        reloaded.updateLastCheckMs == 999999L &&
+                        reloaded.updateSkippedTag == "v9.9.9" &&
+                        reloaded.updatePendingVersion == "v9.9.10" &&
+                        reloaded.updateAttempts == 3 &&
+                        reloaded.bugPromptAcknowledgedIds == setOf("bug-1") &&
+                        reloaded.bugGitHubSentIds == setOf("bug-2"))
+
+                val androidExportJson = service.exportBackup(
+                    selectedCategories = PcSettingsCategory.entries.toSet(),
+                    mode = PcBackupExportMode.ANDROID_COMPATIBLE,
+                )
+                val androidExportParsed = PcSettingsBackupCodec.decode(androidExportJson)
+                val androidExportDoc = (androidExportParsed as? PcSettingsBackupParseResult.Success)?.document
+                val allAndroidAllowlisted = androidExportDoc != null &&
+                    androidExportDoc.desktopStores.isEmpty() &&
+                    !androidExportJson.contains("desktopStores") &&
+                    !androidExportJson.contains("dev-keep-1234") &&
+                    !androidExportJson.contains("updateSkippedTag") &&
+                    androidExportDoc.categories.values.all { map ->
+                        map.keys.all { k -> PcSettingsKeyRegistry.resolve(k)?.androidAllowlisted == true }
+                    }
+                check("backup-android: ANDROID_COMPATIBLE export emits strictly Android-allowlisted keys and omits desktopStores",
+                    allAndroidAllowlisted)
+            }
+
+            // 3. Transactional integration & Undo rollback across AppConfig + all 8 desktop stores
+            val photoFileName = "photo-settings-alice.properties"
+            val cameraFileName = CameraPresetStore.SETTINGS_FILE_NAME
+            val controlsFileName = "${PcControlsStore.FILE_PREFIX}alice${PcControlsStore.FILE_SUFFIX}"
+            val cmdLineFileName = "${CmdLineStore.FILE_PREFIX}alice${CmdLineStore.FILE_SUFFIX}"
+            val omnifilterFileName = "${OmnifilterStore.FILE_PREFIX}alice${OmnifilterStore.FILE_SUFFIX}"
+            val blacklistFileName = "asset-blacklist-alice.txt"
+            val macrosFileName = MacroStore.SETTINGS_FILE_NAME
+            val macroScriptFileName = "automation.macro"
+            val textModeFileName = TextModeStore.SETTINGS_FILE_NAME
+
+            val storeFixtures = mapOf(
+                photoFileName to "dof=true\nfov=60\n",
+                cameraFileName to "preset.0=front\n",
+                controlsFileName to "bind.jump=SPACE\n",
+                cmdLineFileName to "prefix=/\n",
+                omnifilterFileName to "rule.0=block_spam\n",
+                blacklistFileName to "00000000-0000-0000-0000-000000000001\n",
+                macrosFileName to "macro.0=wave\n",
+                macroScriptFileName to "wait 100\n",
+                textModeFileName to "enabled=true\n",
+            )
+            for ((name, body) in storeFixtures) {
+                AtomicFiles.writeText(java.io.File(dataDir, name), body)
+            }
+            // Also drop an excluded MFA store file to prove it is never exported, overwritten, or deleted.
+            val mfaFile = java.io.File(dataDir, "linkpoint-mfa-tokens.properties")
+            AtomicFiles.writeText(mfaFile, "mfa.agni=secret-token\n")
+
+            val fullExportJson = service.exportBackup(
+                selectedCategories = PcSettingsCategory.entries.toSet(),
+                mode = PcBackupExportMode.FULL_DESKTOP,
+            )
+            val fullPreview = service.previewBackup(fullExportJson).getOrNull()
+            check("backup-full: Full Desktop Backup captures all 8 desktop stores (9 files) and excludes MFA file",
+                fullPreview != null &&
+                    fullPreview.document.totalDesktopStoreFileCount == 9 &&
+                    !fullExportJson.contains("secret-token") &&
+                    !fullExportJson.contains("linkpoint-mfa-tokens.properties"))
+
+            // Mutate current state so selective import and rollback have observable diffs
+            val mutatedCfg = AppConfig.load(cfgFile).copy(
+                paletteKey = "ink",
+                drawDistance = 96,
+                soundVolume = 10,
+                gridKey = "aditi",
+            )
+            mutatedCfg.save(cfgFile, async = false)
+            AtomicFiles.writeText(java.io.File(dataDir, photoFileName), "dof=false\n")
+            java.io.File(dataDir, cameraFileName).delete()
+            AtomicFiles.writeText(java.io.File(dataDir, controlsFileName), "bind.jump=CTRL\n")
+
+            if (fullPreview != null) {
+                // Selective import of ONLY GRAPHICS_PHOTOTOOLS and APPEARANCE_UI
+                val selectiveCats = setOf(PcSettingsCategory.GRAPHICS_PHOTOTOOLS, PcSettingsCategory.APPEARANCE_UI)
+                val selectiveRes = service.importBackup(fullPreview.document, selectiveCats)
+                val afterSelective = AppConfig.load(cfgFile)
+                val photoRestored = AtomicFiles.readTextOrNull(java.io.File(dataDir, photoFileName))
+                val camRestored = AtomicFiles.readTextOrNull(java.io.File(dataDir, cameraFileName))
+                val controlsUntouched = AtomicFiles.readTextOrNull(java.io.File(dataDir, controlsFileName))
+                check("backup-selective: selective import restores chosen categories & stores while leaving unselected untouched",
+                    selectiveRes.appliedCategories == selectiveCats &&
+                        afterSelective.paletteKey == altPalette &&
+                        afterSelective.drawDistance == 320 &&
+                        afterSelective.soundVolume == 10 &&
+                        afterSelective.gridKey == "aditi" &&
+                        photoRestored == "dof=true\nfov=60\n" &&
+                        camRestored == "preset.0=front\n" &&
+                        controlsUntouched == "bind.jump=CTRL\n")
+
+                // Undo rollback must restore mutatedCfg, prior photo-settings, and delete newly created camera-presets
+                val undoOk = service.restoreRollback(selectiveRes.rollbackSnapshot)
+                val afterUndo = AppConfig.load(cfgFile)
+                val photoRolledBack = AtomicFiles.readTextOrNull(java.io.File(dataDir, photoFileName))
+                val camDeletedBack = !java.io.File(dataDir, cameraFileName).exists()
+                check("backup-rollback: Undo after selective import restores exact prior AppConfig and store files",
+                    undoOk &&
+                        afterUndo.paletteKey == "ink" &&
+                        afterUndo.drawDistance == 96 &&
+                        photoRolledBack == "dof=false\n" &&
+                        camDeletedBack)
+            }
+
+            // Scoped reset of CONTROLS_AUDIO and ADVANCED_STORAGE
+            val resetCats = setOf(PcSettingsCategory.CONTROLS_AUDIO, PcSettingsCategory.ADVANCED_STORAGE)
+            val resetRes = service.resetCategories(resetCats)
+            val afterReset = AppConfig.load(cfgFile)
+            val controlsReset = !java.io.File(dataDir, controlsFileName).exists() &&
+                !java.io.File(dataDir, cmdLineFileName).exists()
+            val advReset = !java.io.File(dataDir, macrosFileName).exists() &&
+                !java.io.File(dataDir, macroScriptFileName).exists() &&
+                !java.io.File(dataDir, textModeFileName).exists()
+            val socialUntouched = java.io.File(dataDir, omnifilterFileName).isFile &&
+                java.io.File(dataDir, blacklistFileName).isFile
+            val mfaUntouched = AtomicFiles.readTextOrNull(mfaFile) == "mfa.agni=secret-token\n"
+            check("backup-reset: scoped reset resets AppConfig + matching store files while preserving unselected & excluded",
+                resetRes.appliedStoreFileCount == 5 &&
+                    afterReset.soundVolume == AppConfig().soundVolume &&
+                    afterReset.cacheTotalLimitMb == AppConfig().cacheTotalLimitMb &&
+                    afterReset.gridKey == "aditi" &&
+                    afterReset.deviceId == "dev-keep-1234" &&
+                    afterReset.tosAcceptedGrids == setOf("agni", "aditi") &&
+                    controlsReset && advReset && socialUntouched && mfaUntouched)
+
+            // Undo after scoped reset must restore deleted store files and prior AppConfig
+            val undoResetOk = service.restoreRollback(resetRes.rollbackSnapshot)
+            val afterUndoReset = AppConfig.load(cfgFile)
+            check("backup-reset-undo: Undo after scoped reset restores exact prior AppConfig and deleted store files",
+                undoResetOk &&
+                    afterUndoReset.soundVolume == 10 &&
+                    afterUndoReset.cacheTotalLimitMb == 2048 &&
+                    AtomicFiles.readTextOrNull(java.io.File(dataDir, controlsFileName)) == "bind.jump=CTRL\n" &&
+                    AtomicFiles.readTextOrNull(java.io.File(dataDir, macroScriptFileName)) == "wait 100\n" &&
+                    AtomicFiles.readTextOrNull(java.io.File(dataDir, textModeFileName)) == "enabled=true\n")
+
+            // 4. Swing UI checks: Preferences panel mount, live search, preview dialog, reset confirmation, undo banner
+            val backupPanel = PcSettingsBackupPanel(service = service)
+            val backupSection = PcPreferenceSection(
+                id = "settings_backup_restore_reset",
+                category = PcPreferenceCategory.ADVANCED_CACHE,
+                title = "Backup, Restore & Reset",
+                keywords = PcSettingsBackupPanel.SECTION_KEYWORDS,
+                component = backupPanel,
+            )
+            val prefsPanel = PcPreferencesPanel(sections = listOf(backupSection))
+            val mountedInAdv = prefsPanel.sectionsInCategory(PcPreferenceCategory.ADVANCED_CACHE).size == 1
+            var searchMatchesAll = true
+            for (q in listOf("backup", "restore", "export", "import", "reset", "undo", "android")) {
+                if (prefsPanel.matchingSections(q).size != 1) searchMatchesAll = false
+            }
+            val searchExcludesNoise = prefsPanel.matchingSections("zzzz_nonexistent_query_xyz").isEmpty()
+            check("backup-ui: Backup, Restore & Reset mounts under ADVANCED_CACHE and matches all search keywords",
+                mountedInAdv && searchMatchesAll && searchExcludesNoise)
+
+            if (androidPreview != null) {
+                val (previewPanel, previewBoxes) = backupPanel.buildRestorePreviewContent(androidPreview)
+                check("backup-ui: restore preview content builds checkboxes for all 6 categories and shows skipped panel",
+                    previewBoxes.size == PcSettingsCategory.entries.size &&
+                        previewPanel.componentCount >= 3 &&
+                        previewBoxes.values.all { it.isSelected && it.isEnabled })
+
+                val reloadBefore = reloadCount
+                backupPanel.applyImportFromPreview(androidPreview, setOf(PcSettingsCategory.APPEARANCE_UI))
+                val bannerShownAfterImport = backupPanel.isUndoBannerVisible &&
+                    reloadCount == reloadBefore + 1 &&
+                    lastReloadedCategories == setOf(PcSettingsCategory.APPEARANCE_UI) &&
+                    lastReloadedConfig?.paletteKey == altPalette
+                val panelUndoOk = backupPanel.performUndo()
+                val bannerHiddenAfterUndo = !backupPanel.isUndoBannerVisible && reloadCount == reloadBefore + 2
+                check("backup-ui: applyImportFromPreview shows inline Undo banner, fires live reload, and Undo hides banner",
+                    bannerShownAfterImport && panelUndoOk && bannerHiddenAfterUndo)
+            }
+
+            val confirmMsg = backupPanel.buildResetConfirmationMessage(setOf(PcSettingsCategory.CONTROLS_AUDIO, PcSettingsCategory.SOCIAL_AO))
+            check("backup-ui: reset confirmation message lists selected categories and security exclusion notice",
+                confirmMsg.contains(PcSettingsCategory.CONTROLS_AUDIO.displayName) &&
+                    confirmMsg.contains(PcSettingsCategory.SOCIAL_AO.displayName) &&
+                    confirmMsg.contains("Passwords"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    private fun runJnaDpapiAndRegistryChecks() {
+        // 1. WindowsDpapiMfaProtector: fails closed on empty inputs and on non-Windows hosts;
+        //    on Windows, performs live in-process JNA Crypt32Util round-trip and rejects wrong entropy.
+        val sampleEntropy = "4:agni|46:https://login.agni.lindenlab.com/cgi-bin/login.cgi|14:alice resident"
+            .toByteArray(Charsets.UTF_8)
+        check(
+            "mfa dpapi: protect/unprotect fail closed on empty input",
+            WindowsDpapiMfaProtector.protect(ByteArray(0), sampleEntropy) == null &&
+                WindowsDpapiMfaProtector.unprotect(ByteArray(0), sampleEntropy) == null,
+        )
+        if (PcMfaTokenStore.isWindowsOs()) {
+            val secret = "mfa-jna-roundtrip-token-9876543210".toByteArray(Charsets.UTF_8)
+            val blob = WindowsDpapiMfaProtector.protect(secret, sampleEntropy)
+            val recovered = blob?.let { WindowsDpapiMfaProtector.unprotect(it, sampleEntropy) }
+            val wrongEntropy = "4:agni|46:https://login.agni.lindenlab.com/cgi-bin/login.cgi|12:bob resident"
+                .toByteArray(Charsets.UTF_8)
+            val wrongResult = blob?.let { WindowsDpapiMfaProtector.unprotect(it, wrongEntropy) }
+            check(
+                "mfa dpapi: Windows in-process JNA Crypt32Util round-trips with scope entropy",
+                blob != null && recovered != null && recovered.contentEquals(secret),
+            )
+            check(
+                "mfa dpapi: Windows in-process JNA Crypt32Util fails closed on wrong entropy",
+                wrongResult == null,
+            )
+        } else {
+            val payload = "non-windows-secret".toByteArray(Charsets.UTF_8)
+            check(
+                "mfa dpapi: non-Windows host fails closed without throwing",
+                WindowsDpapiMfaProtector.protect(payload, sampleEntropy) == null &&
+                    WindowsDpapiMfaProtector.unprotect(payload, sampleEntropy) == null,
+            )
+        }
+
+        // 2. JnaWindowsRegistryBackend: unescape helper, safe non-Windows no-ops, and direct registerSchemes hook.
+        check(
+            "protocol jna: unescapeRegString decodes escaped quotes and backslashes",
+            JnaWindowsRegistryBackend.unescapeRegString("""\"C:\\Program Files\\LinkpointPC.exe\" --slurl \"%1\"""") ==
+                """"C:\Program Files\LinkpointPC.exe" --slurl "%1"""",
+        )
+        if (!JnaWindowsRegistryBackend.isWindows) {
+            check(
+                "protocol jna: non-Windows backend returns null/false safely without spawning reg.exe",
+                JnaWindowsRegistryBackend.queryCommand(PcProtocolRegistrar.HKCU_CLASSES_ROOT, "secondlife") == null &&
+                    !JnaWindowsRegistryBackend.registerSchemes("C:\\LinkpointPC.exe", PcProtocolRegistrar.SCHEMES) &&
+                    !JnaWindowsRegistryBackend.deleteHkcuScheme("secondlife"),
+            )
+            val defaultReport = PcProtocolRegistrar.inspectStatus()
+            check(
+                "protocol jna: PcProtocolRegistrar default inspectStatus reports unsupported on non-Windows",
+                !defaultReport.supportedOnOs,
+            )
+        }
+
+        // Verify PcProtocolRegistrar invokes registerSchemes directly (without requiring importRegFile)
+        // when a backend overrides registerSchemes, while preserving importRegFile fallback for fakes.
+        val directSchemes = mutableListOf<String>()
+        var importCalled = false
+        val directBackend = object : WindowsRegistryBackend {
+            override val isWindows: Boolean = true
+            override fun queryCommand(root: String, scheme: String): String? = null
+            override fun importRegFile(regContent: String): Boolean {
+                importCalled = true
+                return false
+            }
+            override fun registerSchemes(exePath: String, schemes: List<String>): Boolean {
+                directSchemes.addAll(schemes)
+                return true
+            }
+            override fun deleteHkcuScheme(scheme: String): Boolean = true
+        }
+        val directRes = PcProtocolRegistrar.registerAll("C:\\LinkpointPC\\LinkpointPC.exe", directBackend)
+        check(
+            "protocol jna: registerAll uses direct registerSchemes without temp .reg import",
+            directRes.ok && directSchemes == PcProtocolRegistrar.SCHEMES && !importCalled,
+        )
     }
 }

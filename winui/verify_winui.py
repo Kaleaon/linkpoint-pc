@@ -27,6 +27,7 @@ found and exits non-zero, or prints `OK: ...` and exits 0.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -37,50 +38,53 @@ import tempfile
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import ModuleType
 
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_guardrail_common() -> ModuleType:
+    module_path = DEFAULT_ROOT / "tools" / "localization_guardrail_common.py"
+    spec = importlib.util.spec_from_file_location("localization_guardrail_common", module_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Unable to load shared localization helper from {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_GUARDRAIL_COMMON = _load_guardrail_common()
+strip_c_style_comments = _GUARDRAIL_COMMON.strip_c_style_comments
 
 MSBUILD_NS = "http://schemas.microsoft.com/developer/msbuild/2003"
 XAML_X_NS = "http://schemas.microsoft.com/winfx/2006/xaml"
 CPP_PROJECT_TYPE_GUID = "{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}"
 GUID_RE = re.compile(r"^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}$")
 
-FILE_ITEM_KINDS = frozenset({
-    "ClInclude",
-    "ClCompile",
-    "ApplicationDefinition",
-    "Page",
-    "Midl",
-    "Manifest",
-    "PRIResource",
-    "None",
-    "ResourceCompile",
-    "Image",
-    "Content",
-    "Text",
-})
+FILE_ITEM_KINDS = frozenset(
+    {
+        "ClInclude",
+        "ClCompile",
+        "ApplicationDefinition",
+        "Page",
+        "Midl",
+        "Manifest",
+        "PRIResource",
+        "None",
+        "ResourceCompile",
+        "Image",
+        "Content",
+        "Text",
+    }
+)
 
-# Mirror LocalizationCatalogPolicy.h exemptExactTokens() + Linkpoint brand name.
-EXEMPT_EXACT_TOKENS = frozenset({
-    "Linkpoint",
-    "L$", "FPS", "HUD", "GLES", "PBR", "UUID", "SLURL",
-    "MCP", "AO", "RLVa", "EEP", "BOM", "LSL", "LOD",
-    "VRAM", "RGB", "XYZ", "X", "Y", "Z", "W", "2D", "3D",
-    "360\u00b0", "UI", "IM", "ID", "IP", "URL", "HTTP",
-    "HTTPS", "UDP", "TCP", "DNS", "API", "JSON", "GLSL",
-    "GLB", "DAE", "PNG", "JPEG", "J2K", "WAV", "OGG",
-    "BVH", "ANIM", "COLLADA", "glTF", "MFA", "TOTP",
-    "1x", "2x", "4x", "MS", "KB", "MB", "GB", "Hz", "dB",
-    "m", "km", "s", "A", "B", "C", "D", "L1", "L2", "R1",
-    "R2", "LB", "RB", "LT", "RT", "D-Pad", "L3", "R3",
-    "Start", "Select",
-})
+# Loaded from tools/localization-exempt-tokens.json (base + WinUI surface additions).
+EXEMPT_EXACT_TOKENS = _GUARDRAIL_COMMON.load_exempt_tokens("winui")
 
 XAML_UI_TEXT_ATTRS = frozenset({"Text", "Content", "Header", "Title", "PlaceholderText"})
 CPP_UI_CALL_RE = re.compile(r"(?:^|[^\w])(?:Text|Title|Header|Content|PlaceholderText)\s*\(")
-LOAD_LOCALIZED_RE = re.compile(
-    r'LoadLocalizedString\s*\([^,]+,\s*L"((?:\\.|[^"\\])*)"\s*\)'
-)
+LOAD_LOCALIZED_RE = re.compile(r'LoadLocalizedString\s*\([^,]+,\s*L"((?:\\.|[^"\\])*)"\s*\)')
 WIDE_LITERAL_RE = re.compile(r'L"((?:\\.|[^"\\])*)"')
 ANDROID_FMT_RE = re.compile(r"%\d+\$")
 
@@ -105,46 +109,6 @@ EXPECTED_MANIFEST_PLURALS = 8
 MIN_LOCALIZATION_COVERAGE = 0.95
 
 
-def strip_cpp_comments(text: str) -> str:
-    """Remove // and /* ... */ comments while preserving string literals."""
-    out: list[str] = []
-    i = 0
-    n = len(text)
-    while i < n:
-        c = text[i]
-        if c == '"' or c == "'":
-            quote = c
-            out.append(c)
-            i += 1
-            while i < n:
-                ch = text[i]
-                out.append(ch)
-                if ch == "\\" and i + 1 < n:
-                    out.append(text[i + 1])
-                    i += 2
-                    continue
-                i += 1
-                if ch == quote:
-                    break
-            continue
-        if c == "/" and i + 1 < n and text[i + 1] == "/":
-            i += 2
-            while i < n and text[i] != "\n":
-                i += 1
-            continue
-        if c == "/" and i + 1 < n and text[i + 1] == "*":
-            i += 2
-            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
-                if text[i] == "\n":
-                    out.append("\n")
-                i += 1
-            i += 2
-            continue
-        out.append(c)
-        i += 1
-    return "".join(out)
-
-
 def _compile_and_run_policy(header: Path, include_dir: Path) -> tuple[str, list[str], str]:
     """Parse, compile, and run a single *Policy.h header in its own TU."""
     name = header.name
@@ -153,7 +117,7 @@ def _compile_and_run_policy(header: Path, include_dir: Path) -> tuple[str, list[
     except OSError as exc:
         return name, [f"policy {name}: unable to read header ({exc})"], ""
 
-    code = strip_cpp_comments(raw)
+    code = strip_c_style_comments(raw, track_single_quotes=True)
     namespaces = POLICY_NS_RE.findall(code)
     if len(namespaces) != 1:
         return (
@@ -170,10 +134,7 @@ def _compile_and_run_policy(header: Path, include_dir: Path) -> tuple[str, list[
     if len(matches) != 1:
         return (
             name,
-            [
-                f"policy {name}: expected exactly 1 self-test function (*SelfTest*/*self_test*), "
-                f"found {len(matches)}"
-            ],
+            [f"policy {name}: expected exactly 1 self-test function (*SelfTest*/*self_test*), found {len(matches)}"],
             "",
         )
     ret_type, fn_name, params = matches[0]
@@ -181,10 +142,7 @@ def _compile_and_run_policy(header: Path, include_dir: Path) -> tuple[str, list[
     if params_clean and params_clean != "void":
         return (
             name,
-            [
-                f"policy {name}: self-test function {namespace}::{fn_name}({params_clean}) "
-                f"must take no parameters"
-            ],
+            [f"policy {name}: self-test function {namespace}::{fn_name}({params_clean}) must take no parameters"],
             "",
         )
     if ret_type not in ("int", "SelfTestResult"):
@@ -311,8 +269,7 @@ def _path_exists_exact_case(base_dir: Path, rel_win_path: str) -> tuple[bool, st
             if lower_matches:
                 return (
                     False,
-                    f"case mismatch for {rel_win_path!r}: disk has {lower_matches[0]!r}, "
-                    f"manifest has {part!r}",
+                    f"case mismatch for {rel_win_path!r}: disk has {lower_matches[0]!r}, manifest has {part!r}",
                 )
             return False, f"missing file on disk: {rel_win_path!r}"
         current = current / part
@@ -347,8 +304,9 @@ def check_manifests(root: Path) -> tuple[list[str], str]:
     sln_path = winui_dir / "LinkpointWinUI.sln"
     vcxproj_path = project_dir / "LinkpointWinUI.vcxproj"
     filters_path = project_dir / "LinkpointWinUI.vcxproj.filters"
+    nuget_props_path = winui_dir / "NuGetPackages.props"
 
-    for path in (sln_path, vcxproj_path, filters_path):
+    for path in (sln_path, vcxproj_path, filters_path, nuget_props_path):
         if not path.is_file():
             problems.append(f"manifest: missing required file {path.relative_to(root)}")
     if problems:
@@ -363,41 +321,32 @@ def check_manifests(root: Path) -> tuple[list[str], str]:
         filters_root = ET.parse(filters_path).getroot()
     except ET.ParseError as exc:
         return [f"manifest: failed to parse LinkpointWinUI.vcxproj.filters ({exc})"], ""
+    try:
+        nuget_props_root = ET.parse(nuget_props_path).getroot()
+    except ET.ParseError as exc:
+        return [f"manifest: failed to parse NuGetPackages.props ({exc})"], ""
 
     # 1. GUIDs and .sln agreement.
-    proj_guids = [
-        (elem.text or "").strip()
-        for elem in vcxproj_root.iter()
-        if _local_tag(elem.tag) == "ProjectGuid"
-    ]
+    proj_guids = [(elem.text or "").strip() for elem in vcxproj_root.iter() if _local_tag(elem.tag) == "ProjectGuid"]
     if len(proj_guids) != 1 or not GUID_RE.match(proj_guids[0]):
-        problems.append(
-            f"manifest: expected exactly 1 valid ProjectGuid in .vcxproj, found {proj_guids!r}"
-        )
+        problems.append(f"manifest: expected exactly 1 valid ProjectGuid in .vcxproj, found {proj_guids!r}")
         project_guid = ""
     else:
         project_guid = proj_guids[0]
 
     sln_projects = SLN_PROJECT_RE.findall(sln_text)
     if len(sln_projects) != 1:
-        problems.append(
-            f"manifest: expected exactly 1 Project entry in .sln, found {len(sln_projects)}"
-        )
+        problems.append(f"manifest: expected exactly 1 Project entry in .sln, found {len(sln_projects)}")
     else:
         sln_type_guid, sln_name, sln_rel_path, sln_proj_guid = sln_projects[0]
         if sln_type_guid.upper() != CPP_PROJECT_TYPE_GUID.upper():
             problems.append(
-                f"manifest: .sln project type GUID is {sln_type_guid!r}, "
-                f"expected {CPP_PROJECT_TYPE_GUID!r}"
+                f"manifest: .sln project type GUID is {sln_type_guid!r}, expected {CPP_PROJECT_TYPE_GUID!r}"
             )
         if sln_name != "LinkpointWinUI" or sln_rel_path != r"LinkpointWinUI\LinkpointWinUI.vcxproj":
-            problems.append(
-                f"manifest: unexpected .sln project entry ({sln_name!r}, {sln_rel_path!r})"
-            )
+            problems.append(f"manifest: unexpected .sln project entry ({sln_name!r}, {sln_rel_path!r})")
         if project_guid and sln_proj_guid.upper() != project_guid.upper():
-            problems.append(
-                f"manifest: .sln project GUID {sln_proj_guid!r} != .vcxproj ProjectGuid {project_guid!r}"
-            )
+            problems.append(f"manifest: .sln project GUID {sln_proj_guid!r} != .vcxproj ProjectGuid {project_guid!r}")
         if project_guid and project_guid.upper() == CPP_PROJECT_TYPE_GUID.upper():
             problems.append("manifest: ProjectGuid must differ from the C++ project-type GUID")
 
@@ -408,6 +357,7 @@ def check_manifests(root: Path) -> tuple[list[str], str]:
     dependent_upons: list[tuple[str, str]] = []
     vcxproj_configs: set[str] = set()
     package_refs: list[str] = []
+    imports_nuget_props = False
 
     for elem in vcxproj_root.iter():
         tag = _local_tag(elem.tag)
@@ -426,15 +376,28 @@ def check_manifests(root: Path) -> tuple[list[str], str]:
             vcxproj_configs.add(inc)
         elif tag == "PackageReference" and inc is not None:
             package_refs.append(inc)
+        elif tag == "Import" and elem.attrib.get("Project") == r"..\NuGetPackages.props":
+            imports_nuget_props = True
+
+    if not imports_nuget_props:
+        problems.append(r"manifest: LinkpointWinUI.vcxproj does not import ..\NuGetPackages.props")
+
+    for elem in nuget_props_root.iter():
+        if _local_tag(elem.tag) == "PackageReference":
+            inc = elem.attrib.get("Include")
+            if inc is not None:
+                package_refs.append(inc)
 
     for inc, kinds in sorted(vcxproj_include_kinds.items()):
         if len(kinds) > 1:
-            problems.append(
-                f"manifest: {inc!r} registered under multiple item kinds in .vcxproj: {sorted(kinds)}"
-            )
+            problems.append(f"manifest: {inc!r} registered under multiple item kinds in .vcxproj: {sorted(kinds)}")
 
-    if len(package_refs) != len(set(package_refs)):
-        problems.append(f"manifest: duplicate PackageReference entries in .vcxproj: {package_refs}")
+    if not package_refs:
+        problems.append("manifest: no PackageReference entries found in .vcxproj or NuGetPackages.props")
+    elif len(package_refs) != len(set(package_refs)):
+        problems.append(
+            f"manifest: duplicate PackageReference entries in .vcxproj / NuGetPackages.props: {package_refs}"
+        )
 
     # 3. Parse .vcxproj.filters items and filter definitions.
     defined_filters: dict[str, str] = {}
@@ -463,9 +426,7 @@ def check_manifests(root: Path) -> tuple[list[str], str]:
             else:
                 norm = uid.upper()
                 if norm in all_guids_seen:
-                    problems.append(
-                        f"manifest: filter {inc!r} reuses GUID {uid!r} from {all_guids_seen[norm]}"
-                    )
+                    problems.append(f"manifest: filter {inc!r} reuses GUID {uid!r} from {all_guids_seen[norm]}")
                 else:
                     all_guids_seen[norm] = f"Filter({inc})"
         elif tag in FILE_ITEM_KINDS and inc is not None:
@@ -480,17 +441,14 @@ def check_manifests(root: Path) -> tuple[list[str], str]:
                 if _local_tag(child.tag) == "Filter" and child.text:
                     item_filter = child.text.strip()
             if item_filter is None:
-                problems.append(
-                    f"manifest: ({tag}, {inc!r}) in .vcxproj.filters has no <Filter> element"
-                )
+                problems.append(f"manifest: ({tag}, {inc!r}) in .vcxproj.filters has no <Filter> element")
             else:
                 used_filters.add(item_filter)
 
     for inc, kinds in sorted(filter_include_kinds.items()):
         if len(kinds) > 1:
             problems.append(
-                f"manifest: {inc!r} registered under multiple item kinds in .vcxproj.filters: "
-                f"{sorted(kinds)}"
+                f"manifest: {inc!r} registered under multiple item kinds in .vcxproj.filters: {sorted(kinds)}"
             )
 
     # 4. Filter definition/use equality.
@@ -516,27 +474,19 @@ def check_manifests(root: Path) -> tuple[list[str], str]:
             problems.append(f"manifest: {err}")
 
     # 7. Disk <-> registered completeness for files in winui/LinkpointWinUI/.
-    registered_in_dir = {
-        inc for (_k, inc) in vcxproj_non_macro if "\\" not in inc and "/" not in inc
-    }
+    registered_in_dir = {inc for (_k, inc) in vcxproj_non_macro if "\\" not in inc and "/" not in inc}
     manifest_self_names = {"LinkpointWinUI.vcxproj", "LinkpointWinUI.vcxproj.filters"}
     disk_files = {
-        entry.name
-        for entry in project_dir.iterdir()
-        if entry.is_file() and entry.name not in manifest_self_names
+        entry.name for entry in project_dir.iterdir() if entry.is_file() and entry.name not in manifest_self_names
     }
     for fname in sorted(disk_files - registered_in_dir):
-        problems.append(
-            f"manifest: file {fname!r} exists in winui/LinkpointWinUI/ but is not registered in .vcxproj"
-        )
+        problems.append(f"manifest: file {fname!r} exists in winui/LinkpointWinUI/ but is not registered in .vcxproj")
 
     # 8. DependentUpon validity.
     all_registered_includes = {inc for (_k, inc) in vcxproj_items}
     for inc, dep in dependent_upons:
         if dep not in all_registered_includes:
-            problems.append(
-                f"manifest: {inc!r} has DependentUpon {dep!r} which is not a registered item"
-            )
+            problems.append(f"manifest: {inc!r} has DependentUpon {dep!r} which is not a registered item")
 
     # 9. Configuration parity between .vcxproj and .sln.
     sln_solution_cfgs = {k for (k, _v) in _parse_sln_section(sln_text, "SolutionConfigurationPlatforms")}
@@ -553,21 +503,17 @@ def check_manifests(root: Path) -> tuple[list[str], str]:
         for left, right in proj_cfg_pairs:
             if not left.upper().startswith(guid_prefix):
                 continue
-            rest = left[len(guid_prefix):]
+            rest = left[len(guid_prefix) :]
             if rest.endswith(".ActiveCfg"):
                 cfg = rest[: -len(".ActiveCfg")]
                 active_cfgs.add(cfg)
                 if right != cfg:
-                    problems.append(
-                        f"manifest: .sln ActiveCfg mismatch {left} = {right}"
-                    )
+                    problems.append(f"manifest: .sln ActiveCfg mismatch {left} = {right}")
             elif rest.endswith(".Build.0"):
                 cfg = rest[: -len(".Build.0")]
                 build_cfgs.add(cfg)
                 if right != cfg:
-                    problems.append(
-                        f"manifest: .sln Build.0 mismatch {left} = {right}"
-                    )
+                    problems.append(f"manifest: .sln Build.0 mismatch {left} = {right}")
         if active_cfgs != vcxproj_configs:
             problems.append(
                 f"manifest: .sln ProjectConfigurationPlatforms ActiveCfg {sorted(active_cfgs)} != "
@@ -584,20 +530,12 @@ def check_manifests(root: Path) -> tuple[list[str], str]:
     if not strings_dir.is_dir():
         problems.append("manifest: missing winui/Strings directory")
     else:
-        disk_locales = {
-            p.parent.name
-            for p in strings_dir.glob("*/Resources.resw")
-            if p.is_file()
-        }
+        disk_locales = {p.parent.name for p in strings_dir.glob("*/Resources.resw") if p.is_file()}
         registered_resw_paths = {
-            (project_dir / inc.replace("\\", "/")).resolve()
-            for (k, inc) in vcxproj_non_macro
-            if k == "PRIResource"
+            (project_dir / inc.replace("\\", "/")).resolve() for (k, inc) in vcxproj_non_macro if k == "PRIResource"
         }
         registered_locales = {
-            loc
-            for loc in disk_locales
-            if (strings_dir / loc / "Resources.resw").resolve() in registered_resw_paths
+            loc for loc in disk_locales if (strings_dir / loc / "Resources.resw").resolve() in registered_resw_paths
         }
         unregistered_locales = disk_locales - registered_locales
         if unregistered_locales != EXPECTED_UNREGISTERED_RESW_LOCALES:
@@ -607,20 +545,16 @@ def check_manifests(root: Path) -> tuple[list[str], str]:
             )
         missing_locales = EXPECTED_REGISTERED_RESW_LOCALES - registered_locales
         if missing_locales:
-            problems.append(
-                f"manifest: expected PRIResource locales missing: {sorted(missing_locales)}"
-            )
+            problems.append(f"manifest: expected PRIResource locales missing: {sorted(missing_locales)}")
 
     # 11. Absence of stray CMake / props / targets / nuget manifests under winui/.
     stray_names = {"cmakelists.txt", "directory.build.props", "directory.build.targets", "nuget.config"}
     for path in winui_dir.rglob("*"):
-        if not path.is_file():
+        if not path.is_file() or path == nuget_props_path:
             continue
         lname = path.name.lower()
-        if lname in stray_names or lname.endswith(".props") or lname.endswith(".targets"):
-            problems.append(
-                f"manifest: stray build manifest found under winui/: {path.relative_to(root)}"
-            )
+        if lname in stray_names or lname.endswith((".props", ".targets")):
+            problems.append(f"manifest: stray build manifest found under winui/: {path.relative_to(root)}")
 
     return problems, f"manifests clean ({len(vcxproj_non_macro)} items, {len(defined_filters)} filters)"
 
@@ -633,9 +567,7 @@ def is_non_exempt_english_literal(text: str) -> bool:
     if trimmed in EXEMPT_EXACT_TOKENS:
         return False
     # Non-alphabetic literals (numbers, punctuation, emoji, etc.) are exempt.
-    if not any("A" <= ch <= "Z" or "a" <= ch <= "z" for ch in trimmed):
-        return False
-    return True
+    return any("A" <= ch <= "Z" or "a" <= ch <= "z" for ch in trimmed)
 
 
 def _extract_balanced_call_args(code: str, open_paren_idx: int) -> str:
@@ -742,8 +674,7 @@ def check_localization(root: Path) -> tuple[list[str], str]:
         resw_by_lang[lang] = data
         if len(data) != expected_count:
             problems.append(
-                f"localization: Strings/{lang}/Resources.resw has {len(data)} entries, "
-                f"expected {expected_count}"
+                f"localization: Strings/{lang}/Resources.resw has {len(data)} entries, expected {expected_count}"
             )
         for key, value in sorted(data.items()):
             if ANDROID_FMT_RE.search(value):
@@ -756,14 +687,13 @@ def check_localization(root: Path) -> tuple[list[str], str]:
     if "fr" in resw_by_lang and "ja" in resw_by_lang:
         if set(resw_by_lang["fr"]) != set(resw_by_lang["ja"]):
             problems.append("localization: fr and ja Resources.resw key sets diverge")
-        if en_catalog:
-            if set(resw_by_lang["fr"]) != set(en_catalog):
-                missing_in_fr = set(en_catalog) - set(resw_by_lang["fr"])
-                extra_in_fr = set(resw_by_lang["fr"]) - set(en_catalog)
-                problems.append(
-                    f"localization: fr/ja Resources.resw key sets diverge from en "
-                    f"(missing={len(missing_in_fr)}, extra={len(extra_in_fr)})"
-                )
+        if en_catalog and set(resw_by_lang["fr"]) != set(en_catalog):
+            missing_in_fr = set(en_catalog) - set(resw_by_lang["fr"])
+            extra_in_fr = set(resw_by_lang["fr"]) - set(en_catalog)
+            problems.append(
+                f"localization: fr/ja Resources.resw key sets diverge from en "
+                f"(missing={len(missing_in_fr)}, extra={len(extra_in_fr)})"
+            )
 
     for pkey in plural_keys:
         for suffix in ("one", "other"):
@@ -809,7 +739,7 @@ def check_localization(root: Path) -> tuple[list[str], str]:
 
     for cpp_path in cpp_ui_files:
         try:
-            code = strip_cpp_comments(cpp_path.read_text(encoding="utf-8"))
+            code = strip_c_style_comments(cpp_path.read_text(encoding="utf-8"), track_single_quotes=True)
         except OSError as exc:
             problems.append(f"localization: cannot read {cpp_path.name}: {exc}")
             continue

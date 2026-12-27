@@ -1,8 +1,12 @@
 package app.linkpoint.pc
 
 import app.linkpoint.base.Uuid
-import app.linkpoint.core.model.Friend
 import app.linkpoint.core.model.InventoryItem
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
@@ -25,11 +29,6 @@ import javax.swing.JTextField
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
 import javax.swing.WindowConstants
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 
 /**
  * Swing Inventory Share Picker dialog (matching Android's
@@ -157,7 +156,7 @@ class PcInventoryShareDialog(
             rebuildItems()
         }
         if (recipientUuidField.text.isBlank() && recipientCombo.itemCount > 0) {
-            (recipientCombo.getItemAt(0) as? RecipientChoice)?.let {
+            recipientCombo.getItemAt(0)?.let {
                 recipientUuidField.text = it.id.toString()
             }
         }

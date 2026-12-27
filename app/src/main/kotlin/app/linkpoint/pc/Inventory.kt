@@ -4,22 +4,31 @@ import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.image.TextureFetcher
 import app.linkpoint.core.model.ConnectionState
-import app.linkpoint.core.net.Http
 import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.model.InventoryState
+import app.linkpoint.core.net.Http
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Dimension
 import java.awt.FlowLayout
+import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.Transferable
 import java.awt.datatransfer.UnsupportedFlavorException
 import java.awt.event.ActionEvent
 import java.awt.event.HierarchyEvent
+import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.awt.image.BufferedImage
 import javax.swing.AbstractAction
 import javax.swing.DefaultListCellRenderer
 import javax.swing.DefaultListModel
@@ -34,7 +43,6 @@ import javax.swing.JPanel
 import javax.swing.JPopupMenu
 import javax.swing.JScrollPane
 import javax.swing.JSplitPane
-import javax.swing.JTextField
 import javax.swing.JTree
 import javax.swing.KeyStroke
 import javax.swing.ListSelectionModel
@@ -46,12 +54,6 @@ import javax.swing.tree.DefaultTreeCellRenderer
 import javax.swing.tree.DefaultTreeModel
 import javax.swing.tree.TreePath
 import javax.swing.tree.TreeSelectionModel
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 
 /**
  * Inventory (Milestone 6+) — pure tree/filter/formatting helpers and the Swing
@@ -256,7 +258,6 @@ fun flattenFolderChoices(roots: List<InventoryTreeNode>): List<FolderChoice> {
     for (root in roots) walk(root, "")
     return out
 }
-
 
 /**
  * Inventory filter tabs (modernization pass 2 — Firestorm's custom
@@ -488,12 +489,24 @@ private val INVENTORY_DRAG_FLAVOR = DataFlavor(
 
 private class InventoryPayloadTransferable(
     private val payload: PcInventoryDragPayload,
+    private val rezPayload: PcViewportRezDragPayload? = null,
 ) : Transferable {
-    override fun getTransferDataFlavors(): Array<DataFlavor> = arrayOf(INVENTORY_DRAG_FLAVOR)
-    override fun isDataFlavorSupported(flavor: DataFlavor): Boolean = flavor == INVENTORY_DRAG_FLAVOR
-    override fun getTransferData(flavor: DataFlavor): Any {
-        if (flavor != INVENTORY_DRAG_FLAVOR) throw UnsupportedFlavorException(flavor)
-        return payload
+    override fun getTransferDataFlavors(): Array<DataFlavor> =
+        if (rezPayload != null) {
+            arrayOf(INVENTORY_DRAG_FLAVOR, PcViewportRezDragPayload.FLAVOR, DataFlavor.stringFlavor)
+        } else {
+            arrayOf(INVENTORY_DRAG_FLAVOR)
+        }
+
+    override fun isDataFlavorSupported(flavor: DataFlavor): Boolean =
+        flavor == INVENTORY_DRAG_FLAVOR ||
+            (rezPayload != null && (flavor == PcViewportRezDragPayload.FLAVOR || flavor == DataFlavor.stringFlavor))
+
+    override fun getTransferData(flavor: DataFlavor): Any = when {
+        flavor == INVENTORY_DRAG_FLAVOR -> payload
+        rezPayload != null && flavor == PcViewportRezDragPayload.FLAVOR -> rezPayload
+        rezPayload != null && flavor == DataFlavor.stringFlavor -> rezPayload.encode()
+        else -> throw UnsupportedFlavorException(flavor)
     }
 }
 
@@ -540,12 +553,18 @@ object PcInventoryFavourites {
 class InventoryPanel(
     private val session: ViewerSession,
     private val http: Http? = null,
+    private val onEditScript: ((InventoryItem) -> Unit)? = null,
     private val sessionId: Uuid? = null,
     private val seedCapability: String? = null,
     private val soundPreviewController: PcSoundPreviewController? = null,
     private val actionsSession: PcInventoryActionsSession? = null,
     private val shareSession: PcShareSession? = null,
+    private val textureFetcher: TextureFetcher? = null,
     private val onStatus: (String) -> Unit = {},
+    private val aisSession: PcInventoryAisSession? = null,
+    private val uploadSession: PcAssetUploadSession = UnavailablePcAssetUploadSession,
+    private val thumbnailCache: PcOutfitThumbnailCache = PcOutfitThumbnailCache(),
+    private val viewportSnapshotProvider: () -> BufferedImage? = { null },
 ) : JPanel(BorderLayout()) {
 
     private data class FolderTreeEntry(
@@ -577,7 +596,11 @@ class InventoryPanel(
     private val newNotecardButton = JButton(PcStrings.desktop("New notecard"))
     private val renameButton = JButton(PcStrings.shell("settings_outfit_bom_dialogs_rename"))
     private val moveButton = JButton(PcStrings.desktop("Move…"))
-    private val copyItemButton = JButton(PcStrings.desktop("Copy item…"))
+    private val copyButton = JButton(PcStrings.desktop("Copy"))
+    private val pasteButton = JButton(PcStrings.desktop("Paste"))
+    private val pasteAsLinkButton = JButton(PcStrings.desktop("Paste as Link"))
+    private val linkManagerButton = JButton(PcStrings.desktop("Link Manager…"))
+    private val changeThumbnailButton = JButton(PcStrings.desktop("Change Thumbnail…"))
     private val deleteButton = JButton(PcStrings.shell("settings_outfits_appearance_delete_2"))
     private val restoreButton = JButton(PcStrings.desktop("Restore"))
     private val emptyTrashButton = JButton(PcStrings.desktop("Empty Trash"))
@@ -599,6 +622,9 @@ class InventoryPanel(
         )
     private val effectiveShareSession: PcShareSession =
         shareSession ?: PcShareSessionAdapter(session)
+    private val effectiveAisSession: PcInventoryAisSession =
+        aisSession ?: PcInventoryAisSessionAdapter(session, http, thumbnailCache)
+    private val clipboard = PcInventoryClipboard()
     private val tabButtons = LinkedHashMap<PcInventoryFilterTab, javax.swing.JToggleButton>()
 
     // Quick Unpacker + shopping tools: the unpack banner + Unpack Box button,
@@ -607,9 +633,8 @@ class InventoryPanel(
         panelScope,
         PcUnpackSessionAdapter(session, { sessionId }, panelScope),
     )
-    private val textureFetcher: TextureFetcher? =
-        http?.let { TextureFetcher(it, panelScope, capability = { session.capabilities.value["GetTexture"] }) }
     private val unpackButton = JButton(PcStrings.desktop("Unpack Box"))
+    private val editScriptButton = JButton(PcStrings.desktop("Edit Script"))
     private val unpackBannerLabel = PcAccessibleControls.accessibleStatusLabel(" ")
     private val unpackDismissButton = JButton(PcStrings.base("common.dismiss"))
     private val unpackBanner = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply {
@@ -680,12 +705,28 @@ class InventoryPanel(
         // Clicking the tree again when the same folder is already selected lets
         // the user clear item selection and target the folder for Rename/Move/Delete.
         folderTree.addMouseListener(object : MouseAdapter() {
+            private fun maybeShowFolderPopup(e: MouseEvent) {
+                if (!e.isPopupTrigger) return
+                val rowPath = folderTree.getPathForLocation(e.x, e.y)
+                if (rowPath != null) {
+                    folderTree.selectionPath = rowPath
+                }
+                val folder = selectedTreeFolder() ?: return
+                showFolderContextMenu(folder, e.component, e.x, e.y)
+            }
+
             override fun mousePressed(e: MouseEvent) {
+                if (e.isPopupTrigger) {
+                    maybeShowFolderPopup(e)
+                    return
+                }
                 if (itemList.selectedIndex >= 0) {
                     itemList.clearSelection()
                     updateButtons()
                 }
             }
+
+            override fun mouseReleased(e: MouseEvent) = maybeShowFolderPopup(e)
         })
 
         itemList.selectionMode = ListSelectionModel.MULTIPLE_INTERVAL_SELECTION
@@ -746,6 +787,8 @@ class InventoryPanel(
             actionKey = "inventory-open-selected-item",
             onActivate = ::activateItem,
         )
+        bindClipboardShortcuts(itemList)
+        bindClipboardShortcuts(folderTree)
 
         val leftPane = JScrollPane(folderTree).apply { preferredSize = Dimension(280, 0) }
         val rightPane = JPanel(BorderLayout())
@@ -769,11 +812,16 @@ class InventoryPanel(
         actions.add(newNotecardButton)
         actions.add(renameButton)
         actions.add(moveButton)
-        actions.add(copyItemButton)
+        actions.add(copyButton)
+        actions.add(pasteButton)
+        actions.add(pasteAsLinkButton)
+        actions.add(linkManagerButton)
+        actions.add(changeThumbnailButton)
         actions.add(deleteButton)
         actions.add(restoreButton)
         actions.add(emptyTrashButton)
         actions.add(favouriteButton)
+        actions.add(editScriptButton)
         val south = JPanel(BorderLayout())
         south.add(unpackBanner, BorderLayout.NORTH)
         south.add(actions, BorderLayout.CENTER)
@@ -840,7 +888,11 @@ class InventoryPanel(
         newNotecardButton.addActionListener { onNewNotecard() }
         renameButton.addActionListener { onRename() }
         moveButton.addActionListener { onMove() }
-        copyItemButton.addActionListener { onCopyItem() }
+        copyButton.addActionListener { onClipboardCopy() }
+        pasteButton.addActionListener { onClipboardPaste() }
+        pasteAsLinkButton.addActionListener { onClipboardPasteAsLink() }
+        linkManagerButton.addActionListener { openLinkManagerDialog() }
+        changeThumbnailButton.addActionListener { openChangeThumbnailDialog() }
         deleteButton.addActionListener { onDelete() }
         restoreButton.addActionListener { onRestore() }
         emptyTrashButton.addActionListener { onEmptyTrash() }
@@ -853,6 +905,12 @@ class InventoryPanel(
         shareButton.addActionListener { itemList.selectedValue?.let { openShareDialog(it) } }
         findOriginalButton.addActionListener { itemList.selectedValue?.let { findOriginalAndNavigate(it) } }
         unpackButton.addActionListener { onUnpackBox() }
+        editScriptButton.addActionListener {
+            val item = itemList.selectedValue ?: return@addActionListener
+            if (item.assetType == 10) {
+                onEditScript?.invoke(item)
+            }
+        }
         unpackDismissButton.addActionListener { unpackHost.dismiss() }
         favouriteButton.addActionListener {
             val items = itemList.selectedValuesList
@@ -1105,13 +1163,19 @@ class InventoryPanel(
         fetchFolderButton.isEnabled = folderId != null || currentState.rootId != null
         newFolderButton.isEnabled = !inLibrary && (folderId != null || currentState.rootId != null)
         newNotecardButton.isEnabled = !inLibrary && (folderId != null || currentState.rootId != null)
+        val clipProjection = clipboard.project(currentState, folderId)
         renameButton.isEnabled = !inLibrary && (selectedItems.size == 1 || (selectedItems.isEmpty() && folderId != null))
         moveButton.isEnabled = !inLibrary && hasFolders && (selectedItems.isNotEmpty() || (selectedFolders.isNotEmpty() && !anyProtectedFolder))
-        copyItemButton.isEnabled = hasFolders && item != null
+        copyButton.isEnabled = selectedItems.any { PcInventoryClipboardPolicy.canCopyToClipboard(currentState, it) }
+        pasteButton.isEnabled = clipProjection.canPasteCopy
+        pasteAsLinkButton.isEnabled = clipProjection.canPasteAsLink
+        linkManagerButton.isEnabled = hasFolders
+        changeThumbnailButton.isEnabled = !inLibrary && (item != null || folderId != null)
         deleteButton.isEnabled = !inLibrary && (selectedItems.isNotEmpty() || (selectedFolders.isNotEmpty() && !anyProtectedFolder))
         restoreButton.isEnabled = inTrashSelection
         emptyTrashButton.isEnabled = trashId != null
         unpackButton.isEnabled = selectedItems.size == 1 && item != null && PcInventoryActionLogic.isUnpackable(item)
+        editScriptButton.isEnabled = item != null && item.assetType == 10 && onEditScript != null
         val isWearableOrObj = item != null && (
             item.assetType == PcInventoryActionLogic.ASSET_CLOTHING ||
                 item.assetType == PcInventoryActionLogic.ASSET_BODY_PART ||
@@ -1134,6 +1198,10 @@ class InventoryPanel(
     }
 
     private fun activateItem(item: InventoryItem) {
+        if (item.assetType == 10 && onEditScript != null) {
+            onEditScript.invoke(item)
+            return
+        }
         when (PcInventoryActionLogic.primaryTapDecision(item)) {
             PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_TEXTURE_PREVIEW ->
                 openTexturePreview(item)
@@ -1190,9 +1258,63 @@ class InventoryPanel(
                 item.assetType == PcInventoryActionLogic.ASSET_ANIMATION ||
                 item.assetType == PcInventoryActionLogic.ASSET_GESTURE,
         ) { openMediaOrTexturePreview(item) }
-        addMenu("Share…", !inLibrary && !PcFindOriginalLogic.isLink(item)) { openShareDialog(item) }
-        addMenu("Find Original", PcFindOriginalLogic.isLink(item)) { findOriginalAndNavigate(item) }
+        addMenu(PcStrings.desktop("Share…"), !inLibrary && !PcFindOriginalLogic.isLink(item)) { openShareDialog(item) }
+        addMenu(PcStrings.desktop("Find Original"), PcFindOriginalLogic.isLink(item)) { findOriginalAndNavigate(item) }
+        menu.addSeparator()
+        val clipProjection = clipboard.project(currentState, selectedFolderId ?: item.parentId)
+        val selectedForCopy = itemList.selectedValuesList.ifEmpty { listOf(item) }
+        addMenu(
+            PcStrings.desktop("Copy"),
+            selectedForCopy.any { PcInventoryClipboardPolicy.canCopyToClipboard(currentState, it) },
+        ) { onClipboardCopy() }
+        addMenu(PcStrings.desktop("Paste"), clipProjection.canPasteCopy) { onClipboardPaste() }
+        addMenu(PcStrings.desktop("Paste as Link"), clipProjection.canPasteAsLink) { onClipboardPasteAsLink() }
+        menu.addSeparator()
+        addMenu(PcStrings.desktop("Link Manager…"), true) { openLinkManagerDialog(item) }
+        addMenu(PcStrings.desktop("Change Thumbnail…"), !inLibrary) {
+            openChangeThumbnailDialogFor(PcThumbnailTarget.Item(item))
+        }
         menu.show(invoker, x, y)
+    }
+
+    private fun showFolderContextMenu(folder: InventoryFolder, invoker: Component, x: Int, y: Int) {
+        val inLibrary = PcLibraryLogic.isLibraryFolder(currentState, folder.id)
+        val clipProjection = clipboard.project(currentState, folder.id)
+        val menu = JPopupMenu()
+        val addMenu = { label: String, enabled: Boolean, action: () -> Unit ->
+            val mi = JMenuItem(label)
+            mi.isEnabled = enabled
+            mi.addActionListener { action() }
+            menu.add(mi)
+        }
+        addMenu(PcStrings.desktop("Paste"), clipProjection.canPasteCopy) { onClipboardPaste(folder.id) }
+        addMenu(PcStrings.desktop("Paste as Link"), clipProjection.canPasteAsLink) { onClipboardPasteAsLink(folder.id) }
+        menu.addSeparator()
+        addMenu(PcStrings.desktop("Link Manager…"), true) { openLinkManagerDialog(null) }
+        addMenu(PcStrings.desktop("Change Thumbnail…"), !inLibrary) {
+            openChangeThumbnailDialogFor(PcThumbnailTarget.Folder(folder.id, folder.name.ifBlank { folder.id.toString() }))
+        }
+        menu.show(invoker, x, y)
+    }
+
+    private fun bindClipboardShortcuts(component: JComponent) {
+        val mask = runCatching { Toolkit.getDefaultToolkit().menuShortcutKeyMaskEx }
+            .getOrDefault(InputEvent.CTRL_DOWN_MASK)
+        component.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_C, mask), "inventory-clipboard-copy")
+        component.actionMap.put("inventory-clipboard-copy", object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent) = onClipboardCopy()
+        })
+        component.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_V, mask), "inventory-clipboard-paste")
+        component.actionMap.put("inventory-clipboard-paste", object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent) = onClipboardPaste()
+        })
+        component.inputMap.put(
+            KeyStroke.getKeyStroke(KeyEvent.VK_V, mask or InputEvent.SHIFT_DOWN_MASK),
+            "inventory-clipboard-paste-link",
+        )
+        component.actionMap.put("inventory-clipboard-paste-link", object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent) = onClipboardPasteAsLink()
+        })
     }
 
     private fun confirmLandmarkTeleport(item: InventoryItem) {
@@ -1470,25 +1592,6 @@ class InventoryPanel(
         PcTexturePreviewDialog(SwingUtilities.getWindowAncestor(this), fetcher, item).isVisible = true
     }
 
-    /** Double-click on a landmark prompts for confirmation then teleports via [ViewerSession.teleportToLandmark]. */
-    private fun confirmAndTeleportLandmark(item: InventoryItem) {
-        if (session.state.value != ConnectionState.CONNECTED) {
-            reportStatus("Not connected.")
-            return
-        }
-        val choice = JOptionPane.showConfirmDialog(
-            this,
-            "Teleport to landmark \"${item.name}\"?",
-            "Teleport to Landmark",
-            JOptionPane.OK_CANCEL_OPTION,
-            JOptionPane.QUESTION_MESSAGE,
-        )
-        if (choice != JOptionPane.OK_OPTION) return
-        runInventoryAction("teleport to landmark", "Teleporting to \"${item.name}\"…") {
-            session.teleportToLandmark(item.id)
-        }
-    }
-
     /** Double-click on a notecard opens [PcNotecardEditorDialog] backed by ViewerAsset + UpdateNotecardAgentInventory. */
     private fun openNotecardEditor(item: InventoryItem) {
         val client = http
@@ -1563,12 +1666,14 @@ class InventoryPanel(
     }
 
     private fun createItemListTransferHandler(): TransferHandler = object : TransferHandler() {
-        override fun getSourceActions(c: JComponent): Int = MOVE
+        override fun getSourceActions(c: JComponent): Int = COPY_OR_MOVE
 
         override fun createTransferable(c: JComponent): Transferable? {
-            val ids = itemList.selectedValuesList.map { it.id }
-            if (ids.isEmpty()) return null
-            return InventoryPayloadTransferable(PcInventoryDragPayload(itemIds = ids))
+            val selected = itemList.selectedValuesList
+            if (selected.isEmpty()) return null
+            val ids = selected.map { it.id }
+            val rezPayload = selected.firstOrNull()?.let(PcViewportRezDragPayload::fromItem)
+            return InventoryPayloadTransferable(PcInventoryDragPayload(itemIds = ids), rezPayload)
         }
     }
 
@@ -1808,16 +1913,103 @@ class InventoryPanel(
         }
     }
 
-    private fun onCopyItem() {
-        val item = itemList.selectedValue
-        if (item == null) {
-            reportStatus("Pick an item to copy.")
+    private fun onClipboardCopy() {
+        val selected = itemList.selectedValuesList
+        if (selected.isEmpty()) {
+            reportStatus("Select one or more items to copy.")
             return
         }
-        val dest = pickDestinationFolder("Copy item", "Copy \"${item.name}\" into:") ?: return
-        runInventoryAction("copy item", "Copied \"${item.name}\" to ${dest.path}.") {
-            session.copyInventoryItem(item.id, dest.id)
+        val captured = clipboard.captureSelection(currentState, selected)
+        if (captured == 0) {
+            reportStatus("No eligible items in selection to copy to clipboard.")
+        } else {
+            reportStatus("Copied $captured item(s) to session clipboard.")
         }
+        updateButtons()
+    }
+
+    private fun onClipboardPaste(explicitTargetFolderId: Uuid? = null) {
+        val targetFolderId = explicitTargetFolderId ?: selectedFolderId
+        val projection = clipboard.project(currentState, targetFolderId)
+        if (!projection.canPasteCopy || targetFolderId == null) {
+            reportStatus(projection.blockedReason ?: "No copyable items on clipboard.")
+            return
+        }
+        val copyable = PcInventoryClipboardPolicy.pasteCopyEntries(currentState, clipboard.entries)
+        val folderName = currentState.folders[targetFolderId]?.name?.ifBlank { targetFolderId.toString() } ?: targetFolderId.toString()
+        panelScope.launch {
+            val res = effectiveAisSession.copyItemsBatch(copyable.map { it.itemId }, targetFolderId)
+            SwingUtilities.invokeLater {
+                res.onSuccess { batch ->
+                    val suffix = if (batch.failedIds.isNotEmpty()) " (${batch.failedIds.size} failed)" else ""
+                    reportStatus("Pasted ${batch.copiedCount} item(s) into \"$folderName\"$suffix.")
+                }.onFailure { err ->
+                    reportStatus("Paste failed: ${err.message ?: err.javaClass.simpleName}")
+                }
+            }
+        }
+    }
+
+    private fun onClipboardPasteAsLink(explicitTargetFolderId: Uuid? = null) {
+        val targetFolderId = explicitTargetFolderId ?: selectedFolderId
+        val projection = clipboard.project(currentState, targetFolderId)
+        if (!projection.canPasteAsLink || targetFolderId == null) {
+            reportStatus(projection.blockedReason ?: "No linkable items on clipboard.")
+            return
+        }
+        val payloads = PcInventoryClipboardPolicy.pasteLinkPayloads(currentState, clipboard.entries)
+        val folderName = currentState.folders[targetFolderId]?.name?.ifBlank { targetFolderId.toString() } ?: targetFolderId.toString()
+        panelScope.launch {
+            val res = effectiveAisSession.createLinksBatch(targetFolderId, payloads)
+            SwingUtilities.invokeLater {
+                res.onSuccess { batch ->
+                    reportStatus("Pasted ${batch.createdIds.size} link(s) into \"$folderName\".")
+                }.onFailure { err ->
+                    reportStatus("Paste as Link failed: ${err.message ?: err.javaClass.simpleName}")
+                }
+            }
+        }
+    }
+
+    private fun openLinkManagerDialog(preselectedItem: InventoryItem? = itemList.selectedValue) {
+        val effectiveTarget = preselectedItem?.let { item ->
+            if (PcFindOriginalLogic.isLink(item)) {
+                (PcFindOriginalLogic.resolveFindOriginal(currentState, item) as? PcFindOriginalResult.FoundItem)?.targetItem
+            } else {
+                item
+            }
+        }
+        PcLinkManagerDialog(
+            owner = SwingUtilities.getWindowAncestor(this),
+            aisSession = effectiveAisSession,
+            initialTargetItem = effectiveTarget,
+            initialTabIndex = if (effectiveTarget != null) 0 else 2,
+            onStatus = { reportStatus(it) },
+        ).isVisible = true
+    }
+
+    private fun openChangeThumbnailDialog() {
+        val selectedItem = itemList.selectedValue
+        if (selectedItem != null) {
+            openChangeThumbnailDialogFor(PcThumbnailTarget.Item(selectedItem))
+            return
+        }
+        val folderId = selectedFolderId ?: return
+        val folder = currentState.folders[folderId] ?: return
+        openChangeThumbnailDialogFor(PcThumbnailTarget.Folder(folder.id, folder.name.ifBlank { folder.id.toString() }))
+    }
+
+    private fun openChangeThumbnailDialogFor(target: PcThumbnailTarget) {
+        PcChangeThumbnailDialog(
+            owner = SwingUtilities.getWindowAncestor(this),
+            target = target,
+            aisSession = effectiveAisSession,
+            uploadSession = uploadSession,
+            thumbnailCache = thumbnailCache,
+            textureFetcher = textureFetcher,
+            viewportSnapshotProvider = viewportSnapshotProvider,
+            onStatus = { reportStatus(it) },
+        ).isVisible = true
     }
 
     private fun onDelete() {
@@ -1849,6 +2041,7 @@ class InventoryPanel(
                         trashTracker.consumeItemOrigin(item.id)
                         session.deleteInventoryItem(item.id)
                     }
+                    clipboard.pruneOnItemsDeleted(items.map { it.id })
                 }
             } else {
                 runInventoryAction("move to Trash", "Moved ${items.size} item(s) to Trash.") {
@@ -1858,6 +2051,7 @@ class InventoryPanel(
                             session.moveInventoryItem(item.id, trashId)
                         }
                     }
+                    clipboard.pruneOnItemsDeleted(items.map { it.id })
                 }
             }
             return
@@ -1891,19 +2085,23 @@ class InventoryPanel(
             )
             if (go != JOptionPane.OK_OPTION) return
             runInventoryAction("delete folder", "Permanently deleted ${folders.size} folder(s).") {
+                val snap = currentState
                 for (folder in folders) {
                     trashTracker.consumeFolderOrigin(folder.id)
                     session.deleteInventoryFolder(folder.id)
                 }
+                clipboard.pruneOnBulkDeleted(snap, emptyList(), folders.map { it.id })
             }
         } else {
             runInventoryAction("move folder to Trash", "Moved ${folders.size} folder(s) to Trash.") {
+                val snap = currentState
                 for (folder in folders) {
                     if (!isInsideTrash(currentState.folders, folder.parentId, trashId)) {
                         folder.parentId?.let { trashTracker.recordFolderOrigin(folder.id, it) }
                         session.moveInventoryFolder(folder.id, trashId)
                     }
                 }
+                clipboard.pruneOnBulkDeleted(snap, emptyList(), folders.map { it.id })
             }
         }
     }
@@ -2002,6 +2200,7 @@ class InventoryPanel(
                 trashTracker.consumeFolderOrigin(folder.id)
                 session.deleteInventoryFolder(folder.id)
             }
+            clipboard.pruneOnBulkDeleted(state, itemsToDelete.map { it.id }, foldersToDelete.map { it.id })
         }
     }
 
@@ -2013,6 +2212,7 @@ class InventoryPanel(
     /** Cancel background coroutines and timers when the session window closes or logs out. */
     fun stop() {
         stopped = true
+        clipboard.clear()
         filterDebounceTimer.stop()
         stateCoalesceTimer.stop()
         panelScope.cancel()

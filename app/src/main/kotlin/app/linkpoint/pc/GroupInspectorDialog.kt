@@ -1,7 +1,12 @@
 package app.linkpoint.pc
 
 import app.linkpoint.base.Uuid
-import app.linkpoint.core.model.*
+import app.linkpoint.core.model.GroupInfo
+import app.linkpoint.core.model.GroupMember
+import app.linkpoint.core.model.GroupNotice
+import app.linkpoint.core.model.GroupNoticeSummary
+import app.linkpoint.core.model.GroupProfile
+import app.linkpoint.core.model.GroupRole
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Dimension

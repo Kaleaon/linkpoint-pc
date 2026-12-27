@@ -5,8 +5,8 @@ import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.scene.CameraMode
 import app.linkpoint.core.scene.CameraState
 import app.linkpoint.core.scene.DirectorCurve
-import app.linkpoint.core.scene.DirectorFormat
 import app.linkpoint.core.scene.DirectorFocusMode
+import app.linkpoint.core.scene.DirectorFormat
 import app.linkpoint.core.scene.DirectorJoint
 import app.linkpoint.core.scene.DirectorKeyframe
 import app.linkpoint.core.scene.DirectorLockTarget
@@ -31,15 +31,12 @@ import javax.swing.AbstractAction
 import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JCheckBox
-import javax.swing.JComboBox
 import javax.swing.JComponent
 import javax.swing.JDialog
 import javax.swing.JLabel
 import javax.swing.JOptionPane
 import javax.swing.JPanel
 import javax.swing.JScrollPane
-import javax.swing.JSlider
-import javax.swing.JTextField
 import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
 import javax.swing.Timer
@@ -409,9 +406,9 @@ class DirectorEditorDialog(
         p.add(JLabel(PcStrings.desktop("RECORDING — ffmpeg, user-supplied, never shipped (spec §10)")))
         val ffmpeg = resolveFfmpeg(null)
         ffmpegField.text = ""
-        p.add(row(PcAccessibleControls.accessibleLabel(PcStrings.desktop("ffmpeg path (empty = on PATH)"), ffmpegField, "ffmpeg path"), ffmpegField, JLabel(if (ffmpeg != null) "FOUND: ${ffmpeg.path}" else "NO FFMPEG — INSTALL OR PICK ONE")))
+        p.add(row(PcAccessibleControls.accessibleLabel(PcStrings.desktop("ffmpeg path (empty = app tools/ folder)"), ffmpegField, "ffmpeg path"), ffmpegField, JLabel(if (ffmpeg != null) "FOUND: ${ffmpeg.path}" else "NO FFMPEG — PLACE IN tools/ OR PICK ONE")))
         p.add(row(recordButton, JLabel(PcStrings.desktop("NEEDS THE 3D VIEW (M3) — RECORD is disabled until M3 AND until an ffmpeg is configured."))))
-        p.add(JLabel("Destination (proposed, O-U66-1): ${directorRecordDestination().path} — the toast names the exact file when a film lands."))
+        p.add(JLabel("Destination (app-local): ${directorRecordDestination().path} — the toast names the exact file when a film lands."))
         p.add(JLabel(PcStrings.desktop("Formats at v1: MP4 (H.264), MOV (ProRes 422/4444), WebM (VP9), MKV (FFV1); 24–60 fps; no sound at v1. A late frame is repeated — the film keeps real time.")))
         recordButton.addActionListener {
             statusLabel.text = "Recording needs the 3D view (M3) — the frame clock is ready, the capture is not."

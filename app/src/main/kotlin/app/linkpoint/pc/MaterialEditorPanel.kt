@@ -4,21 +4,18 @@ import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.scene.AlphaMode
 import app.linkpoint.core.scene.TextureSlot
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import java.awt.BorderLayout
 import java.awt.FlowLayout
 import java.awt.GridLayout
 import javax.swing.JButton
 import javax.swing.JCheckBox
-import javax.swing.JComboBox
 import javax.swing.JLabel
 import javax.swing.JPanel
-import javax.swing.JSlider
 import javax.swing.JSpinner
-import javax.swing.JTextField
 import javax.swing.SpinnerNumberModel
 import javax.swing.SwingUtilities
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 
 /**
  * Live material editor panel (design §6, Phase 4 shell; mirror cycle 60).
@@ -54,6 +51,7 @@ import kotlinx.coroutines.launch
 class MaterialEditorPanel(
     private val session: ViewerSession,
     private val scope: CoroutineScope,
+    private val selectionModel: PcObjectSelectionModel? = null,
     private val onStatus: (String) -> Unit,
 ) : JPanel(BorderLayout()) {
 
@@ -62,7 +60,7 @@ class MaterialEditorPanel(
     private val objectField = PcAccessibleControls.accessibleTextField("Object UUID", columns = 36)
     private val faceSpinner = PcAccessibleControls.accessibleSpinner("Face", SpinnerNumberModel(0, 0, 44, 1))
     private val loadButton = JButton(PcStrings.desktop("Load face"))
-    private val stateLabel = JLabel(PcStrings.desktop("No face loaded — type an object UUID and face index, then Load face."))
+    private val stateLabel = JLabel(PcStrings.desktop("No face loaded — select an object in 3D or Objects, or type an object UUID and face index, then Load face."))
 
     private val baseR = PcAccessibleControls.accessibleSpinner("Base colour, Red", SpinnerNumberModel(100, 0, 100, 1))
     private val baseG = PcAccessibleControls.accessibleSpinner("Base colour, Green", SpinnerNumberModel(100, 0, 100, 1))
@@ -171,9 +169,10 @@ class MaterialEditorPanel(
         row("Normal texture UUID (blank clears):", normalTexField)
 
         val notes = JLabel(
-            "<html>No selection model yet — type the object UUID + face by hand. " +
-                "Every change sends immediately (live mode, no Apply button). " +
-                "Writes go to this one face only; the Object tab is a later chunk.</html>",
+            PcStrings.desktop(
+                "<html>Synced with the active 3D / Objects / Build Studio selection (or enter an object UUID + face manually). " +
+                    "Every change sends immediately (live mode, no Apply button).</html>",
+            ),
         )
 
         add(top, BorderLayout.NORTH)
@@ -203,6 +202,22 @@ class MaterialEditorPanel(
         normalTexField.addActionListener { commitTextureEdit(TextureSlot.NORMAL, normalTexField.text) }
 
         setControlsEnabled(false)
+        selectionModel?.addListener { snap ->
+            SwingUtilities.invokeLater { syncFromSelection(snap) }
+        }
+        selectionModel?.let { syncFromSelection(it.snapshot) }
+    }
+
+    /** Automatically sync the material editor to the active 3D / Build Studio object selection. */
+    private fun syncFromSelection(snap: PcObjectSelectionModel.Snapshot) {
+        val localId = snap.primaryLocalId ?: return
+        val obj = session.scene.get(localId) ?: return
+        val fullId = obj.fullId ?: return
+        val targetFace = (snap.selectedFace ?: 0).coerceIn(0, 44)
+        if (objectId == fullId && side == targetFace && state != null) return
+        objectField.text = fullId.toString()
+        faceSpinner.value = targetFace
+        loadFace()
     }
 
     private fun rgbFrom(r: JSpinner, g: JSpinner, b: JSpinner): FloatArray =
@@ -210,6 +225,19 @@ class MaterialEditorPanel(
 
     private fun setControlsEnabled(enabled: Boolean) {
         editControls.forEach { it.isEnabled = enabled }
+    }
+
+    /**
+     * Populate the panel with a selected object [id] and [face] (default 0)
+     * and immediately load the face from the live scene store.
+     */
+    fun selectObject(id: Uuid, face: Int = 0) {
+        val apply = {
+            objectField.text = id.toString()
+            faceSpinner.value = face.coerceIn(0, 44)
+            loadFace()
+        }
+        if (SwingUtilities.isEventDispatchThread()) apply() else SwingUtilities.invokeLater(apply)
     }
 
     /**
