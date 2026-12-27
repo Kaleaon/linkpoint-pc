@@ -27125,7 +27125,12 @@ object SelfTest {
                     ))
                     val chatRejected = !Updater.extractZip(chatHistoryZip, staging) && !staging.exists()
 
-                    cleanOk && siblingRejected && backslashRejected && stateRejected && chatRejected
+                    val webviewZip = makeZip("webview2-violation.zip", listOf(
+                        "webview2/grid_agni/Cookies" to "wiped",
+                    ))
+                    val webviewRejected = !Updater.extractZip(webviewZip, staging) && !staging.exists()
+
+                    cleanOk && siblingRejected && backslashRejected && stateRejected && chatRejected && webviewRejected
                 } finally { base.deleteRecursively() }
             })
         o6("pre-window rollback predicate: true only when both pending-update record and update-rollback/ directory exist",
@@ -27333,6 +27338,7 @@ object SelfTest {
                             app.linkpoint.pc.layout.swing.PcDockedSessionWindow.LAYOUT_FILE,
                             AppDataPaths.file("chat_logs"),
                             AppDataPaths.file("transaction_logs"),
+                            PcGridWebViewStorageManager.defaultStorageRoot().toFile(),
                             PcAssetCacheManager.fromConfig(AppConfig()).rootDir(),
                             ControllerMappingsStore.settingsFile("agni", "Alice Resident"),
                             AccessibilityStore.settingsFile("agni", "Alice Resident"),
@@ -34259,6 +34265,7 @@ object SelfTest {
                 parcelMediaVolume = 45,
                 customMusicUrl = "https://radio.example.com/jazz.pls",
                 sharedMediaEnabled = false,
+                allowPortableHostMediaFallback = true,
             )
             orig.save(cfgFile, async = false)
             AppConfig.invalidateCache(cfgFile)
@@ -34267,12 +34274,168 @@ object SelfTest {
                 !loaded.parcelMusicEnabled && loaded.parcelMusicVolume == 62 &&
                     !loaded.parcelMediaEnabled && loaded.parcelMediaVolume == 45 &&
                     loaded.customMusicUrl == "https://radio.example.com/jazz.pls" &&
-                    !loaded.sharedMediaEnabled)
+                    !loaded.sharedMediaEnabled &&
+                    loaded.allowPortableHostMediaFallback)
         } finally {
             cfgFile.delete()
         }
 
-        // 9. Shared libvlc instance ref-counting, single-threaded media executor, WebView2 probe cache, and CoTaskMemFree cleanup
+        // 9. Portable WebView2 storage isolation via AppDataPaths (withDataDirOverride, --portable, -Dlinkpoint.data.dir, migration)
+        val tmpPortableBase = java.nio.file.Files.createTempDirectory("linkpoint-portable-media-test").toFile()
+        try {
+            val overrideDir = java.io.File(tmpPortableBase, "override-data").also { it.mkdirs() }
+            val overrideRoot = AppDataPaths.withDataDirOverride(overrideDir) {
+                PcGridWebViewStorageManager.defaultStorageRoot()
+            }
+            check("webview2 portable: defaultStorageRoot honors AppDataPaths.withDataDirOverride",
+                overrideRoot.toFile().canonicalFile == java.io.File(overrideDir, "webview2").canonicalFile)
+
+            // Verify --portable routes defaultStorageRoot() to <installDir>/data/webview2 without touching host profile dirs
+            val portableRoot = AppDataPaths.withDataDirOverride(null) {
+                val prevDataProp = System.getProperty(AppDataPaths.DATA_DIR_PROP)
+                try {
+                    System.clearProperty(AppDataPaths.DATA_DIR_PROP)
+                    AppDataPaths.configure(arrayOf(AppDataPaths.PORTABLE_ARG))
+                    PcGridWebViewStorageManager.defaultStorageRoot()
+                } finally {
+                    if (prevDataProp != null) System.setProperty(AppDataPaths.DATA_DIR_PROP, prevDataProp)
+                }
+            }
+            check("webview2 portable: defaultStorageRoot honors --portable under installDir/data/webview2",
+                portableRoot.toFile().canonicalFile ==
+                    java.io.File(AppDataPaths.installDir(), "${AppDataPaths.DATA_SUBDIR_NAME}/webview2").canonicalFile)
+
+            // Verify -Dlinkpoint.data.dir override
+            val propDir = java.io.File(tmpPortableBase, "prop-data").also { it.mkdirs() }
+            val propRoot = AppDataPaths.withDataDirOverride(null) {
+                val prevDataProp = System.getProperty(AppDataPaths.DATA_DIR_PROP)
+                try {
+                    System.setProperty(AppDataPaths.DATA_DIR_PROP, propDir.absolutePath)
+                    PcGridWebViewStorageManager.defaultStorageRoot()
+                } finally {
+                    if (prevDataProp != null) System.setProperty(AppDataPaths.DATA_DIR_PROP, prevDataProp)
+                    else System.clearProperty(AppDataPaths.DATA_DIR_PROP)
+                }
+            }
+            check("webview2 portable: defaultStorageRoot honors -Dlinkpoint.data.dir",
+                propRoot.toFile().canonicalFile == java.io.File(propDir, "webview2").canonicalFile)
+
+            // Verify AppDataMigration includes webview2 directory
+            val migSrc = java.io.File(tmpPortableBase, "mig-src").also { it.mkdirs() }
+            val migDst = java.io.File(tmpPortableBase, "mig-dst")
+            val srcCookie = java.io.File(migSrc, "webview2/grid_agni/Cookies")
+            srcCookie.parentFile.mkdirs()
+            srcCookie.writeText("agni-session")
+            val migRes = AppDataMigration.migrateIfNeeded(legacyDir = migSrc, targetDir = migDst)
+            check("webview2 migration: AppDataMigration recognizes and copies webview2/grid_* profiles",
+                AppDataMigration.isLegacyUserStateEntry("webview2", isDirectory = true) &&
+                    migRes.status == AppDataMigration.Status.MIGRATED &&
+                    java.io.File(migDst, "webview2/grid_agni/Cookies").readText() == "agni-session")
+
+            // 10. LibVlcRuntime install-root priority and portable host-probe gating
+            val fakeInstall = java.io.File(tmpPortableBase, "install-root").also { it.mkdirs() }
+            val hostEnv = mapOf(
+                "VLC_PLUGIN_PATH" to java.io.File(tmpPortableBase, "host-vlc/plugins").path,
+                "ProgramFiles" to "C:\\Program Files",
+                "ProgramFiles(x86)" to "C:\\Program Files (x86)",
+            )
+            val portableWinDirs = LibVlcRuntime.candidateInstallDirs(
+                installDir = fakeInstall,
+                isWindows = true,
+                portable = true,
+                allowHostFallback = false,
+                env = hostEnv,
+            )
+            val portableLinuxDirs = LibVlcRuntime.candidateInstallDirs(
+                installDir = fakeInstall,
+                isWindows = false,
+                portable = true,
+                allowHostFallback = false,
+                env = hostEnv,
+            )
+            val optInWinDirs = LibVlcRuntime.candidateInstallDirs(
+                installDir = fakeInstall,
+                isWindows = true,
+                portable = true,
+                allowHostFallback = true,
+                env = hostEnv,
+            )
+            check("libvlc portable: prioritizes installDir/app/vlc and skips host OS paths in portable mode unless opted in",
+                portableWinDirs.firstOrNull() == java.io.File(fakeInstall, "app/vlc") &&
+                    portableWinDirs.none { it.path.contains("VideoLAN") || it.path.contains("host-vlc") } &&
+                    portableLinuxDirs.none { it.path.startsWith("/usr/lib") } &&
+                    optInWinDirs.firstOrNull() == java.io.File(fakeInstall, "app/vlc") &&
+                    optInWinDirs.any { it.path.contains("VideoLAN") })
+
+            // 11. WebView2Runtime install-root loader priority, app-local Fixed Version detection, and portable Evergreen gating
+            val fakeLoaderDir = java.io.File(fakeInstall, "app").also { it.mkdirs() }
+            val fakeFixedDir = java.io.File(fakeInstall, "app/webview2").also { it.mkdirs() }
+            val loaderSearchOrder = WebView2Runtime.candidateLoaderDirs(fakeInstall)
+            val probedFolders = mutableListOf<String?>()
+            val fakeLoader = object : WebView2LoaderNative {
+                override fun GetAvailableCoreWebView2BrowserVersionString(
+                    browserExecutableFolder: com.sun.jna.WString?,
+                    versionInfo: com.sun.jna.ptr.PointerByReference,
+                ): Int {
+                    val folderStr = browserExecutableFolder?.toString()
+                    probedFolders += folderStr
+                    return if (folderStr == fakeFixedDir.absolutePath) {
+                        versionInfo.value = com.sun.jna.Pointer.createConstant(1L)
+                        0
+                    } else if (folderStr == null) {
+                        versionInfo.value = com.sun.jna.Pointer.createConstant(2L)
+                        0
+                    } else {
+                        -1
+                    }
+                }
+            }
+            val fixedProbe = WebView2Runtime.probeInternal(
+                installDir = fakeInstall,
+                isWindows = true,
+                portable = true,
+                allowHostFallback = false,
+                loaderProvider = { fakeLoader },
+                versionReader = { ptr -> if (com.sun.jna.Pointer.nativeValue(ptr) == 1L) "131.0.2903.40" else "130.0.0.0" },
+                freeTaskMem = {},
+            )
+            // Remove app/webview2 to test portable fallback without Evergreen probe
+            fakeFixedDir.deleteRecursively()
+            probedFolders.clear()
+            val portableNoFixed = WebView2Runtime.probeInternal(
+                installDir = fakeInstall,
+                isWindows = true,
+                portable = true,
+                allowHostFallback = false,
+                loaderProvider = { fakeLoader },
+                versionReader = { "130.0.0.0" },
+                freeTaskMem = {},
+            )
+            val portableOptIn = WebView2Runtime.probeInternal(
+                installDir = fakeInstall,
+                isWindows = true,
+                portable = true,
+                allowHostFallback = true,
+                loaderProvider = { fakeLoader },
+                versionReader = { "130.0.0.0" },
+                freeTaskMem = {},
+            )
+            check("webview2 runtime: detects app/webview2 Fixed Version first and gates host Evergreen in portable mode",
+                loaderSearchOrder.firstOrNull() == fakeLoaderDir &&
+                    fixedProbe.available &&
+                    fixedProbe.version == "131.0.2903.40" &&
+                    fixedProbe.browserExecutableFolder == fakeFixedDir.absolutePath &&
+                    !portableNoFixed.available &&
+                    portableNoFixed.message.contains("Open in Browser") &&
+                    probedFolders.size == 1 &&
+                    probedFolders.single() == null &&
+                    portableOptIn.available &&
+                    portableOptIn.version == "130.0.0.0")
+        } finally {
+            tmpPortableBase.deleteRecursively()
+        }
+
+        // 12. Shared libvlc instance ref-counting, single-threaded media executor, WebView2 probe cache, and CoTaskMemFree cleanup
         runLibVlcAndWebView2RuntimeChecks()
     }
 

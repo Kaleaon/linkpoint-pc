@@ -2335,7 +2335,10 @@ class SessionWindow(
     private var mediaTentativeAutoPlay = true
     private var sharedMediaEnabled = true
     @Volatile private var extraObjectMediaCaps: Map<String, String> = emptyMap()
-    private val webViewStorage = PcGridWebViewStorageManager(initialGridKey = gridKey)
+    private val webViewStorage = PcGridWebViewStorageManager(
+        storageRoot = AppDataPaths.file("webview2").toPath(),
+        initialGridKey = gridKey,
+    )
     private var parcelAudioPlayer: PcParcelAudioPlayer? = null
     private var parcelPanelRef: PcParcelPanel? = null
     private val mediaPlayback = MediaPlaybackSession(
@@ -3146,6 +3149,7 @@ class SessionWindow(
     private val parcelMusicEnabledBox = JCheckBox(PcStrings.desktop("Enable parcel music & custom radio streaming (libvlc)"))
     private val parcelMediaEnabledBox = JCheckBox(PcStrings.desktop("Enable audio-only parcel media playback (libvlc)"))
     private val sharedMediaEnabledBox = JCheckBox(PcStrings.desktop("Enable interactive Shared Media (MOAP) sheets (WebView2 / libvlc)"))
+    private val allowPortableHostMediaFallbackBox = JCheckBox(PcStrings.desktop("Allow host OS libvlc / WebView2 fallback in portable mode"))
     private val mediaApplyButton = JButton(PcStrings.desktop("Apply media settings"))
 
     // Voice-processing settings (U-62, mirror cycle 18): the core's
@@ -4963,6 +4967,7 @@ class SessionWindow(
         parcelMusicEnabledBox.isSelected = mediaAccount.parcelMusicEnabled
         parcelMediaEnabledBox.isSelected = mediaAccount.parcelMediaEnabled
         sharedMediaEnabledBox.isSelected = mediaAccount.sharedMediaEnabled
+        allowPortableHostMediaFallbackBox.isSelected = mediaAccount.allowPortableHostMediaFallback
         mediaApplyButton.addActionListener { applyMediaSettingsFromUi() }
         val clearWebViewButton = JButton(PcStrings.desktop("Clear this grid's WebView2 data")).apply {
             addActionListener {
@@ -4983,6 +4988,7 @@ class SessionWindow(
             addRow(parcelMusicEnabledBox)
             addRow(parcelMediaEnabledBox)
             addRow(sharedMediaEnabledBox)
+            addRow(allowPortableHostMediaFallbackBox)
             addRow(mediaAutoPlayBox)
             addRow(mediaTentativeBox)
             addNote("Parcel music/radio and video/HLS streams play via libvlc; interactive HTML Shared Media opens in a per-grid isolated WebView2 sheet (${webViewStorage.profileName(gridKey)}).")
@@ -9834,8 +9840,11 @@ class SessionWindow(
             parcelMusicEnabled = parcelMusicEnabledBox.isSelected,
             parcelMediaEnabled = parcelMediaEnabledBox.isSelected,
             sharedMediaEnabled = sharedMediaEnabledBox.isSelected,
+            allowPortableHostMediaFallback = allowPortableHostMediaFallbackBox.isSelected,
         )
         saved.save()
+        LibVlcRuntime.resetCache()
+        WebView2Runtime.resetCache()
         mediaAutoPlayEnable = saved.mediaAutoPlayEnable
         mediaTentativeAutoPlay = saved.mediaTentativeAutoPlay
         sharedMediaEnabled = saved.sharedMediaEnabled

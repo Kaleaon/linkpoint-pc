@@ -43,3 +43,7 @@ e686ff13e7973c0be9f70a962ad802ba8fd73167923c04f0eda9c68a3d12ba67  webrtc-java-1.
 # JNA (Windows DPAPI credential store for remembered login passwords)
 a564158d28ab5127fc6a958028ed54279fe0999662c46425b6a3b09a2a52094d  jna-5.15.0.jar  net/java/dev/jna/jna/5.15.0/jna-5.15.0.jar
 18b7f6e7d34ce89309a6d9052ae1a987e8e64057e2f683e01e50f2f2b59cd153  jna-platform-5.15.0.jar  net/java/dev/jna/jna-platform/5.15.0/jna-platform-5.15.0.jar
+
+# Windows native media & WebView2 runtimes (staged into app/ by app/package-windows.ps1)
+ef128016dd1e51c59178c827ed5b8aa3322c57afa8675d930f8109505542ad74  microsoft.web.webview2.1.0.2903.40.nupkg  https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.2903.40/microsoft.web.webview2.1.0.2903.40.nupkg
+814ac28de8ab1544e98816388858fbf1feadd386928742885728959b43c1b0ab  videolan.libvlc.windows.3.0.21.nupkg  https://api.nuget.org/v3-flatcontainer/videolan.libvlc.windows/3.0.21/videolan.libvlc.windows.3.0.21.nupkg
