@@ -1,5 +1,5 @@
 // PolicyTests.cpp — Unified native C++20 self-test and microbenchmark
-// harness for all 37 pure C++20 WinUI headers (36 *Policy.h +
+// harness for all 38 pure C++20 WinUI headers (37 *Policy.h +
 // CinematicLook.h, plus shared AsciiStringUtils.h).
 //
 // Built and executed on windows-latest by .github/workflows/winui-ci.yml
@@ -9,7 +9,7 @@
 // Usage:
 //   PolicyTests [--benchmark] [--json-out <path>]
 //
-// Always runs all 37 *SelfTest() suites first and exits non-zero if any
+// Always runs all 38 *SelfTest() suites first and exits non-zero if any
 // suite fails. When --benchmark is passed, also runs deterministic
 // std::chrono::steady_clock microbenchmarks with warmup and median-of-N
 // sampling over compute-critical policy logic.
@@ -49,6 +49,7 @@
 #include "../LinkpointWinUI/NotecardCodecPolicy.h"
 #include "../LinkpointWinUI/NotificationCenterPolicy.h"
 #include "../LinkpointWinUI/PolicyCommon.h"
+#include "../LinkpointWinUI/PortableStoragePolicy.h"
 #include "../LinkpointWinUI/PoseRiggedUnifyPolicy.h"
 #include "../LinkpointWinUI/PredictivePreloadPolicy.h"
 #include "../LinkpointWinUI/RendererCrashSafetyPolicy.h"
@@ -385,7 +386,7 @@ int main(int argc, char** argv) {
     stats.recordIntSuite("WearableResolutionPolicy.h",
                          linkpoint::wearable_resolution::runWearableResolutionPolicySelfTest());
 
-    // 25 SelfTestResult-returning self-test suites (checks > 0 && failures == 0).
+    // 26 SelfTestResult-returning self-test suites (checks > 0 && failures == 0).
     stats.recordResultSuite("CapsGonePolicy.h",
                             linkpoint::caps_gone::runCapsGonePolicySelfTest());
     stats.recordResultSuite("FilamentRendererSafetyPolicy.h",
@@ -412,6 +413,8 @@ int main(int argc, char** argv) {
                             linkpoint::narrow_row_surface::runNarrowRowSurfacePolicySelfTest());
     stats.recordResultSuite("NotificationCenterPolicy.h",
                             linkpoint::notification_center::notificationCenterSelfTest());
+    stats.recordResultSuite("PortableStoragePolicy.h",
+                            linkpoint::portable_storage::runPortableStoragePolicySelfTest());
     stats.recordResultSuite("PoseRiggedUnifyPolicy.h",
                             linkpoint::pose_rigged_unify::poseRiggedUnifySelfTest());
     stats.recordResultSuite("PredictivePreloadPolicy.h",
