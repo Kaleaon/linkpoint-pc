@@ -27,7 +27,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: build-release
@@ -37,6 +37,9 @@ jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 60
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      signing_enabled: ${{ steps.signing.outputs.enabled }}
     steps:
       - name: Resolve version
         id: ver
@@ -56,6 +59,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkpoint-pc
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -223,109 +227,155 @@ jobs:
         run: |
           Write-Host "::notice::Unsigned build ($($env:RELEASE_VERSION)): skipped GitHub Release publication and update.json update. Download the 'linkpoint-pc-unsigned-$($env:RELEASE_VERSION)' workflow artifact to inspect the test build."
 
-      - name: Publish the GitHub Release
+      - name: Upload release assets artifact
         if: steps.signing.outputs.enabled == 'true'
-        shell: pwsh
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets-${{ steps.ver.outputs.version }}
+          path: |
+            linkpoint-pc/dist/linkpoint-pc-portable-${{ steps.ver.outputs.version }}.zip
+            linkpoint-pc/dist/linkpoint-pc-app-${{ steps.ver.outputs.version }}.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: needs.build.outputs.signing_enabled == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release assets artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-assets-${{ needs.build.outputs.version }}
+          path: release-assets
+
+      - name: Verify release zips exist
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          for zip in \
+            "release-assets/linkpoint-pc-portable-${RELEASE_VERSION}.zip" \
+            "release-assets/linkpoint-pc-app-${RELEASE_VERSION}.zip"; do
+            if [ ! -f "$zip" ]; then
+              echo "ERROR: expected release zip not found: $zip" >&2
+              ls -la release-assets >&2 || true
+              exit 1
+            fi
+            echo "Verified release zip: $zip"
+          done
+
+      - name: Publish the GitHub Release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
           GITHUB_REPO: ${{ github.repository }}
         run: |
-          $v = $env:RELEASE_VERSION
-          $portableZip = "linkpoint-pc\dist\linkpoint-pc-portable-$v.zip"
-          $updaterZip = "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
-          $assets = @($portableZip, $updaterZip)
-          $notes = "Built on GitHub Actions (windows-latest). First install (recommended): download linkpoint-pc-portable-$v.zip, extract it to any folder or drive, and run LinkpointPC.exe. The portable archive includes portable.txt so all settings, caches, and logs stay inside the extracted folder with zero Windows Installer registration; move or back up the installation anytime by moving or copying that folder. Existing installations can upgrade in place using Check for Updates (served via update.json from linkpoint-pc-app-$v.zip)."
-          gh release create "v$v" $assets --repo $env:GITHUB_REPO --title "Linkpoint PC $v" --notes $notes --target main
+          set -euo pipefail
+          v="${RELEASE_VERSION}"
+          portable_zip="release-assets/linkpoint-pc-portable-${v}.zip"
+          updater_zip="release-assets/linkpoint-pc-app-${v}.zip"
+          notes="Built on GitHub Actions (windows-latest). First install (recommended): download linkpoint-pc-portable-${v}.zip, extract it to any folder or drive, and run LinkpointPC.exe. The portable archive includes portable.txt so all settings, caches, and logs stay inside the extracted folder with zero Windows Installer registration; move or back up the installation anytime by moving or copying that folder. Existing installations can upgrade in place using Check for Updates (served via update.json from linkpoint-pc-app-${v}.zip)."
+          gh release create "v${v}" "$portable_zip" "$updater_zip" \
+            --repo "${GITHUB_REPO}" \
+            --title "Linkpoint PC ${v}" \
+            --notes "$notes" \
+            --target main
+
+      - name: Check out linkpoint-pc (main)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: linkpoint-pc
 
       - name: Rewrite update.json for the new release
-        if: steps.signing.outputs.enabled == 'true'
-        shell: pwsh
+        shell: bash
         env:
-          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
           GITHUB_REPO: ${{ github.repository }}
         run: |
-          $v = $env:RELEASE_VERSION
-          $repo = $env:GITHUB_REPO
-          $zip = "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
-          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          $manifest = [ordered]@{
-            version     = $v
-            downloadUrl = "https://github.com/$repo/releases/download/v$v/linkpoint-pc-app-$v.zip"
-            sha256      = $sha
-          } | ConvertTo-Json
-          Set-Content -Path linkpoint-pc\update.json -Value $manifest -Encoding Ascii
+          set -euo pipefail
+          v="${RELEASE_VERSION}"
+          repo="${GITHUB_REPO}"
+          zip="release-assets/linkpoint-pc-app-${v}.zip"
+          sha="$(sha256sum "$zip" | awk '{print tolower($1)}')"
+          python3 - "$v" "$repo" "$sha" "linkpoint-pc/update.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          version, repo, sha, out_path = sys.argv[1:5]
+          manifest = {
+              "version": version,
+              "downloadUrl": f"https://github.com/{repo}/releases/download/v{version}/linkpoint-pc-app-{version}.zip",
+              "sha256": sha,
+          }
+          Path(out_path).write_text(json.dumps(manifest, indent=2) + "\n", encoding="ascii")
+          PY
 
       - name: Verify release consistency after rewriting update.json
-        if: steps.signing.outputs.enabled == 'true'
-        shell: pwsh
+        shell: bash
         run: |
-          python linkpoint-pc\tools\check-release-consistency.py
-          if ($LASTEXITCODE -ne 0) { throw "Post-rewrite release consistency check failed ($LASTEXITCODE)" }
+          set -euo pipefail
+          python3 linkpoint-pc/tools/check-release-consistency.py
 
       - name: Commit and push update.json to main
-        if: steps.signing.outputs.enabled == 'true'
-        shell: pwsh
+        shell: bash
         env:
-          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
         run: |
-          $ErrorActionPreference = "Stop"
-          $v = $env:RELEASE_VERSION
-          $manifestPath = (Resolve-Path "linkpoint-pc\update.json").ProviderPath
-          $manifestBytes = [System.IO.File]::ReadAllBytes($manifestPath)
-          Set-Location linkpoint-pc
-          git config user.name "github-actions[bot]"
-          if ($LASTEXITCODE -ne 0) { throw "git config user.name failed ($LASTEXITCODE)" }
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          if ($LASTEXITCODE -ne 0) { throw "git config user.email failed ($LASTEXITCODE)" }
+          set -euo pipefail
+          v="${RELEASE_VERSION}"
+          manifest_backup="$(mktemp)"
+          trap 'rm -f "$manifest_backup"' EXIT
+          cp linkpoint-pc/update.json "$manifest_backup"
 
-          $maxAttempts = 3
-          $pushed = $false
-          for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
-            Write-Host "Syncing update.json onto origin/main (attempt $attempt/$maxAttempts)..."
-            git fetch --depth=1 origin main
-            if ($LASTEXITCODE -ne 0) {
-              Write-Warning "git fetch origin main failed on attempt $attempt/$maxAttempts (exit code $LASTEXITCODE)."
-              if ($attempt -lt $maxAttempts) { Start-Sleep -Seconds (2 * $attempt) }
+          cd linkpoint-pc
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          max_attempts=3
+          pushed=false
+          for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+            echo "Syncing update.json onto origin/main (attempt ${attempt}/${max_attempts})..."
+            if ! git fetch --depth=1 origin main; then
+              echo "WARNING: git fetch origin main failed on attempt ${attempt}/${max_attempts}." >&2
+              if [ "$attempt" -lt "$max_attempts" ]; then
+                sleep $((2 * attempt))
+              fi
               continue
-            }
+            fi
 
             git checkout -f -B release-update-manifest FETCH_HEAD
-            if ($LASTEXITCODE -ne 0) {
-              throw "git checkout -f -B release-update-manifest FETCH_HEAD failed ($LASTEXITCODE)"
-            }
+            cp "$manifest_backup" update.json
 
-            $targetPath = Join-Path (Get-Location).ProviderPath "update.json"
-            [System.IO.File]::WriteAllBytes($targetPath, $manifestBytes)
-
-            $statusLines = git status --porcelain -- update.json
-            if ($LASTEXITCODE -ne 0) {
-              throw "git status failed ($LASTEXITCODE)"
-            }
-            if ([string]::IsNullOrWhiteSpace(($statusLines -join "`n"))) {
-              Write-Host "update.json on origin/main already matches release $v; skipping commit and push."
-              $pushed = $true
+            status_lines="$(git status --porcelain -- update.json)"
+            if [ -z "$status_lines" ]; then
+              echo "update.json on origin/main already matches release ${v}; skipping commit and push."
+              pushed=true
               break
-            }
+            fi
 
             git add -- update.json
-            if ($LASTEXITCODE -ne 0) { throw "git add update.json failed ($LASTEXITCODE)" }
-            git commit -m "update.json: serve $v" -- update.json
-            if ($LASTEXITCODE -ne 0) { throw "git commit failed ($LASTEXITCODE)" }
+            git commit -m "update.json: serve ${v}" -- update.json
 
-            git push origin HEAD:main
-            if ($LASTEXITCODE -eq 0) {
-              Write-Host "Pushed update.json for $v to origin/main on attempt $attempt/$maxAttempts."
-              $pushed = $true
+            if git push origin HEAD:main; then
+              echo "Pushed update.json for ${v} to origin/main on attempt ${attempt}/${max_attempts}."
+              pushed=true
               break
-            }
+            fi
 
-            Write-Warning "git push origin HEAD:main failed on attempt $attempt/$maxAttempts (exit code $LASTEXITCODE)."
-            if ($attempt -lt $maxAttempts) {
-              Start-Sleep -Seconds (2 * $attempt)
-            }
-          }
+            echo "WARNING: git push origin HEAD:main failed on attempt ${attempt}/${max_attempts}." >&2
+            if [ "$attempt" -lt "$max_attempts" ]; then
+              sleep $((2 * attempt))
+            fi
+          done
 
-          if (-not $pushed) {
-            throw "Failed to push update.json for release $v to origin/main after $maxAttempts attempts."
-          }
+          if [ "$pushed" != "true" ]; then
+            echo "ERROR: Failed to push update.json for release ${v} to origin/main after ${max_attempts} attempts." >&2
+            exit 1
+          fi
