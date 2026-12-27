@@ -214,6 +214,29 @@ Nothing here pretends to be that shell.
   call sites across nineteen files, plus the two `Properties` stores;
   see `docs/PERSISTENCE-HARDENING.md` (verified on `windows-latest` NTFS
   in `.github/workflows/ci.yml`).
+- Portable media runtimes & WebView2 isolation: Windows releases bundle
+  a trimmed 64-bit `libvlc` runtime inside `app/vlc/` (`libvlc.dll`,
+  `libvlccore.dll`, audio/video streaming plugins without Qt GUI or
+  skins, and LGPL-2.1 license notices) plus `app/WebView2Loader.dll` so
+  parcel audio, video/HLS streaming, and Shared Media work on clean
+  Windows hosts without installing VLC. Per-grid WebView2 profiles
+  (`grid_<key>`) live under `AppDataPaths.dataDir()/webview2/`
+  (`<installDir>\data\webview2\` by default and in portable mode, or
+  `%LOCALAPPDATA%\Linkpoint\webview2\` when `--os-profile` is requested)
+  and are protected across self-updates. In portable
+  mode, host-OS runtime probes (`C:\Program Files\VideoLAN\VLC`,
+  `/usr/lib*`, and OS Evergreen WebView2) are disabled by default unless
+  opted in under Settings -> Parcel audio & Object Media.
+- Optional Fixed Version WebView2 sidecar (offline Windows hosts): the
+  default release ZIP does not bundle the ~150 MB Chromium Fixed Version
+  WebView2 runtime. On offline Windows hosts without Microsoft Edge
+  WebView2 Evergreen Runtime (or for strictly self-contained portable
+  runs), download the x64 Fixed Version WebView2 Runtime `.cab` from
+  Microsoft and extract its contents into `app/webview2/` next to
+  `LinkpointPC.exe` (so `app/webview2/msedgewebview2.exe` exists).
+  Linkpoint PC probes `app/webview2/` before any host Evergreen runtime
+  and falls back cleanly to **Open in Browser** when no runtime is
+  available.
 - `--selftest`: 1535 non-network checks (grid selection, name parsing,
   password hashing, login-request construction through the real core,
   MFA failure mapping, config round-trip, the M2 helpers, plus the M3

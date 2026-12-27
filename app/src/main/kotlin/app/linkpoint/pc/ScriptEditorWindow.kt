@@ -2,6 +2,8 @@ package app.linkpoint.pc
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Dimension
@@ -31,8 +33,6 @@ import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
 import javax.swing.text.SimpleAttributeSet
 import javax.swing.text.StyleConstants
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 
 /**
  * Multi-tab desktop LSL & SLua script editor window supporting syntax highlighting,

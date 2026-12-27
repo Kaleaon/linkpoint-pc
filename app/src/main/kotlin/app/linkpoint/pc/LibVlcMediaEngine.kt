@@ -189,6 +189,13 @@ object LibVlcRuntime {
         val message: String,
     )
 
+    private data class CacheKey(
+        val installDirPath: String,
+        val portable: Boolean,
+        val allowHostFallback: Boolean,
+    )
+
+    @Volatile private var cachedKey: CacheKey? = null
     @Volatile private var cached: ProbeResult? = null
     @Volatile private var mediaThread: Thread? = null
 
@@ -254,52 +261,89 @@ object LibVlcRuntime {
         }
     }
 
-    fun candidateInstallDirs(): List<File> {
-        val dirs = ArrayList<File>()
-        val envPlugin = System.getenv("VLC_PLUGIN_PATH")?.takeIf { it.isNotBlank() }
-        if (envPlugin != null) {
-            val f = File(envPlugin)
-            dirs += f
-            f.parentFile?.let { dirs += it }
+    internal fun resetCache() {
+        synchronized(this) {
+            cachedKey = null
+            cached = null
         }
-        val installDir = AppDataPaths.installDir()
-        dirs += File(installDir, "vlc")
+    }
+
+    fun candidateInstallDirs(
+        installDir: File = AppDataPaths.installDir(),
+        isWindows: Boolean = System.getProperty("os.name", "").lowercase().contains("win"),
+        portable: Boolean = AppDataPaths.isPortable(installDir),
+        allowHostFallback: Boolean = AppConfig.load().allowPortableHostMediaFallback,
+        env: Map<String, String> = runCatching { System.getenv() }.getOrDefault(emptyMap()),
+    ): List<File> {
+        val dirs = ArrayList<File>()
+        // Prioritize bundled app-local libvlc relative to the install root.
         dirs += File(installDir, "app/vlc")
-        val isWindows = System.getProperty("os.name", "").lowercase().contains("win")
-        if (isWindows) {
-            val pf = System.getenv("ProgramFiles") ?: "C:\\Program Files"
-            val pf86 = System.getenv("ProgramFiles(x86)") ?: "C:\\Program Files (x86)"
-            dirs += File(pf, "VideoLAN\\VLC")
-            dirs += File(pf86, "VideoLAN\\VLC")
-        } else {
-            dirs += File("/usr/lib/x86_64-linux-gnu")
-            dirs += File("/usr/lib64")
-            dirs += File("/usr/lib")
+        dirs += File(installDir, "vlc")
+        val includeHostPaths = !portable || allowHostFallback
+        if (includeHostPaths) {
+            val envPlugin = env["VLC_PLUGIN_PATH"]?.takeIf { it.isNotBlank() }
+            if (envPlugin != null) {
+                val f = File(envPlugin)
+                dirs += f
+                f.parentFile?.let { dirs += it }
+            }
+            if (isWindows) {
+                val pf = env["ProgramFiles"] ?: "C:\\Program Files"
+                val pf86 = env["ProgramFiles(x86)"] ?: "C:\\Program Files (x86)"
+                dirs += File(pf, "VideoLAN\\VLC")
+                dirs += File(pf86, "VideoLAN\\VLC")
+            } else {
+                dirs += File("/usr/lib/x86_64-linux-gnu")
+                dirs += File("/usr/lib64")
+                dirs += File("/usr/lib")
+            }
         }
         return dirs.distinct()
     }
 
-    internal fun probe(): ProbeResult {
-        cached?.let { return it }
-        synchronized(this) {
+    internal fun probe(
+        installDir: File = AppDataPaths.installDir(),
+        portable: Boolean = AppDataPaths.isPortable(installDir),
+        allowHostFallback: Boolean = AppConfig.load().allowPortableHostMediaFallback,
+    ): ProbeResult {
+        val key = CacheKey(installDir.absolutePath, portable, allowHostFallback)
+        if (cachedKey == key) {
             cached?.let { return it }
-            for (dir in candidateInstallDirs()) {
+        }
+        synchronized(this) {
+            if (cachedKey == key) {
+                cached?.let { return it }
+            }
+            for (dir in candidateInstallDirs(
+                installDir = installDir,
+                portable = portable,
+                allowHostFallback = allowHostFallback,
+            )) {
                 if (dir.isDirectory) {
                     runCatching { NativeLibrary.addSearchPath("vlc", dir.absolutePath) }
                     runCatching { NativeLibrary.addSearchPath("libvlc", dir.absolutePath) }
+                    runCatching { NativeLibrary.addSearchPath("vlccore", dir.absolutePath) }
+                    runCatching { NativeLibrary.addSearchPath("libvlccore", dir.absolutePath) }
                 }
             }
             val loaded = runCatching { Native.load("vlc", LibVlcNative::class.java) }.getOrNull()
                 ?: runCatching { Native.load("libvlc", LibVlcNative::class.java) }.getOrNull()
             val result = if (loaded != null) {
                 ProbeResult(true, loaded, "libvlc runtime loaded")
+            } else if (portable && !allowHostFallback) {
+                ProbeResult(
+                    available = false,
+                    library = null,
+                    message = "Bundled libvlc runtime not found in app/vlc — restore the bundled app/vlc folder or enable host fallback in Settings.",
+                )
             } else {
                 ProbeResult(
                     available = false,
                     library = null,
-                    message = "libvlc runtime not found — install VLC media player (64-bit) to play parcel audio and video streams.",
+                    message = "libvlc runtime not found — restore bundled app/vlc or install VLC media player (64-bit) to play parcel audio and video streams.",
                 )
             }
+            cachedKey = key
             cached = result
             return result
         }

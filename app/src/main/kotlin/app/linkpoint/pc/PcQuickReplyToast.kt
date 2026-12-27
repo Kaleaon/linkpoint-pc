@@ -166,6 +166,7 @@ class PcQuickReplyToastStateMachine(
             is PcAlertTarget.Group -> "group:${target.groupId}"
             is PcAlertTarget.Offer -> "offer:${target.offerId}"
             is PcAlertTarget.Friend -> "friend:${target.friendId}"
+            is PcAlertTarget.CalendarReminder -> "calendar:${target.reminderId}"
         }
     }
 }

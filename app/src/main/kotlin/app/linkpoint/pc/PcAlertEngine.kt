@@ -33,6 +33,7 @@ enum class PcAlertCategory(val label: String) {
     OFFER("Offer"),
     FRIEND_ONLINE("Friend Online"),
     FRIEND_OFFLINE("Friend Offline"),
+    EVENT_REMINDER("Event Reminder"),
 }
 
 /** Per-category and per-channel alert preferences (persisted in [AppConfig]). */
@@ -50,6 +51,7 @@ data class PcAlertPrefs(
         PcAlertCategory.GROUP -> groupEnabled
         PcAlertCategory.OFFER -> offerEnabled
         PcAlertCategory.FRIEND_ONLINE, PcAlertCategory.FRIEND_OFFLINE -> friendOnlineEnabled
+        PcAlertCategory.EVENT_REMINDER -> true
     }
 
     companion object {
@@ -71,6 +73,12 @@ sealed class PcAlertTarget {
     data class Group(val groupId: Uuid) : PcAlertTarget()
     data class Offer(val offerId: Uuid) : PcAlertTarget()
     data class Friend(val friendId: Uuid) : PcAlertTarget()
+    data class CalendarReminder(
+        val reminderId: String,
+        val title: String,
+        val slurl: String,
+        val gridKey: String,
+    ) : PcAlertTarget()
 }
 
 /** One alert event produced from a live session snapshot. */
@@ -411,6 +419,11 @@ object PcAlertChimeSynth {
         PcAlertCategory.FRIEND_OFFLINE -> listOf(
             ToneNote(659.25, 80, 0.24f), // E5
             ToneNote(493.88, 100, 0.22f), // B4
+        )
+        PcAlertCategory.EVENT_REMINDER -> listOf(
+            ToneNote(523.25, 80, 0.30f), // C5
+            ToneNote(659.25, 80, 0.30f), // E5
+            ToneNote(783.99, 110, 0.32f), // G5
         )
     }
 
