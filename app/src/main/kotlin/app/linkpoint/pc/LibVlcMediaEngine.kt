@@ -262,9 +262,9 @@ object LibVlcRuntime {
             dirs += f
             f.parentFile?.let { dirs += it }
         }
-        val appDir = File(System.getProperty("user.dir", "."))
-        dirs += File(appDir, "vlc")
-        dirs += File(appDir, "app/vlc")
+        val installDir = AppDataPaths.installDir()
+        dirs += File(installDir, "vlc")
+        dirs += File(installDir, "app/vlc")
         val isWindows = System.getProperty("os.name", "").lowercase().contains("win")
         if (isWindows) {
             val pf = System.getenv("ProgramFiles") ?: "C:\\Program Files"

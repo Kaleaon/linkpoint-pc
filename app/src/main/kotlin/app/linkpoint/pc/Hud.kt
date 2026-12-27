@@ -13,6 +13,7 @@ import app.linkpoint.core.scene.Vec3
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -163,29 +164,157 @@ object Hud {
         return out
     }
 
+    /** Axis-aligned bounding box of one HUD prim in linkset-local SL coordinates. */
+    data class HudPrimAabb(
+        val minX: Float,
+        val minY: Float,
+        val minZ: Float,
+        val maxX: Float,
+        val maxY: Float,
+        val maxZ: Float,
+    )
+
+    /** Screen-space bounding rectangle of one HUD layer in viewport pixels. */
+    data class HudScreenRect(
+        val minX: Float,
+        val minY: Float,
+        val maxX: Float,
+        val maxY: Float,
+    ) {
+        fun contains(x: Int, y: Int, padPx: Float = 1f): Boolean {
+            val fx = x.toFloat()
+            val fy = y.toFloat()
+            return fx >= minX - padPx && fx <= maxX + padPx && fy >= minY - padPx && fy <= maxY + padPx
+        }
+    }
+
     /**
      * Linkset bounds (contract §5): matrix-stack walk over the prims —
      * per prim translate by position, multiply rotation (root's own
-     * transform included) — transforming each prim's ±scale/2 box
-     * corners and accumulating min/max. Null for an empty linkset.
+     * transform included) — computing each prim's rotated half-extents
+     * with scalar math and accumulating min/max. Null for an empty linkset.
      */
     fun linksetBounds(members: List<SimObject>): HudBounds? {
         if (members.isEmpty()) return null
-        val transforms = linksetTransforms(members)
-        var minX = Float.POSITIVE_INFINITY; var minY = Float.POSITIVE_INFINITY; var minZ = Float.POSITIVE_INFINITY
-        var maxX = Float.NEGATIVE_INFINITY; var maxY = Float.NEGATIVE_INFINITY; var maxZ = Float.NEGATIVE_INFINITY
+        return linksetBounds(members, linksetTransforms(members))
+    }
+
+    /**
+     * Linkset bounds reusing pre-resolved [transforms] (zero per-corner
+     * `Vec3` or `FloatArray` allocations).
+     */
+    fun linksetBounds(members: List<SimObject>, transforms: Map<Long, Pair<Vec3, Quat>>): HudBounds? {
+        if (members.isEmpty()) return null
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var minZ = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        var maxZ = Float.NEGATIVE_INFINITY
         for (o in members) {
-            val (pos, rot) = transforms[o.localId] ?: continue
-            val hx = abs(o.scale.x) / 2f; val hy = abs(o.scale.y) / 2f; val hz = abs(o.scale.z) / 2f
-            for (sx in floatArrayOf(-hx, hx)) for (sy in floatArrayOf(-hy, hy)) for (sz in floatArrayOf(-hz, hz)) {
-                val c = pos + rot.rotate(Vec3(sx, sy, sz))
-                if (c.x < minX) minX = c.x; if (c.x > maxX) maxX = c.x
-                if (c.y < minY) minY = c.y; if (c.y > maxY) maxY = c.y
-                if (c.z < minZ) minZ = c.z; if (c.z > maxZ) maxZ = c.z
-            }
+            val transform = transforms[o.localId] ?: continue
+            val pos = transform.first
+            val rot = transform.second
+            val hx = abs(o.scale.x) * 0.5f
+            val hy = abs(o.scale.y) * 0.5f
+            val hz = abs(o.scale.z) * 0.5f
+            val qx = rot.x
+            val qy = rot.y
+            val qz = rot.z
+            val qw = rot.w
+            val xx = qx * qx
+            val yy = qy * qy
+            val zz = qz * qz
+            val xy = qx * qy
+            val xz = qx * qz
+            val yz = qy * qz
+            val wx = qw * qx
+            val wy = qw * qy
+            val wz = qw * qz
+            val ex = abs(1f - 2f * (yy + zz)) * hx + abs(2f * (xy - wz)) * hy + abs(2f * (xz + wy)) * hz
+            val ey = abs(2f * (xy + wz)) * hx + abs(1f - 2f * (xx + zz)) * hy + abs(2f * (yz - wx)) * hz
+            val ez = abs(2f * (xz - wy)) * hx + abs(2f * (yz + wx)) * hy + abs(1f - 2f * (xx + yy)) * hz
+            val pMinX = pos.x - ex
+            val pMaxX = pos.x + ex
+            val pMinY = pos.y - ey
+            val pMaxY = pos.y + ey
+            val pMinZ = pos.z - ez
+            val pMaxZ = pos.z + ez
+            if (pMinX < minX) minX = pMinX
+            if (pMaxX > maxX) maxX = pMaxX
+            if (pMinY < minY) minY = pMinY
+            if (pMaxY > maxY) maxY = pMaxY
+            if (pMinZ < minZ) minZ = pMinZ
+            if (pMaxZ > maxZ) maxZ = pMaxZ
         }
         if (minX == Float.POSITIVE_INFINITY) return null
         return HudBounds(Vec3(minX, minY, minZ), Vec3(maxX, maxY, maxZ))
+    }
+
+    /**
+     * Compute per-prim axis-aligned bounding boxes in linkset-local SL
+     * coordinates for [members] using pre-resolved [transforms].
+     */
+    fun linksetPrimAabbs(
+        members: List<SimObject>,
+        transforms: Map<Long, Pair<Vec3, Quat>>,
+    ): Map<Long, HudPrimAabb> {
+        if (members.isEmpty()) return emptyMap()
+        val out = HashMap<Long, HudPrimAabb>(members.size * 2)
+        for (o in members) {
+            val transform = transforms[o.localId] ?: continue
+            val pos = transform.first
+            val rot = transform.second
+            val hx = abs(o.scale.x) * 0.5f
+            val hy = abs(o.scale.y) * 0.5f
+            val hz = abs(o.scale.z) * 0.5f
+            val qx = rot.x
+            val qy = rot.y
+            val qz = rot.z
+            val qw = rot.w
+            val xx = qx * qx
+            val yy = qy * qy
+            val zz = qz * qz
+            val xy = qx * qy
+            val xz = qx * qz
+            val yz = qy * qz
+            val wx = qw * qx
+            val wy = qw * qy
+            val wz = qw * qz
+            val ex = abs(1f - 2f * (yy + zz)) * hx + abs(2f * (xy - wz)) * hy + abs(2f * (xz + wy)) * hz
+            val ey = abs(2f * (xy + wz)) * hx + abs(1f - 2f * (xx + zz)) * hy + abs(2f * (yz - wx)) * hz
+            val ez = abs(2f * (xz - wy)) * hx + abs(2f * (yz + wx)) * hy + abs(1f - 2f * (xx + yy)) * hz
+            out[o.localId] = HudPrimAabb(
+                minX = pos.x - ex,
+                minY = pos.y - ey,
+                minZ = pos.z - ez,
+                maxX = pos.x + ex,
+                maxY = pos.y + ey,
+                maxZ = pos.z + ez,
+            )
+        }
+        return out
+    }
+
+    /** Project [bounds] through [fit] into viewport pixel coordinates. */
+    fun layerScreenRect(bounds: HudBounds, fit: HudFit, viewportW: Int, viewportH: Int): HudScreenRect {
+        if (viewportW <= 0 || viewportH <= 0) return HudScreenRect(0f, 0f, 0f, 0f)
+        val safeAspect = (viewportW.toFloat() / viewportH.toFloat()).coerceAtLeast(0.1f)
+        val s = fit.scaleYZ
+        val vx0 = -(bounds.max.y + fit.translate.y) * s + fit.anchorViewX
+        val vx1 = -(bounds.min.y + fit.translate.y) * s + fit.anchorViewX
+        val vy0 = (bounds.min.z + fit.translate.z) * s + fit.anchorViewY
+        val vy1 = (bounds.max.z + fit.translate.z) * s + fit.anchorViewY
+        val px0 = ((vx0 / safeAspect) + 1f) * 0.5f * viewportW.toFloat()
+        val px1 = ((vx1 / safeAspect) + 1f) * 0.5f * viewportW.toFloat()
+        val py0 = (1f - vy1) * 0.5f * viewportH.toFloat()
+        val py1 = (1f - vy0) * 0.5f * viewportH.toFloat()
+        return HudScreenRect(
+            minX = min(px0, px1),
+            minY = min(py0, py1),
+            maxX = max(px0, px1),
+            maxY = max(py0, py1),
+        )
     }
 
     /**
@@ -678,13 +807,17 @@ data class HudPickResult(
  */
 object HudPicker {
 
-    /** One visible HUD layer for multi-HUD front-to-back hit-testing and a11y projection. */
+    /** One visible HUD layer for multi-HUD front-to-back hit-testing, overlay drawing, and a11y projection. */
     data class HudPickLayer(
         val rootLocalId: Long,
         val point: AttachmentPoint,
         val members: List<SimObject>,
         val bounds: Hud.HudBounds,
         val fit: Hud.HudFit,
+        val transforms: Map<Long, Pair<Vec3, Quat>>? = null,
+        val hudModel: Mat4? = null,
+        val screenRect: Hud.HudScreenRect? = null,
+        val primAabbs: Map<Long, Hud.HudPrimAabb>? = null,
     )
 
     /** Result of hit-testing a stack of visible HUD layers. */
@@ -759,10 +892,26 @@ object HudPicker {
         touchX: Int,
         touchY: Int,
         facesFor: (SimObject) -> List<MeshFace>? = { defaultFacesFor(it) },
+        useScreenRect: Boolean = false,
     ): HudMultiPickResult? {
         if (layersBackToFront.isEmpty() || viewportW <= 0 || viewportH <= 0) return null
         for (layer in layersBackToFront.asReversed()) {
-            val hit = pick(layer.members, layer.bounds, layer.fit, viewportW, viewportH, touchX, touchY, facesFor)
+            if (useScreenRect) {
+                val rect = layer.screenRect
+                if (rect != null && !rect.contains(touchX, touchY)) continue
+            }
+            val hit = pick(
+                members = layer.members,
+                bounds = layer.bounds,
+                fit = layer.fit,
+                viewportW = viewportW,
+                viewportH = viewportH,
+                touchX = touchX,
+                touchY = touchY,
+                facesFor = facesFor,
+                transforms = layer.transforms,
+                primAabbs = layer.primAabbs,
+            )
             if (hit != null) return HudMultiPickResult(layer.rootLocalId, layer.point, hit)
         }
         return null
@@ -770,12 +919,14 @@ object HudPicker {
 
     /**
      * Ray-pick a single HUD linkset at pixel `([touchX], [touchY])`.
-     * Uses two-sided Möller-Trumbore intersection over every prim's CPU
-     * faces supplied by [facesFor]; the front-most hit (smallest depth
-     * along `+x`) wins. When [targetLocalId] is non-null, full linkset
-     * transforms are still resolved from [members] (preserving child
-     * parent chains), but only the matching prim's triangles are tested.
-     * Returns null on miss or when no geometry is ready.
+     * Performs a 2D linkset bounds check and per-prim slab ray-AABB
+     * culling before running two-sided Möller-Trumbore intersection with
+     * primitive float arithmetic (zero per-triangle `Vec3` or `Triple`
+     * allocations); the front-most hit (smallest depth along `+x`) wins.
+     * When [targetLocalId] is non-null, full linkset transforms are still
+     * resolved from [members] (preserving child parent chains), but only
+     * the matching prim's triangles are tested. Returns null on miss or
+     * when no geometry is ready.
      */
     fun pick(
         members: List<SimObject>,
@@ -787,92 +938,222 @@ object HudPicker {
         touchY: Int,
         facesFor: (SimObject) -> List<MeshFace>? = { defaultFacesFor(it) },
         targetLocalId: Long? = null,
+        transforms: Map<Long, Pair<Vec3, Quat>>? = null,
+        primAabbs: Map<Long, Hud.HudPrimAabb>? = null,
     ): HudPickResult? {
-        if (members.isEmpty()) return null
-        val (origin, dir) = pickRay(bounds, fit, viewportW, viewportH, touchX, touchY) ?: return null
-        val transforms = Hud.linksetTransforms(members)
-        var best: HudPickResult? = null
+        if (members.isEmpty() || viewportW <= 0 || viewportH <= 0) return null
+        val fitScale = fit.scaleYZ
+        if (!fitScale.isFinite() || abs(fitScale) < 1e-6f) return null
+        val safeAspect = (viewportW.toFloat() / viewportH.toFloat()).coerceAtLeast(0.1f)
+        val ndcX = 2f * touchX.toFloat() / viewportW.toFloat() - 1f
+        val ndcY = 1f - 2f * touchY.toFloat() / viewportH.toFloat()
+        val viewX = ndcX * safeAspect
+        val viewY = ndcY
+        val origX = bounds.min.x - 1f
+        val origY = -(viewX - fit.anchorViewX) / fitScale - fit.translate.y
+        val origZ = (viewY - fit.anchorViewY) / fitScale - fit.translate.z
+
+        // Fast 2D linkset bounds rejection before resolving transforms or touching any prim.
+        val boundsEps = 1e-4f
+        if (origY < bounds.min.y - boundsEps || origY > bounds.max.y + boundsEps ||
+            origZ < bounds.min.z - boundsEps || origZ > bounds.max.z + boundsEps
+        ) {
+            return null
+        }
+
+        val resolvedTransforms = transforms ?: Hud.linksetTransforms(members)
         var bestDepth = Float.POSITIVE_INFINITY
+        var bestPrim: SimObject? = null
+        var bestFace: MeshFace? = null
+        var bestI0 = 0
+        var bestI1 = 0
+        var bestI2 = 0
+        var bestBu = 0f
+        var bestBv = 0f
+        var bestSx = 1f
+        var bestSy = 1f
+        var bestSz = 1f
+        var bestRot: Quat? = null
 
         for (prim in members) {
             if (targetLocalId != null && prim.localId != targetLocalId) continue
-            val (primPos, primRot) = transforms[prim.localId] ?: continue
+            val primTransform = resolvedTransforms[prim.localId] ?: continue
+            val primPos = primTransform.first
+            val primRot = primTransform.second
+
+            // Per-prim slab ray-AABB test in linkset space (ray direction is +x).
+            val cachedAabb = primAabbs?.get(prim.localId)
+            val aMinX: Float
+            val aMinY: Float
+            val aMinZ: Float
+            val aMaxX: Float
+            val aMaxY: Float
+            val aMaxZ: Float
+            if (cachedAabb != null) {
+                aMinX = cachedAabb.minX
+                aMinY = cachedAabb.minY
+                aMinZ = cachedAabb.minZ
+                aMaxX = cachedAabb.maxX
+                aMaxY = cachedAabb.maxY
+                aMaxZ = cachedAabb.maxZ
+            } else {
+                val hx = abs(prim.scale.x) * 0.5f
+                val hy = abs(prim.scale.y) * 0.5f
+                val hz = abs(prim.scale.z) * 0.5f
+                val qx = primRot.x
+                val qy = primRot.y
+                val qz = primRot.z
+                val qw = primRot.w
+                val xx = qx * qx
+                val yy = qy * qy
+                val zz = qz * qz
+                val xy = qx * qy
+                val xz = qx * qz
+                val yz = qy * qz
+                val wx = qw * qx
+                val wy = qw * qy
+                val wz = qw * qz
+                val ex = abs(1f - 2f * (yy + zz)) * hx + abs(2f * (xy - wz)) * hy + abs(2f * (xz + wy)) * hz
+                val ey = abs(2f * (xy + wz)) * hx + abs(1f - 2f * (xx + zz)) * hy + abs(2f * (yz - wx)) * hz
+                val ez = abs(2f * (xz - wy)) * hx + abs(2f * (yz + wx)) * hy + abs(1f - 2f * (xx + yy)) * hz
+                aMinX = primPos.x - ex
+                aMaxX = primPos.x + ex
+                aMinY = primPos.y - ey
+                aMaxY = primPos.y + ey
+                aMinZ = primPos.z - ez
+                aMaxZ = primPos.z + ez
+            }
+            if (!rayIntersectsAabb(
+                    origX = origX, origY = origY, origZ = origZ,
+                    dirX = 1f, dirY = 0f, dirZ = 0f,
+                    minX = aMinX, minY = aMinY, minZ = aMinZ,
+                    maxX = aMaxX, maxY = aMaxY, maxZ = aMaxZ,
+                    maxT = bestDepth,
+                    eps = boundsEps,
+                )
+            ) {
+                continue
+            }
+
             val faces = facesFor(prim) ?: continue
             if (faces.isEmpty()) continue
 
-            val rel = origin - primPos
-            val invRot = primRot.inversed()
-            val lo = invRot.rotate(rel)
-            val ld = invRot.rotate(dir)
+            // Transform ray into prim-local unit space using scalar math.
+            val rqx = primRot.x
+            val rqy = primRot.y
+            val rqz = primRot.z
+            val rqw = primRot.w
+            val normSq = rqx * rqx + rqy * rqy + rqz * rqz + rqw * rqw
+            val iqx: Float
+            val iqy: Float
+            val iqz: Float
+            val iqw: Float
+            if (normSq > 1e-12f) {
+                val invN = 1f / normSq
+                iqx = -rqx * invN
+                iqy = -rqy * invN
+                iqz = -rqz * invN
+                iqw = rqw * invN
+            } else {
+                iqx = 0f
+                iqy = 0f
+                iqz = 0f
+                iqw = 1f
+            }
+
+            val relX = origX - primPos.x
+            val relY = origY - primPos.y
+            val relZ = origZ - primPos.z
+            val otx = 2f * (iqy * relZ - iqz * relY)
+            val oty = 2f * (iqz * relX - iqx * relZ)
+            val otz = 2f * (iqx * relY - iqy * relX)
+            val lox = relX + iqw * otx + (iqy * otz - iqz * oty)
+            val loy = relY + iqw * oty + (iqz * otx - iqx * otz)
+            val loz = relZ + iqw * otz + (iqx * oty - iqy * otx)
+
+            // Rotate dir = (1, 0, 0) by invRot:
+            val ldx = 1f - 2f * (iqy * iqy + iqz * iqz)
+            val ldy = 2f * (iqx * iqy + iqw * iqz)
+            val ldz = 2f * (iqx * iqz - iqw * iqy)
+
             val sx = safeScaleAxis(prim.scale.x)
             val sy = safeScaleAxis(prim.scale.y)
             val sz = safeScaleAxis(prim.scale.z)
-            val o = Vec3(lo.x / sx, lo.y / sy, lo.z / sz)
-            val d = Vec3(ld.x / sx, ld.y / sy, ld.z / sz)
+            val invSx = 1f / sx
+            val invSy = 1f / sy
+            val invSz = 1f / sz
+            val ox = lox * invSx
+            val oy = loy * invSy
+            val oz = loz * invSz
+            val dx = ldx * invSx
+            val dy = ldy * invSy
+            val dz = ldz * invSz
 
             for (face in faces) {
                 val pos = face.positions
-                val uvs = face.uvs
                 val idx = face.indices
+                val posLen = pos.size
+                val idxLen = idx.size
                 var i = 0
-                while (i + 2 < idx.size) {
+                while (i + 2 < idxLen) {
                     val i0 = idx[i]
                     val i1 = idx[i + 1]
                     val i2 = idx[i + 2]
                     val a = i0 * 3
                     val b = i1 * 3
                     val c = i2 * 3
-                    if (a >= 0 && b >= 0 && c >= 0 && a + 2 < pos.size && b + 2 < pos.size && c + 2 < pos.size) {
-                        val v0 = Vec3(pos[a], pos[a + 1], pos[a + 2])
-                        val v1 = Vec3(pos[b], pos[b + 1], pos[b + 2])
-                        val v2 = Vec3(pos[c], pos[c + 1], pos[c + 2])
-                        val hit = rayTriangle(o, d, v0, v1, v2)
-                        if (hit != null) {
-                            val (tHit, bu, bv) = hit
-                            val local = o + d * tHit
-                            val hudPos = primPos + primRot.rotate(Vec3(local.x * sx, local.y * sy, local.z * sz))
-                            val depth = hudPos.x - origin.x
-                            if (depth < bestDepth) {
-                                val w0 = 1f - bu - bv
-                                val uv0 = i0 * 2
-                                val uv1 = i1 * 2
-                                val uv2 = i2 * 2
-                                val u: Float
-                                val v: Float
-                                if (uv0 >= 0 && uv1 >= 0 && uv2 >= 0 &&
-                                    uv0 + 1 < uvs.size && uv1 + 1 < uvs.size && uv2 + 1 < uvs.size
-                                ) {
-                                    u = w0 * uvs[uv0] + bu * uvs[uv1] + bv * uvs[uv2]
-                                    v = w0 * uvs[uv0 + 1] + bu * uvs[uv1 + 1] + bv * uvs[uv2 + 1]
-                                } else {
-                                    u = bu.coerceIn(0f, 1f)
-                                    v = bv.coerceIn(0f, 1f)
+                    if (a >= 0 && b >= 0 && c >= 0 && a + 2 < posLen && b + 2 < posLen && c + 2 < posLen) {
+                        val v0x = pos[a]
+                        val v0y = pos[a + 1]
+                        val v0z = pos[a + 2]
+                        val e1x = pos[b] - v0x
+                        val e1y = pos[b + 1] - v0y
+                        val e1z = pos[b + 2] - v0z
+                        val e2x = pos[c] - v0x
+                        val e2y = pos[c + 1] - v0y
+                        val e2z = pos[c + 2] - v0z
+                        val px = dy * e2z - dz * e2y
+                        val py = dz * e2x - dx * e2z
+                        val pz = dx * e2y - dy * e2x
+                        val det = e1x * px + e1y * py + e1z * pz
+                        if (abs(det) >= 1e-9f) {
+                            val invDet = 1f / det
+                            val tx = ox - v0x
+                            val ty = oy - v0y
+                            val tz = oz - v0z
+                            val bu = (tx * px + ty * py + tz * pz) * invDet
+                            if (bu >= -1e-6f && bu <= 1f + 1e-6f) {
+                                val qx = ty * e1z - tz * e1y
+                                val qy = tz * e1x - tx * e1z
+                                val qz = tx * e1y - ty * e1x
+                                val bv = (dx * qx + dy * qy + dz * qz) * invDet
+                                if (bv >= -1e-6f && bu + bv <= 1f + 1e-6f) {
+                                    val tHit = (e2x * qx + e2y * qy + e2z * qz) * invDet
+                                    if (tHit >= 0f) {
+                                        val lx = (ox + dx * tHit) * sx
+                                        val ly = (oy + dy * tHit) * sy
+                                        val lz = (oz + dz * tHit) * sz
+                                        val rtx = 2f * (rqy * lz - rqz * ly)
+                                        val rty = 2f * (rqz * lx - rqx * lz)
+                                        val rtz = 2f * (rqx * ly - rqy * lx)
+                                        val hudPosX = primPos.x + lx + rqw * rtx + (rqy * rtz - rqz * rty)
+                                        val depth = hudPosX - origX
+                                        if (depth < bestDepth) {
+                                            bestDepth = depth
+                                            bestPrim = prim
+                                            bestFace = face
+                                            bestI0 = i0
+                                            bestI1 = i1
+                                            bestI2 = i2
+                                            bestBu = bu
+                                            bestBv = bv
+                                            bestSx = sx
+                                            bestSy = sy
+                                            bestSz = sz
+                                            bestRot = primRot
+                                        }
+                                    }
                                 }
-                                val (stS, stT) = teTransform(u, v, prim.textures?.face(face.faceIndex))
-                                val (localNormal, localBinormal) = computeTriangleSurfaceFrame(
-                                    face = face,
-                                    i0 = i0, i1 = i1, i2 = i2,
-                                    w0 = w0, bu = bu, bv = bv,
-                                    sx = sx, sy = sy, sz = sz,
-                                )
-                                val hudNormal = if (localNormal != Vec3.ZERO) {
-                                    normalizeOrZero(primRot.rotate(localNormal))
-                                } else Vec3.ZERO
-                                val hudBinormal = if (localBinormal != Vec3.ZERO) {
-                                    normalizeOrZero(primRot.rotate(localBinormal))
-                                } else Vec3.ZERO
-
-                                bestDepth = depth
-                                best = HudPickResult(
-                                    localId = prim.localId,
-                                    faceIndex = face.faceIndex,
-                                    u = u,
-                                    v = v,
-                                    s = stS,
-                                    t = stT,
-                                    normal = hudNormal,
-                                    binormal = hudBinormal,
-                                )
                             }
                         }
                     }
@@ -880,7 +1161,104 @@ object HudPicker {
                 }
             }
         }
-        return best
+
+        val hitPrim = bestPrim ?: return null
+        val hitFace = bestFace ?: return null
+        val hitRot = bestRot ?: return null
+        val w0 = 1f - bestBu - bestBv
+        val uvs = hitFace.uvs
+        val uv0 = bestI0 * 2
+        val uv1 = bestI1 * 2
+        val uv2 = bestI2 * 2
+        val u: Float
+        val v: Float
+        if (uv0 >= 0 && uv1 >= 0 && uv2 >= 0 &&
+            uv0 + 1 < uvs.size && uv1 + 1 < uvs.size && uv2 + 1 < uvs.size
+        ) {
+            u = w0 * uvs[uv0] + bestBu * uvs[uv1] + bestBv * uvs[uv2]
+            v = w0 * uvs[uv0 + 1] + bestBu * uvs[uv1 + 1] + bestBv * uvs[uv2 + 1]
+        } else {
+            u = bestBu.coerceIn(0f, 1f)
+            v = bestBv.coerceIn(0f, 1f)
+        }
+        val (stS, stT) = teTransform(u, v, hitPrim.textures?.face(hitFace.faceIndex))
+        val (localNormal, localBinormal) = computeTriangleSurfaceFrame(
+            face = hitFace,
+            i0 = bestI0, i1 = bestI1, i2 = bestI2,
+            w0 = w0, bu = bestBu, bv = bestBv,
+            sx = bestSx, sy = bestSy, sz = bestSz,
+        )
+        val hudNormal = if (localNormal != Vec3.ZERO) {
+            normalizeOrZero(hitRot.rotate(localNormal))
+        } else Vec3.ZERO
+        val hudBinormal = if (localBinormal != Vec3.ZERO) {
+            normalizeOrZero(hitRot.rotate(localBinormal))
+        } else Vec3.ZERO
+
+        return HudPickResult(
+            localId = hitPrim.localId,
+            faceIndex = hitFace.faceIndex,
+            u = u,
+            v = v,
+            s = stS,
+            t = stT,
+            normal = hudNormal,
+            binormal = hudBinormal,
+        )
+    }
+
+    /** Scalar slab ray-AABB intersection test for `t in [0, maxT]`. */
+    private fun rayIntersectsAabb(
+        origX: Float, origY: Float, origZ: Float,
+        dirX: Float, dirY: Float, dirZ: Float,
+        minX: Float, minY: Float, minZ: Float,
+        maxX: Float, maxY: Float, maxZ: Float,
+        maxT: Float,
+        eps: Float,
+    ): Boolean {
+        var tMin = 0f
+        var tMax = maxT
+
+        if (abs(dirX) < 1e-9f) {
+            if (origX < minX - eps || origX > maxX + eps) return false
+        } else {
+            val inv = 1f / dirX
+            val t0 = (minX - eps - origX) * inv
+            val t1 = (maxX + eps - origX) * inv
+            val lo = min(t0, t1)
+            val hi = max(t0, t1)
+            if (lo > tMin) tMin = lo
+            if (hi < tMax) tMax = hi
+            if (tMax < tMin) return false
+        }
+
+        if (abs(dirY) < 1e-9f) {
+            if (origY < minY - eps || origY > maxY + eps) return false
+        } else {
+            val inv = 1f / dirY
+            val t0 = (minY - eps - origY) * inv
+            val t1 = (maxY + eps - origY) * inv
+            val lo = min(t0, t1)
+            val hi = max(t0, t1)
+            if (lo > tMin) tMin = lo
+            if (hi < tMax) tMax = hi
+            if (tMax < tMin) return false
+        }
+
+        if (abs(dirZ) < 1e-9f) {
+            if (origZ < minZ - eps || origZ > maxZ + eps) return false
+        } else {
+            val inv = 1f / dirZ
+            val t0 = (minZ - eps - origZ) * inv
+            val t1 = (maxZ + eps - origZ) * inv
+            val lo = min(t0, t1)
+            val hi = max(t0, t1)
+            if (lo > tMin) tMin = lo
+            if (hi < tMax) tMax = hi
+            if (tMax < tMin) return false
+        }
+
+        return tMax >= 0f && tMin <= maxT
     }
 
     private fun safeScaleAxis(s: Float): Float =
@@ -891,25 +1269,6 @@ object HudPicker {
     private fun normalizeOrZero(v: Vec3, eps: Float = 1e-6f): Vec3 {
         val len = sqrt(v.x * v.x + v.y * v.y + v.z * v.z)
         return if (len > eps) Vec3(v.x / len, v.y / len, v.z / len) else Vec3.ZERO
-    }
-
-    /** Two-sided Möller-Trumbore ray-triangle test; returns `(t, barycentricU, barycentricV)` or null. */
-    private fun rayTriangle(o: Vec3, d: Vec3, v0: Vec3, v1: Vec3, v2: Vec3): Triple<Float, Float, Float>? {
-        val e1 = v1 - v0
-        val e2 = v2 - v0
-        val p = d.cross(e2)
-        val det = e1.dot(p)
-        if (abs(det) < 1e-9f) return null
-        val invDet = 1f / det
-        val tvec = o - v0
-        val u = tvec.dot(p) * invDet
-        if (u < -1e-6f || u > 1f + 1e-6f) return null
-        val q = tvec.cross(e1)
-        val v = d.dot(q) * invDet
-        if (v < -1e-6f || u + v > 1f + 1e-6f) return null
-        val t = e2.dot(q) * invDet
-        if (t < 0f) return null
-        return Triple(t, u, v)
     }
 
     /**
