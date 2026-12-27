@@ -3,9 +3,13 @@ package app.linkpoint.pc
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.directory.DirSearchStatus
+import app.linkpoint.core.directory.DirectoryStore
+import app.linkpoint.core.directory.EventCategory
 import app.linkpoint.core.directory.EventHit
+import app.linkpoint.core.directory.ParcelCategory
 import app.linkpoint.core.directory.PlaceHit
 import app.linkpoint.core.model.AvatarProfile
+import app.linkpoint.core.model.GroupProfile
 import app.linkpoint.core.names.PeopleHit
 import app.linkpoint.core.profile.AvatarGroupMembership
 import app.linkpoint.core.profile.ClassifiedDetail
@@ -18,6 +22,7 @@ import app.linkpoint.core.scene.AreaQuery
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -30,8 +35,11 @@ import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.Insets
 import javax.swing.BorderFactory
+import javax.swing.BoxLayout
 import javax.swing.DefaultListModel
 import javax.swing.JButton
+import javax.swing.JCheckBox
+import javax.swing.JComboBox
 import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JList
@@ -234,176 +242,593 @@ internal fun applyTeleportResolution(
 
 // ---- Directory search panel -------------------------------------------------------
 
+/** One land-sale hit row: parcel name, sale/auction marker, price in L$, and area in m². */
+fun landSaleHitLine(hit: LandSaleHit): String {
+    val tag = when {
+        hit.auction -> " [Auction]"
+        hit.forSale -> " [For Sale]"
+        else -> ""
+    }
+    return "${hit.name.ifBlank { hit.parcelId.toString() }}$tag — L$${hit.salePrice} · ${hit.actualArea} m²"
+}
+
+/** One group directory hit row: group name and member count. */
+fun groupDirHitLine(hit: GroupDirHit): String =
+    "${hit.name.ifBlank { hit.groupId.toString() }} — ${hit.members} members"
+
+/** One classified directory hit row: title and listing fee. */
+fun classifiedDirHitLine(hit: ClassifiedDirHit): String =
+    "${hit.name.ifBlank { hit.classifiedId.toString() }} — L$${hit.priceForListing}"
+
+/** Format a [ParcelInfoDetail] for the desktop detail inspector pane. */
+fun parcelDetailText(detail: ParcelInfoDetail): String = buildString {
+    appendLine(detail.name.ifBlank { detail.parcelId.toString() })
+    val loc = detail.toTeleportLocation()
+    if (loc != null) {
+        appendLine("Region: ${loc.region} (${loc.clampedX}, ${loc.clampedY}, ${loc.clampedZ}) [${detail.maturityLabel()}]")
+    } else if (detail.simName.isNotBlank()) {
+        appendLine("Region: ${detail.simName} [${detail.maturityLabel()}]")
+    }
+    appendLine("Area: ${detail.actualArea} m² · Traffic (dwell): ${detail.dwell.toInt()}")
+    if (detail.salePrice > 0) appendLine("For sale: L$${detail.salePrice}")
+    if (detail.auctionId > 0) appendLine("Auction ID: ${detail.auctionId}")
+    if (detail.description.isNotBlank()) {
+        appendLine()
+        append(detail.description.trim())
+    }
+}.trimEnd()
+
+/** Format an [EventInfoDetail] for the desktop detail inspector pane. */
+fun eventDetailText(detail: EventInfoDetail): String = buildString {
+    appendLine(detail.name.ifBlank { "Event ${detail.eventId}" })
+    if (detail.category.isNotBlank()) appendLine("Category: ${detail.category}")
+    if (detail.date.isNotBlank()) appendLine("Starts: ${detail.date} (${detail.durationMinutes} min)")
+    if (detail.creator.isNotBlank()) appendLine("Host: ${detail.creator}")
+    if (detail.coverCharge) appendLine("Cover: L$${detail.coverAmount}")
+    val loc = detail.toTeleportLocation()
+    if (loc != null) {
+        appendLine("Location: ${loc.region} (${loc.clampedX}, ${loc.clampedY}, ${loc.clampedZ}) [${detail.maturityLabel()}]")
+    }
+    if (detail.description.isNotBlank()) {
+        appendLine()
+        append(detail.description.trim())
+    }
+}.trimEnd()
+
+/** Format a [GroupProfile] for the desktop detail inspector pane. */
+fun groupProfileDetailText(profile: GroupProfile): String = buildString {
+    appendLine(profile.name.ifBlank { profile.id.toString() })
+    appendLine("Members: ${profile.memberCount} · Roles: ${profile.roleCount}")
+    val enroll = if (profile.openEnrollment) "Open enrollment" else "Invite only"
+    val fee = if (profile.membershipFee > 0) "L$${profile.membershipFee} join fee" else "Free to join"
+    appendLine("$enroll · $fee")
+    if (profile.charter.isNotBlank()) {
+        appendLine()
+        append(profile.charter.trim())
+    }
+}.trimEnd()
+
+/** Format a [ClassifiedDetail] for the desktop detail inspector pane. */
+fun classifiedDetailText(detail: ClassifiedDetail): String = buildString {
+    appendLine(detail.name.ifBlank { detail.classifiedId.toString() })
+    if (detail.parcelName.isNotBlank()) appendLine("Parcel: ${detail.parcelName}")
+    if (detail.simName.isNotBlank()) {
+        val (lx, ly, lz) = PcDirectoryFilters.localCoordsFromGlobal(
+            detail.posGlobal.x,
+            detail.posGlobal.y,
+            detail.posGlobal.z,
+        )
+        appendLine("Location: ${detail.simName} ($lx, $ly, $lz)")
+    }
+    if (detail.priceForListing > 0) appendLine("Listing fee: L$${detail.priceForListing}")
+    if (detail.desc.isNotBlank()) {
+        appendLine()
+        append(detail.desc.trim())
+    }
+}.trimEnd()
+
 /**
- * Directory search (U-25): one query box over the core's people / places /
- * events searches, with paging. People rows can open the resident's
- * profile through [onShowProfile]. A search the grid does not answer is
- * reported as unavailable on this grid — the core returns null on its
- * 15 s timeout, which is the grid's silence, not an empty page.
+ * Six-tab desktop Grid Search panel (U-25 / Android `GridSearchScreen` parity):
+ * - Tabs: Places, Land Sales, Events, Groups, People, Classifieds.
+ * - Collapsible per-tab filter controls respecting [accountMaturityLimit].
+ * - Paged results list + right-hand detail inspector pane with 8,000 ms timeout.
+ * - Explicit Teleport, Join Group (with non-zero fee confirmation), and View Profile actions.
+ * - Never fakes an empty result when the grid fails to answer (`null` -> unavailable notice).
  */
 class SearchPanel(
     private val session: ViewerSession,
     private val onStatus: (String) -> Unit = {},
     private val onTeleportPlace: ((PlaceHit) -> TeleportResolution)? = null,
     private val onTeleportEvent: ((EventHit) -> TeleportResolution)? = null,
+    private val dirClient: PcDirectoryAndPlacesClient = PcDirectoryAndPlacesClient(session),
+    private val accountMaturityLimit: AccountMaturityLimit = AccountMaturityLimit.MODERATE,
+    private val onTeleportLocation: ((TeleportLocation) -> TeleportResolution)? = null,
     private val onShowProfile: (Uuid) -> Unit = {},
-) : JPanel(BorderLayout()) {
+) : JPanel(BorderLayout(0, 6)) {
+
+    private data class ParcelCategoryChoice(val label: String, val wireId: Int) {
+        override fun toString(): String = label
+    }
+
+    private data class EventCategoryChoice(val label: String, val wireId: Int) {
+        override fun toString(): String = label
+    }
 
     private val panelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var inspectJob: Job? = null
 
-    private val kindCombo = PcAccessibleControls.accessibleComboBox("Search", arrayOf("People", "Places", "Events"))
-    private val queryField = PcAccessibleControls.accessibleTextField("For")
+    private val categoryTabs = JTabbedPane()
+
+    val tabCountForTest: Int get() = categoryTabs.tabCount
+    val tabTitlesForTest: List<String> get() = (0 until categoryTabs.tabCount).map { categoryTabs.getTitleAt(it) }
+    val moderateCheckEnabledForTest: Boolean get() = moderateCheck.isEnabled
+    val adultCheckEnabledForTest: Boolean get() = adultCheck.isEnabled
+    private val queryField = PcAccessibleControls.accessibleTextField("Search query", columns = 22)
     private val searchButton = JButton(PcStrings.base("common.search"))
+    private val toggleFiltersButton = JButton(PcStrings.desktop("Filters ▾"))
+    private val prevPageButton = JButton(PcStrings.desktop("Prev page"))
     private val nextPageButton = JButton(PcStrings.desktop("Next page"))
-    private val profileButton = JButton(PcStrings.desktop("View profile"))
-    private val teleportButton = JButton(PcStrings.base("screen.teleport"))
+    private val resultCountLabel = JLabel(PcStrings.desktop("0 results"))
+
+    // Collapsible filter controls
+    private val filterContainer = JPanel().apply {
+        layout = BoxLayout(this, BoxLayout.Y_AXIS)
+        border = BorderFactory.createCompoundBorder(
+            BorderFactory.createTitledBorder(PcStrings.desktop("Filters")),
+            BorderFactory.createEmptyBorder(2, 6, 4, 6),
+        )
+        isVisible = false
+    }
+    private val pgCheck = JCheckBox(PcStrings.desktop("General"), true)
+    private val moderateCheck = JCheckBox(PcStrings.desktop("Moderate"), accountMaturityLimit.allowsModerate).apply {
+        isEnabled = accountMaturityLimit.allowsModerate
+        if (!isEnabled) toolTipText = PcStrings.desktop("Moderate search is disabled by your account maturity limit.")
+    }
+    private val adultCheck = JCheckBox(PcStrings.desktop("Adult"), accountMaturityLimit.allowsAdult).apply {
+        isEnabled = accountMaturityLimit.allowsAdult
+        if (!isEnabled) toolTipText = PcStrings.desktop("Adult search is disabled by your account maturity limit.")
+    }
+
+    // Places filters
+    private val placesFilterRow = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
+    private val placeCategoryCombo = JComboBox(
+        arrayOf(
+            ParcelCategoryChoice("Any Category", ParcelCategory.ANY),
+            ParcelCategoryChoice("Linden Location", ParcelCategory.LINDEN),
+            ParcelCategoryChoice("Arts & Culture", ParcelCategory.ARTS),
+            ParcelCategoryChoice("Business", ParcelCategory.BUSINESS),
+            ParcelCategoryChoice("Educational", ParcelCategory.EDUCATIONAL),
+            ParcelCategoryChoice("Gaming", ParcelCategory.GAMING),
+            ParcelCategoryChoice("Hangout", ParcelCategory.HANGOUT),
+            ParcelCategoryChoice("Newcomer Friendly", ParcelCategory.NEWCOMER),
+            ParcelCategoryChoice("Parks & Nature", ParcelCategory.PARK),
+            ParcelCategoryChoice("Residential", ParcelCategory.RESIDENTIAL),
+            ParcelCategoryChoice("Shopping", ParcelCategory.SHOPPING),
+            ParcelCategoryChoice("Stage / Live", ParcelCategory.STAGE),
+            ParcelCategoryChoice("Adult", ParcelCategory.ADULT),
+            ParcelCategoryChoice("Other", ParcelCategory.OTHER),
+        ),
+    )
+    private val placeRegionField = PcAccessibleControls.accessibleTextField("Region filter", columns = 12)
+    private val placeSortCombo = JComboBox(arrayOf("Traffic (Dwell)", "Name"))
+
+    // Land Sales filters
+    private val landFilterRow = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
+    private val landTypeCombo = JComboBox(LandSearchType.entries.map { it.label }.toTypedArray())
+    private val landMaxPriceField = PcAccessibleControls.accessibleTextField("Max price L$", columns = 7)
+    private val landMinAreaField = PcAccessibleControls.accessibleTextField("Min area m²", columns = 7)
+    private val landSortCombo = JComboBox(LandSortOrder.entries.map { it.label }.toTypedArray())
+    private val landSortAscCheck = JCheckBox(PcStrings.desktop("Ascending"), true)
+
+    // Events filters
+    private val eventsFilterRow = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
+    private val eventCategoryCombo = JComboBox(
+        arrayOf(
+            EventCategoryChoice("All Categories", EventCategory.ALL),
+            EventCategoryChoice("Discussion", EventCategory.DISCUSSION),
+            EventCategoryChoice("Sports", EventCategory.SPORTS),
+            EventCategoryChoice("Live Music", EventCategory.LIVE_MUSIC),
+            EventCategoryChoice("Commercial", EventCategory.COMMERCIAL),
+            EventCategoryChoice("Nightlife", EventCategory.NIGHTLIFE),
+            EventCategoryChoice("Games / Contests", EventCategory.GAMES),
+            EventCategoryChoice("Pageants", EventCategory.PAGEANTS),
+            EventCategoryChoice("Education", EventCategory.EDUCATION),
+            EventCategoryChoice("Arts & Culture", EventCategory.ARTS),
+            EventCategoryChoice("Charity / Support", EventCategory.CHARITY),
+            EventCategoryChoice("Miscellaneous", EventCategory.MISCELLANEOUS),
+        ),
+    )
+    private val eventDateModeCombo = JComboBox(EventDateMode.entries.map { it.label }.toTypedArray())
+    private val eventPrevDayButton = JButton(PcStrings.desktop("-1 day"))
+    private val eventTodayButton = JButton(PcStrings.desktop("Today"))
+    private val eventNextDayButton = JButton(PcStrings.desktop("+1 day"))
+    private val eventDayOffsetLabel = JLabel(PcStrings.desktop("Upcoming"))
+    private var eventDayOffset = 0
+
+    // Classifieds filters
+    private val classifiedsFilterRow = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
+    private val classifiedCategoryCombo = JComboBox(ClassifiedCategory.entries.map { it.label }.toTypedArray())
+
+    // Results & Inspector split
     private val resultModel = DefaultListModel<String>()
-    private val resultList = JList(resultModel)
+    private val resultList = JList(resultModel).apply {
+        selectionMode = ListSelectionModel.SINGLE_SELECTION
+    }
+    private val inspectorArea = JTextArea().apply {
+        isEditable = false
+        lineWrap = true
+        wrapStyleWord = true
+        text = PcStrings.desktop("Select a search result to inspect details.")
+    }
+    private val teleportButton = JButton(PcStrings.base("screen.teleport")).apply { isEnabled = false }
+    private val joinGroupButton = JButton(PcStrings.desktop("Join Group")).apply { isEnabled = false }
+    private val profileButton = JButton(PcStrings.desktop("View profile")).apply { isEnabled = false }
     private val statusLabel = JLabel(PcStrings.desktop("Search the grid directory."))
 
-    private var peopleHits: List<PeopleHit> = emptyList()
+    private var activeTab: GridSearchTab = GridSearchTab.PLACES
     private var placeHits: List<PlaceHit> = emptyList()
+    private var landHits: List<LandSaleHit> = emptyList()
     private var eventHits: List<EventHit> = emptyList()
+    private var groupHits: List<GroupDirHit> = emptyList()
+    private var peopleHits: List<PeopleHit> = emptyList()
+    private var classifiedHits: List<ClassifiedDirHit> = emptyList()
+
+    private var inspectedTeleportTarget: TeleportLocation? = null
+    private var inspectedGroupProfile: GroupProfile? = null
+    private var inspectedGroupHit: GroupDirHit? = null
     private var queryStart = 0
     private var searching = false
 
     init {
-        installFormAndResultsScaffold(
-            rows = listOf(
-                "Search" to kindCombo,
-                "For" to queryField,
-            ),
-            buttons = listOf(searchButton, nextPageButton, profileButton, teleportButton),
-            resultList = resultList,
-            statusLabel = statusLabel,
-        )
+        border = BorderFactory.createEmptyBorder(6, 6, 6, 6)
 
-        nextPageButton.isEnabled = false
-        profileButton.isEnabled = false
-        teleportButton.isEnabled = false
-        resultList.addListSelectionListener { e ->
-            if (!e.valueIsAdjusting) updateSelectionButtons()
+        for (tab in GridSearchTab.entries) {
+            categoryTabs.addTab(PcStrings.desktop(tab.label), JPanel())
         }
-        kindCombo.addActionListener { updateSelectionButtons() }
-        searchButton.addActionListener { runSearch(nextPage = false) }
-        queryField.addActionListener { runSearch(nextPage = false) }
-        nextPageButton.addActionListener { runSearch(nextPage = true) }
+        categoryTabs.preferredSize = Dimension(640, 28)
+
+        val queryBar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
+        queryBar.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Search:"), queryField))
+        queryBar.add(queryField)
+        queryBar.add(searchButton)
+        queryBar.add(toggleFiltersButton)
+        queryBar.add(resultCountLabel)
+
+        val maturityRow = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
+        maturityRow.add(JLabel(PcStrings.desktop("Maturity:")))
+        maturityRow.add(pgCheck)
+        maturityRow.add(moderateCheck)
+        maturityRow.add(adultCheck)
+        filterContainer.add(maturityRow)
+
+        placesFilterRow.add(JLabel(PcStrings.desktop("Category:")))
+        placesFilterRow.add(placeCategoryCombo)
+        placesFilterRow.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Region:"), placeRegionField))
+        placesFilterRow.add(placeRegionField)
+        placesFilterRow.add(JLabel(PcStrings.desktop("Sort:")))
+        placesFilterRow.add(placeSortCombo)
+        filterContainer.add(placesFilterRow)
+
+        landFilterRow.add(JLabel(PcStrings.desktop("Type:")))
+        landFilterRow.add(landTypeCombo)
+        landFilterRow.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Max L$:"), landMaxPriceField))
+        landFilterRow.add(landMaxPriceField)
+        landFilterRow.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Min m²:"), landMinAreaField))
+        landFilterRow.add(landMinAreaField)
+        landFilterRow.add(JLabel(PcStrings.desktop("Sort:")))
+        landFilterRow.add(landSortCombo)
+        landFilterRow.add(landSortAscCheck)
+        filterContainer.add(landFilterRow)
+
+        eventsFilterRow.add(JLabel(PcStrings.desktop("Category:")))
+        eventsFilterRow.add(eventCategoryCombo)
+        eventsFilterRow.add(JLabel(PcStrings.desktop("When:")))
+        eventsFilterRow.add(eventDateModeCombo)
+        eventsFilterRow.add(eventPrevDayButton)
+        eventsFilterRow.add(eventTodayButton)
+        eventsFilterRow.add(eventNextDayButton)
+        eventsFilterRow.add(eventDayOffsetLabel)
+        filterContainer.add(eventsFilterRow)
+
+        classifiedsFilterRow.add(JLabel(PcStrings.desktop("Category:")))
+        classifiedsFilterRow.add(classifiedCategoryCombo)
+        filterContainer.add(classifiedsFilterRow)
+
+        val north = JPanel()
+        north.layout = BoxLayout(north, BoxLayout.Y_AXIS)
+        categoryTabs.alignmentX = LEFT_ALIGNMENT
+        queryBar.alignmentX = LEFT_ALIGNMENT
+        filterContainer.alignmentX = LEFT_ALIGNMENT
+        north.add(categoryTabs)
+        north.add(queryBar)
+        north.add(filterContainer)
+        add(north, BorderLayout.NORTH)
+
+        val leftPane = JPanel(BorderLayout(0, 4))
+        leftPane.add(JScrollPane(resultList), BorderLayout.CENTER)
+        val pagingBar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
+        prevPageButton.isEnabled = false
+        nextPageButton.isEnabled = false
+        pagingBar.add(prevPageButton)
+        pagingBar.add(nextPageButton)
+        leftPane.add(pagingBar, BorderLayout.SOUTH)
+
+        val rightPane = JPanel(BorderLayout(0, 4))
+        rightPane.border = BorderFactory.createTitledBorder(PcStrings.desktop("Details"))
+        rightPane.add(JScrollPane(inspectorArea), BorderLayout.CENTER)
+        val actionBar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
+        actionBar.add(teleportButton)
+        actionBar.add(joinGroupButton)
+        actionBar.add(profileButton)
+        rightPane.add(actionBar, BorderLayout.SOUTH)
+
+        val split = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, leftPane, rightPane)
+        split.resizeWeight = 0.52
+        split.dividerLocation = 340
+        add(split, BorderLayout.CENTER)
+        add(statusLabel, BorderLayout.SOUTH)
+
+        // Wire events
+        categoryTabs.addChangeListener {
+            val idx = categoryTabs.selectedIndex
+            activeTab = GridSearchTab.entries.getOrElse(idx) { GridSearchTab.PLACES }
+            updateFilterVisibility()
+            clearResultsForTabSwitch()
+        }
+        toggleFiltersButton.addActionListener {
+            filterContainer.isVisible = !filterContainer.isVisible
+            toggleFiltersButton.text = if (filterContainer.isVisible) {
+                PcStrings.desktop("Filters ▴")
+            } else {
+                PcStrings.desktop("Filters ▾")
+            }
+            revalidate()
+            repaint()
+        }
+        eventDateModeCombo.addActionListener { updateEventDateControls() }
+        eventPrevDayButton.addActionListener {
+            eventDayOffset = (eventDayOffset - 1).coerceAtLeast(-30)
+            updateEventDateControls()
+        }
+        eventTodayButton.addActionListener {
+            eventDayOffset = 0
+            updateEventDateControls()
+        }
+        eventNextDayButton.addActionListener {
+            eventDayOffset = (eventDayOffset + 1).coerceAtMost(365)
+            updateEventDateControls()
+        }
+
+        searchButton.addActionListener { runSearch(pageDelta = 0) }
+        queryField.addActionListener { runSearch(pageDelta = 0) }
+        prevPageButton.addActionListener { runSearch(pageDelta = -DirectoryStore.PAGE_SIZE) }
+        nextPageButton.addActionListener { runSearch(pageDelta = DirectoryStore.PAGE_SIZE) }
+
+        resultList.addListSelectionListener { e ->
+            if (!e.valueIsAdjusting) inspectSelectedResult()
+        }
         profileButton.addActionListener {
             val hit = peopleHits.getOrNull(resultList.selectedIndex) ?: return@addActionListener
             onShowProfile(hit.id)
         }
         teleportButton.addActionListener { teleportSelectedResult() }
+        joinGroupButton.addActionListener { confirmAndJoinSelectedGroup() }
+
+        updateFilterVisibility()
+        updateEventDateControls()
     }
 
-    private fun updateSelectionButtons() {
-        val kind = kindCombo.selectedItem as? String
-        val idx = resultList.selectedIndex
-        profileButton.isEnabled = kind == "People" && idx in peopleHits.indices
-        teleportButton.isEnabled =
-            (kind == "Places" && idx in placeHits.indices) ||
-                (kind == "Events" && idx in eventHits.indices)
+    /** Expose active tab count for verification. */
+    fun tabCount(): Int = categoryTabs.tabCount
+
+    /** Programmatically select a search tab. */
+    fun selectTab(tab: GridSearchTab) {
+        categoryTabs.selectedIndex = tab.ordinal
     }
 
-    private fun teleportSelectedResult() {
-        val kind = kindCombo.selectedItem as? String
-        val idx = resultList.selectedIndex
-        val resolution = when (kind) {
-            "Places" -> {
-                val hit = placeHits.getOrNull(idx) ?: return
-                onTeleportPlace?.invoke(hit) ?: DefaultTeleportDestinationResolver.resolvePlace(hit)
+    private fun updateFilterVisibility() {
+        placesFilterRow.isVisible = activeTab == GridSearchTab.PLACES
+        landFilterRow.isVisible = activeTab == GridSearchTab.LAND_SALES
+        eventsFilterRow.isVisible = activeTab == GridSearchTab.EVENTS
+        classifiedsFilterRow.isVisible = activeTab == GridSearchTab.CLASSIFIEDS
+        val showMaturity = activeTab != GridSearchTab.PEOPLE
+        pgCheck.isVisible = showMaturity
+        moderateCheck.isVisible = showMaturity
+        adultCheck.isVisible = showMaturity
+        queryField.isEnabled = activeTab != GridSearchTab.LAND_SALES
+        revalidate()
+        repaint()
+    }
+
+    private fun updateEventDateControls() {
+        val byDate = eventDateModeCombo.selectedIndex == EventDateMode.BY_DATE.ordinal
+        eventPrevDayButton.isEnabled = byDate
+        eventTodayButton.isEnabled = byDate
+        eventNextDayButton.isEnabled = byDate
+        eventDayOffsetLabel.text = if (!byDate) {
+            PcStrings.desktop("Upcoming")
+        } else {
+            when {
+                eventDayOffset == 0 -> PcStrings.desktop("Today (SLT)")
+                eventDayOffset > 0 -> PcStrings.desktop("+$eventDayOffset day(s)")
+                else -> PcStrings.desktop("$eventDayOffset day(s)")
             }
-            "Events" -> {
-                val hit = eventHits.getOrNull(idx) ?: return
-                onTeleportEvent?.invoke(hit) ?: DefaultTeleportDestinationResolver.resolveEvent(hit)
-            }
-            else -> return
         }
-        applyTeleportResolution(resolution, statusLabel, onStatus)
     }
 
-    private fun runSearch(nextPage: Boolean) {
+    private fun clearResultsForTabSwitch() {
+        inspectJob?.cancel()
+        resultModel.clear()
+        placeHits = emptyList()
+        landHits = emptyList()
+        eventHits = emptyList()
+        groupHits = emptyList()
+        peopleHits = emptyList()
+        classifiedHits = emptyList()
+        inspectedTeleportTarget = null
+        inspectedGroupProfile = null
+        inspectedGroupHit = null
+        queryStart = 0
+        prevPageButton.isEnabled = false
+        nextPageButton.isEnabled = false
+        teleportButton.isEnabled = false
+        joinGroupButton.isEnabled = false
+        profileButton.isEnabled = false
+        resultCountLabel.text = PcStrings.desktop("0 results")
+        inspectorArea.text = PcStrings.desktop("Select a search result to inspect details.")
+    }
+
+    private fun runSearch(pageDelta: Int) {
         if (searching) return
-        val kind = kindCombo.selectedItem as String
+        val tab = activeTab
         val text = queryField.text.trim()
-        if (kind != "Places" && text.isEmpty()) {
-            statusLabel.text = "Type a name to search."
+        if ((tab == GridSearchTab.PEOPLE || tab == GridSearchTab.GROUPS) && text.isEmpty()) {
+            statusLabel.text = PcStrings.desktop("Type a name to search.")
             return
         }
-        queryStart = if (nextPage) queryStart + app.linkpoint.core.directory.DirectoryStore.PAGE_SIZE else 0
+        val nextStart = if (pageDelta == 0) 0 else (queryStart + pageDelta).coerceAtLeast(0)
+        queryStart = nextStart
         searching = true
         searchButton.isEnabled = false
+        prevPageButton.isEnabled = false
         nextPageButton.isEnabled = false
-        profileButton.isEnabled = false
         teleportButton.isEnabled = false
-        statusLabel.text = "Searching…"
-        val start = queryStart
+        joinGroupButton.isEnabled = false
+        profileButton.isEnabled = false
+        inspectedTeleportTarget = null
+        inspectedGroupProfile = null
+        inspectedGroupHit = null
+        statusLabel.text = PcStrings.desktop("Searching…")
+
+        val includePg = pgCheck.isSelected
+        val includeModerate = moderateCheck.isSelected
+        val includeAdult = adultCheck.isSelected
+
         panelScope.launch {
             try {
-                when (kind) {
-                    "People" -> {
-                        val hits = session.searchPeople(text, start)
+                when (tab) {
+                    GridSearchTab.PLACES -> {
+                        val cat = (placeCategoryCombo.selectedItem as? ParcelCategoryChoice)?.wireId ?: ParcelCategory.ANY
+                        val sortByDwell = placeSortCombo.selectedIndex == 0
+                        val flags = PcDirectoryFilters.encodePlacesFlags(
+                            includePg,
+                            includeModerate,
+                            includeAdult,
+                            accountMaturityLimit,
+                            sortByDwell,
+                        )
+                        val simFilter = placeRegionField.text.trim()
+                        val page = dirClient.searchPlaces(text, nextStart, cat, flags, simFilter)
+                        SwingUtilities.invokeLater {
+                            if (page == null) {
+                                showUnavailable("places")
+                            } else {
+                                placeHits = page.hits
+                                populateList(page.hits.map { placeHitLine(it) }, page.hasMore, nextStart, "places", page.status)
+                            }
+                        }
+                    }
+                    GridSearchTab.LAND_SALES -> {
+                        val landType = LandSearchType.entries.getOrElse(landTypeCombo.selectedIndex) { LandSearchType.ALL }
+                        val sortOrder = LandSortOrder.entries.getOrElse(landSortCombo.selectedIndex) { LandSortOrder.PRICE }
+                        val maxPrice = landMaxPriceField.text.trim().toIntOrNull()?.takeIf { it > 0 }
+                        val minArea = landMinAreaField.text.trim().toIntOrNull()?.takeIf { it > 0 }
+                        val flags = PcDirectoryFilters.encodeLandFlags(
+                            includePg,
+                            includeModerate,
+                            includeAdult,
+                            accountMaturityLimit,
+                            sortOrder,
+                            landSortAscCheck.isSelected,
+                            maxPrice,
+                            minArea,
+                        )
+                        val page = dirClient.searchLandSales(
+                            queryStart = nextStart,
+                            flags = flags,
+                            searchType = landType.wireMask,
+                            maxPrice = maxPrice ?: 0,
+                            minArea = minArea ?: 0,
+                        )
+                        SwingUtilities.invokeLater {
+                            if (page == null) {
+                                showUnavailable("land sales")
+                            } else {
+                                landHits = page.hits
+                                populateList(page.hits.map { landSaleHitLine(it) }, page.hasMore, nextStart, "land parcels", page.status)
+                            }
+                        }
+                    }
+                    GridSearchTab.EVENTS -> {
+                        val cat = (eventCategoryCombo.selectedItem as? EventCategoryChoice)?.wireId ?: EventCategory.ALL
+                        val mode = EventDateMode.entries.getOrElse(eventDateModeCombo.selectedIndex) { EventDateMode.UPCOMING }
+                        val dayToken = PcDirectoryFilters.encodeEventDayToken(mode, eventDayOffset)
+                        val flags = PcDirectoryFilters.encodeEventsFlags(
+                            includePg,
+                            includeModerate,
+                            includeAdult,
+                            accountMaturityLimit,
+                        )
+                        val page = dirClient.searchEvents(text, nextStart, dayToken, cat, flags)
+                        SwingUtilities.invokeLater {
+                            if (page == null) {
+                                showUnavailable("events")
+                            } else {
+                                eventHits = page.hits
+                                populateList(page.hits.map { eventHitLine(it) }, page.hasMore, nextStart, "events", page.status)
+                            }
+                        }
+                    }
+                    GridSearchTab.GROUPS -> {
+                        val flags = PcDirectoryFilters.encodeGroupsFlags(
+                            includePg,
+                            includeModerate,
+                            includeAdult,
+                            accountMaturityLimit,
+                        )
+                        val page = dirClient.searchGroups(text, nextStart, flags)
+                        SwingUtilities.invokeLater {
+                            if (page == null) {
+                                showUnavailable("groups")
+                            } else {
+                                groupHits = page.hits
+                                populateList(page.hits.map { groupDirHitLine(it) }, page.hasMore, nextStart, "groups", page.status)
+                            }
+                        }
+                    }
+                    GridSearchTab.PEOPLE -> {
+                        val hits = dirClient.searchPeople(text, nextStart)
                         SwingUtilities.invokeLater {
                             if (hits == null) {
                                 showUnavailable("people")
                             } else {
                                 peopleHits = hits
-                                placeHits = emptyList()
-                                eventHits = emptyList()
-                                resultModel.clear()
-                                hits.forEach { resultModel.addElement(peopleHitLine(it)) }
-                                nextPageButton.isEnabled = hits.size > app.linkpoint.core.directory.DirectoryStore.PAGE_SIZE
-                                statusLabel.text = when {
-                                    hits.isEmpty() -> "No residents match \"$text\"."
-                                    start > 0 -> "${hits.size} residents (page from $start)."
-                                    else -> "${hits.size} residents found."
-                                }
-                                updateSelectionButtons()
+                                val hasMore = hits.size > DirectoryStore.PAGE_SIZE
+                                populateList(hits.map { peopleHitLine(it) }, hasMore, nextStart, "residents", 0)
                             }
                         }
                     }
-                    "Places" -> {
-                        val page = session.searchPlaces(text, start)
+                    GridSearchTab.CLASSIFIEDS -> {
+                        val cat = ClassifiedCategory.entries.getOrElse(classifiedCategoryCombo.selectedIndex) { ClassifiedCategory.ANY }
+                        val flags = PcDirectoryFilters.encodeClassifiedFlags(
+                            includePg,
+                            includeModerate,
+                            includeAdult,
+                            accountMaturityLimit,
+                        )
+                        val page = dirClient.searchClassifieds(text, nextStart, cat.wireId, flags)
                         SwingUtilities.invokeLater {
                             if (page == null) {
-                                showUnavailable("places")
+                                showUnavailable("classifieds")
                             } else {
-                                peopleHits = emptyList()
-                                placeHits = page.hits
-                                eventHits = emptyList()
-                                resultModel.clear()
-                                page.hits.forEach { resultModel.addElement(placeHitLine(it)) }
-                                nextPageButton.isEnabled = page.hasMore
-                                val note = directoryStatusNote(page.status)
-                                statusLabel.text = when {
-                                    page.hits.isEmpty() -> "No places match \"$text\"."
-                                    else -> "${page.hits.size} places found."
-                                } + (note?.let { " $it" } ?: "")
-                                updateSelectionButtons()
-                            }
-                        }
-                    }
-                    else -> {
-                        val page = session.searchEvents(text, start)
-                        SwingUtilities.invokeLater {
-                            if (page == null) {
-                                showUnavailable("events")
-                            } else {
-                                peopleHits = emptyList()
-                                placeHits = emptyList()
-                                eventHits = page.hits
-                                resultModel.clear()
-                                page.hits.forEach { resultModel.addElement(eventHitLine(it)) }
-                                nextPageButton.isEnabled = page.hasMore
-                                val note = directoryStatusNote(page.status)
-                                statusLabel.text = when {
-                                    page.hits.isEmpty() -> "No events match \"$text\"."
-                                    else -> "${page.hits.size} events found."
-                                } + (note?.let { " $it" } ?: "")
-                                updateSelectionButtons()
+                                classifiedHits = page.hits
+                                populateList(page.hits.map { classifiedDirHitLine(it) }, page.hasMore, nextStart, "classifieds", page.status)
                             }
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 SwingUtilities.invokeLater {
                     statusLabel.text = "Search failed: ${e.message ?: e.javaClass.simpleName}"
@@ -417,19 +842,219 @@ class SearchPanel(
         }
     }
 
+    private fun populateList(rows: List<String>, hasMore: Boolean, start: Int, noun: String, status: Int) {
+        resultModel.clear()
+        rows.forEach { resultModel.addElement(it) }
+        prevPageButton.isEnabled = start > 0
+        nextPageButton.isEnabled = hasMore
+        resultCountLabel.text = "${rows.size} $noun"
+        val note = directoryStatusNote(status)
+        statusLabel.text = when {
+            rows.isEmpty() -> "No $noun matched your search."
+            start > 0 -> "${rows.size} $noun (page from $start)."
+            else -> "${rows.size} $noun found."
+        } + (note?.let { " $it" } ?: "")
+        inspectorArea.text = PcStrings.desktop("Select a search result to inspect details.")
+    }
+
+    private fun inspectSelectedResult() {
+        inspectJob?.cancel()
+        inspectedTeleportTarget = null
+        inspectedGroupProfile = null
+        inspectedGroupHit = null
+        teleportButton.isEnabled = false
+        joinGroupButton.isEnabled = false
+        profileButton.isEnabled = false
+
+        val idx = resultList.selectedIndex
+        if (idx < 0) return
+
+        when (activeTab) {
+            GridSearchTab.PLACES -> {
+                val hit = placeHits.getOrNull(idx) ?: return
+                inspectorArea.text = "Loading parcel details for ${hit.name}…"
+                inspectJob = panelScope.launch {
+                    val detail = dirClient.requestParcelInfo(hit.parcelId)
+                    SwingUtilities.invokeLater {
+                        if (detail == null) {
+                            inspectorArea.text = "${placeHitLine(hit)}\n\nParcel details timed out (8 s) or unavailable on this grid."
+                            teleportButton.isEnabled = onTeleportPlace != null
+                        } else {
+                            inspectedTeleportTarget = detail.toTeleportLocation()
+                            inspectorArea.text = parcelDetailText(detail)
+                            inspectorArea.caretPosition = 0
+                            teleportButton.isEnabled = inspectedTeleportTarget != null || onTeleportPlace != null
+                        }
+                    }
+                }
+            }
+            GridSearchTab.LAND_SALES -> {
+                val hit = landHits.getOrNull(idx) ?: return
+                inspectorArea.text = "Loading land parcel details for ${hit.name}…"
+                inspectJob = panelScope.launch {
+                    val detail = dirClient.requestParcelInfo(hit.parcelId)
+                    SwingUtilities.invokeLater {
+                        if (detail == null) {
+                            inspectorArea.text = "${landSaleHitLine(hit)}\n\nParcel details timed out (8 s) or unavailable on this grid."
+                            teleportButton.isEnabled = false
+                        } else {
+                            inspectedTeleportTarget = detail.toTeleportLocation()
+                            inspectorArea.text = parcelDetailText(detail)
+                            inspectorArea.caretPosition = 0
+                            teleportButton.isEnabled = inspectedTeleportTarget != null
+                        }
+                    }
+                }
+            }
+            GridSearchTab.EVENTS -> {
+                val hit = eventHits.getOrNull(idx) ?: return
+                inspectorArea.text = "Loading event details for ${hit.name}…"
+                inspectJob = panelScope.launch {
+                    val detail = dirClient.requestEventInfo(hit.eventId)
+                    SwingUtilities.invokeLater {
+                        if (detail == null) {
+                            inspectorArea.text = "${eventHitLine(hit)}\n\nEvent details timed out (8 s) or unavailable on this grid."
+                            teleportButton.isEnabled = onTeleportEvent != null
+                        } else {
+                            inspectedTeleportTarget = detail.toTeleportLocation()
+                            inspectorArea.text = eventDetailText(detail)
+                            inspectorArea.caretPosition = 0
+                            teleportButton.isEnabled = inspectedTeleportTarget != null || onTeleportEvent != null
+                        }
+                    }
+                }
+            }
+            GridSearchTab.GROUPS -> {
+                val hit = groupHits.getOrNull(idx) ?: return
+                inspectedGroupHit = hit
+                inspectorArea.text = "Loading group profile for ${hit.name}…"
+                joinGroupButton.isEnabled = true
+                inspectJob = panelScope.launch {
+                    val profile = dirClient.requestGroupProfile(hit.groupId)
+                    SwingUtilities.invokeLater {
+                        inspectedGroupProfile = profile
+                        if (profile == null) {
+                            inspectorArea.text = "${groupDirHitLine(hit)}\n\nGroup profile timed out (8 s) or unavailable."
+                        } else {
+                            inspectorArea.text = groupProfileDetailText(profile)
+                            inspectorArea.caretPosition = 0
+                            joinGroupButton.isEnabled = profile.openEnrollment
+                        }
+                    }
+                }
+            }
+            GridSearchTab.PEOPLE -> {
+                val hit = peopleHits.getOrNull(idx) ?: return
+                inspectorArea.text = buildString {
+                    appendLine(hit.fullName.ifBlank { hit.id.toString() })
+                    appendLine("UUID: ${hit.id}")
+                    if (hit.group.isNotBlank()) appendLine("Active group: ${hit.group}")
+                }.trimEnd()
+                inspectorArea.caretPosition = 0
+                profileButton.isEnabled = true
+            }
+            GridSearchTab.CLASSIFIEDS -> {
+                val hit = classifiedHits.getOrNull(idx) ?: return
+                inspectorArea.text = "Loading classified details for ${hit.name}…"
+                inspectJob = panelScope.launch {
+                    val detail = dirClient.requestClassifiedDetail(hit.classifiedId)
+                    SwingUtilities.invokeLater {
+                        if (detail == null) {
+                            inspectorArea.text = "${classifiedDirHitLine(hit)}\n\nClassified details timed out (8 s) or unavailable."
+                            teleportButton.isEnabled = false
+                        } else {
+                            val sim = detail.simName.trim()
+                            inspectedTeleportTarget = if (sim.isNotEmpty()) {
+                                val (lx, ly, lz) = PcDirectoryFilters.localCoordsFromGlobal(
+                                    detail.posGlobal.x,
+                                    detail.posGlobal.y,
+                                    detail.posGlobal.z,
+                                )
+                                TeleportLocation(sim, lx, ly, lz, label = detail.name.trim())
+                            } else {
+                                null
+                            }
+                            inspectorArea.text = classifiedDetailText(detail)
+                            inspectorArea.caretPosition = 0
+                            teleportButton.isEnabled = inspectedTeleportTarget != null
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun teleportSelectedResult() {
+        val target = inspectedTeleportTarget
+        if (target != null && onTeleportLocation != null) {
+            applyTeleportResolution(onTeleportLocation.invoke(target), statusLabel, onStatus)
+            return
+        }
+        val idx = resultList.selectedIndex
+        val resolution = when (activeTab) {
+            GridSearchTab.PLACES -> {
+                val hit = placeHits.getOrNull(idx) ?: return
+                onTeleportPlace?.invoke(hit) ?: DefaultTeleportDestinationResolver.resolvePlace(hit)
+            }
+            GridSearchTab.EVENTS -> {
+                val hit = eventHits.getOrNull(idx) ?: return
+                onTeleportEvent?.invoke(hit) ?: DefaultTeleportDestinationResolver.resolveEvent(hit)
+            }
+            else -> return
+        }
+        applyTeleportResolution(resolution, statusLabel, onStatus)
+    }
+
+    private fun confirmAndJoinSelectedGroup() {
+        val hit = inspectedGroupHit ?: return
+        val profile = inspectedGroupProfile
+        val fee = profile?.membershipFee ?: 0
+        val label = profile?.name?.ifBlank { null } ?: hit.name.ifBlank { hit.groupId.toString() }
+        if (fee > 0) {
+            val choice = JOptionPane.showConfirmDialog(
+                this,
+                "Joining \"$label\" costs L$$fee. Do you want to pay L$$fee and join this group?",
+                PcStrings.desktop("Confirm Group Join Fee"),
+                JOptionPane.YES_NO_OPTION,
+                JOptionPane.QUESTION_MESSAGE,
+            )
+            if (choice != JOptionPane.YES_OPTION) {
+                statusLabel.text = PcStrings.desktop("Group join cancelled.")
+                return
+            }
+        }
+        joinGroupButton.isEnabled = false
+        statusLabel.text = "Joining $label…"
+        panelScope.launch {
+            val result = dirClient.joinGroup(hit.groupId, label)
+            SwingUtilities.invokeLater {
+                statusLabel.text = result.message
+                onStatus(result.message)
+                joinGroupButton.isEnabled = !result.success
+            }
+        }
+    }
+
     private fun showUnavailable(kind: String) {
         resultModel.clear()
-        peopleHits = emptyList()
         placeHits = emptyList()
+        landHits = emptyList()
         eventHits = emptyList()
+        groupHits = emptyList()
+        peopleHits = emptyList()
+        classifiedHits = emptyList()
+        prevPageButton.isEnabled = false
         nextPageButton.isEnabled = false
         profileButton.isEnabled = false
         teleportButton.isEnabled = false
+        joinGroupButton.isEnabled = false
+        resultCountLabel.text = PcStrings.desktop("Unavailable")
         statusLabel.text = "The grid did not answer the $kind search — search may be unavailable on this grid."
         onStatus("Directory search unanswered by this grid")
     }
 
     fun stop() {
+        inspectJob?.cancel()
         panelScope.cancel()
     }
 }

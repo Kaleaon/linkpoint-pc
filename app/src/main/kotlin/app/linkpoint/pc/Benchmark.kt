@@ -63,6 +63,7 @@ object Benchmark {
         }
 
         val jvmStartupMs = ManagementFactory.getRuntimeMXBean().uptime.toDouble()
+        AppDataPaths.configure(args)
         var peakHeapBytes = currentHeapBytes()
 
         val warmup = 12

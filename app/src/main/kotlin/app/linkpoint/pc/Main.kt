@@ -2317,7 +2317,23 @@ class SessionWindow(
     private val updateController: PcUpdateController,
 ) {
     private val frame = JFrame("Linkpoint — ${loginResult.fullName}")
-    private val session = ViewerSession(http, appScope)
+    private var dirPlacesClientRef: PcDirectoryAndPlacesClient? = null
+    private val session = ViewerSession(
+        http = http,
+        scope = appScope,
+        circuitFactory = { s, h, p ->
+            app.linkpoint.core.net.Circuit.to(s, h, p).also { c ->
+                dirPlacesClientRef?.attachCircuit(c)
+            }
+        },
+    )
+    private val accountMaturityLimit: AccountMaturityLimit = AccountMaturityLimit.fromLoginRaw(loginResult.raw)
+    private val dirPlacesClient: PcDirectoryAndPlacesClient = PcDirectoryAndPlacesClient(session).apply {
+        val aId = Uuid.parse(loginResult.agentId) ?: Uuid.ZERO
+        val sId = Uuid.parse(loginResult.sessionId) ?: Uuid.ZERO
+        configureCredentials(aId, sId)
+        dirPlacesClientRef = this
+    }
     // Per-session coroutine scope for this window's flow collectors and
     // periodic loops; cancelled on logout / window close while appScope
     // remains active for ViewerSession.logout() and subsequent logins.
@@ -3643,7 +3659,11 @@ class SessionWindow(
                     onResult(res)
                 }
             },
-            setHomeHandler = null,
+            setHomeHandler = {
+                if (!dirPlacesClient.setHomeHere()) {
+                    throw IllegalStateException("Not connected to a simulator")
+                }
+            },
             initialHistory = TeleportHistoryStore.load(mapAccount.gridKey, mapAccount.username),
             initialFavorites = TeleportFavoritesStore.load(mapAccount.gridKey, mapAccount.username),
             onSaveHistory = { hist -> TeleportHistoryStore.save(hist, mapAccount.gridKey, mapAccount.username) },
@@ -4290,16 +4310,26 @@ class SessionWindow(
             start()
         }
         val search = SearchPanel(
-            session,
-            { msg -> statusLabel.text = msg },
+            session = session,
+            onStatus = { msg -> statusLabel.text = msg },
             onTeleportPlace = { hit -> navCoordinator.teleportToPlace(hit) },
             onTeleportEvent = { hit -> navCoordinator.teleportToEvent(hit) },
-        ) { id ->
-            profile.showProfile(id)
-            // O2: in docked mode the Profile panel is raised instead of
-            // selecting the (unshown) tab.
-            selectSessionPanel("profile")
-        }
+            dirClient = dirPlacesClient,
+            accountMaturityLimit = accountMaturityLimit,
+            onTeleportLocation = { loc ->
+                if (navCoordinator.teleportTo(loc)) {
+                    TeleportResolution.Target(loc)
+                } else {
+                    TeleportResolution.Unavailable("Not connected to Second Life.")
+                }
+            },
+            onShowProfile = { id ->
+                profile.showProfile(id)
+                // O2: in docked mode the Profile panel is raised instead of
+                // selecting the (unshown) tab.
+                selectSessionPanel("profile")
+            },
+        )
         searchPanel = search
         val areaSearch = AreaSearchPanel(
             session,
@@ -6028,6 +6058,23 @@ class SessionWindow(
             currentRegion = { session.region.value?.name ?: "" },
             landmarksProvider = { runCatching { session.landmarks() }.getOrNull().orEmpty() },
             onStatus = { msg -> statusLabel.text = msg },
+            session = session,
+            dirClient = dirPlacesClient,
+            inventoryProvider = { session.inventory.value },
+            libraryRootIdProvider = {
+                val rawLib = loginResult.raw["inventory-lib-root"]
+                val idStr = when (rawLib) {
+                    is List<*> -> (rawLib.firstOrNull() as? Map<*, *>)?.get("folder_id")?.toString()
+                    is Map<*, *> -> rawLib["folder_id"]?.toString()
+                    else -> rawLib?.toString()
+                }
+                idStr?.let { runCatching { Uuid.parse(it) }.getOrNull() }
+            },
+            canMutateInventory = { rlvaAdapter.canOpenInventory() },
+            webViewStorage = webViewStorage,
+            gridKey = gridKey,
+            gridLabel = Grid.byKey(gridKey).label,
+            loginRaw = loginResult.raw,
         )
         teleportPanel = teleportPanelComp
         val inventoryGated = PcRlvaLockedPanelHost(
@@ -7772,6 +7819,7 @@ class SessionWindow(
         rlvaAdapter.clearAll()
         inventoryPanel?.stop()
         searchPanel?.stop()
+        dirPlacesClient.stop()
         profilePanel?.stop()
         areaSearchPanel?.stop()
         objectsPanelRef?.stop()
