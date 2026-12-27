@@ -1,6 +1,5 @@
 package app.linkpoint.pc
 
-import java.io.File
 import java.lang.ref.WeakReference
 import java.nio.file.Files
 import java.nio.file.Path
@@ -224,15 +223,7 @@ class PcGridWebViewStorageManager(
         fun isGridProfileName(name: String): Boolean =
             name.startsWith(PROFILE_PREFIX) && name.length > PROFILE_PREFIX.length
 
-        /** Default per-user WebView2 profiles root under `%LOCALAPPDATA%\Linkpoint\webview2` (or user.home fallback). */
-        fun defaultStorageRoot(): Path {
-            val localAppData = System.getenv("LOCALAPPDATA")?.takeIf { it.isNotBlank() }
-            val base = if (localAppData != null) {
-                File(localAppData, "Linkpoint")
-            } else {
-                File(System.getProperty("user.home", "."), ".linkpoint")
-            }
-            return File(base, "webview2").toPath()
-        }
+        /** Default per-user WebView2 profiles root under `[AppDataPaths.dataDir]/webview2`. */
+        fun defaultStorageRoot(): Path = AppDataPaths.file("webview2").toPath()
     }
 }

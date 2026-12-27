@@ -244,6 +244,7 @@ data class AppConfig(
     val parcelMediaVolume: Int = 80,
     val customMusicUrl: String = "",
     val sharedMediaEnabled: Boolean = true,
+    val allowPortableHostMediaFallback: Boolean = false,
     // Appearance (design §7, Android parity): the Ktheme colour pack +
     // layout pack keys, persisted under the same property names
     // Android's Prefs uses ("palette" / "layout"). Defaults match
@@ -678,6 +679,7 @@ data class AppConfig(
         p.setProperty("parcelMediaVolume", parcelMediaVolume.coerceIn(0, 100).toString())
         p.setProperty("customMusicUrl", customMusicUrl.trim())
         p.setProperty("sharedMediaEnabled", sharedMediaEnabled.toString())
+        p.setProperty("allowPortableHostMediaFallback", allowPortableHostMediaFallback.toString())
         p.setProperty("palette", paletteKey)
         p.setProperty("layout", layoutKey)
         p.setProperty("custom_theme_json", customThemeJson)
@@ -868,6 +870,7 @@ data class AppConfig(
             parcelMediaVolume = (p.getProperty("parcelMediaVolume", "80")?.toIntOrNull() ?: 80).coerceIn(0, 100),
             customMusicUrl = p.getProperty("customMusicUrl", "")?.trim() ?: "",
             sharedMediaEnabled = p.getProperty("sharedMediaEnabled", "true") != "false",
+            allowPortableHostMediaFallback = p.getProperty("allowPortableHostMediaFallback", "false") == "true",
             paletteKey = PcPalettes.byKey(p.getProperty("palette", "ink")).key,
             layoutKey = PcLayoutPacks.byKey(p.getProperty("layout", "polished")).key,
             customThemeJson = safeCustomThemeJson,

@@ -44,6 +44,8 @@ object PcMoreHubRouting {
         "inventory" -> "Inventory"
         "search" -> "Search"
         "profile" -> "Profile"
+        "recent_people" -> "Recent People"
+        "calendar" -> "Calendar"
         "area_search" -> "Area search"
         "blacklist" -> "Blacklist"
         "animation_override", "ao_client" -> "Animation Override"
@@ -244,6 +246,10 @@ class PcMoreHubPanel(
             PcMoreHubEntry(
                 "radar", "Nearby radar", "Residents around you in the region",
                 "more_item_radar", section,
+            ),
+            PcMoreHubEntry(
+                "recent_people", "Recent people", "Residents from local chat, IM & nearby radar",
+                "more_item_recent_people", section,
             ),
             PcMoreHubEntry(
                 "notices", "Group notices", "Recent notices across your groups",

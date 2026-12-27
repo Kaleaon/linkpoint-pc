@@ -7492,7 +7492,7 @@ object SelfTest {
             expandedButtons.firstOrNull { it.name == "more_action_diagnostics" }?.doClick()
             check(
                 "more hub: tile, reconciled CONTROLS/CALENDAR rows, and Viewer & System utility callbacks fire cleanly",
-                navigated == listOf("inventory", "settings", "groups") &&
+                navigated == listOf("inventory", "settings", "calendar") &&
                     updatesClicked == 1 &&
                     bugReportClicked == 1 &&
                     diagnosticsClicked == 1 &&
@@ -9216,6 +9216,7 @@ object SelfTest {
         runAlertEngineChecks()
         runAppConfigAsyncCacheChecks()
         runAvatarPanelsAndCameraConstraintsChecks()
+        runProfileEditingRecentPeopleCalendarChecks()
         runParcelAudioAndSharedMediaChecks()
         runPcParityDesktopAdapterChecks()
         runWave2ParityChecks()
@@ -9225,6 +9226,7 @@ object SelfTest {
         runSnapshotAndPostProcessChecks()
         runWorldAdminSuitesChecks()
         runParcelMusicAndMixerChecks()
+        runDesktopGroupAdminSuiteChecks()
         runLoginLayoutFormStateModalChecks()
 
         println("================================")
@@ -11315,6 +11317,7 @@ object SelfTest {
                 !LANGUAGE_HONEST_LINE.contains("stays in English"))
         runI18nCatalogAndLiveBindingChecks()
         runAvatarHealthChecks()
+        runPcAisClipboardLinksThumbnailsChecks()
         runAssetCacheWiringSelftests()
         runRenderOptimizationChecks()
         runSettingsBackupServiceChecks()
@@ -25432,7 +25435,7 @@ object SelfTest {
                     "3010", "3020", "3030", "3040",
                     "4020", "4030", "5010", "5020", "5030", "5040",
                 )
-                model.REGISTRY.size == 41 &&
+                model.REGISTRY.size == 43 &&
                     model.REGISTRY.filter { it.code != null }
                         .map { it.code!! }.sorted() == codes.sorted() &&
                     model.REGISTRY.filter { it.bridgeExtra }.all { it.code == null } &&
@@ -26936,11 +26939,11 @@ object SelfTest {
                 noticesPanelLines(listOf("Group A — Hello")).let {
                     it.first() == "NOTICES · 2040" && it.any { s -> s.contains("Hello") }
                 })
-        o4("registry resolution: asset_upload/chat_logs/ao_client/quick_prefs/snapshot/body_shape/animation_explorer/gestures/avatar_health are registered (41 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
+        o4("registry resolution: asset_upload/chat_logs/ao_client/quick_prefs/snapshot/body_shape/animation_explorer/gestures/avatar_health/recent_people/calendar are registered (43 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
             run {
                 val m = app.linkpoint.pc.layout.LpLayoutModel
-                m.REGISTRY.size == 41 && m.def("asset_upload") != null &&
-                    listOf("chat_logs", "ao_client", "quick_prefs", "snapshot", "body_shape", "animation_explorer", "gestures", "avatar_health").all { id ->
+                m.REGISTRY.size == 43 && m.def("asset_upload") != null &&
+                    listOf("chat_logs", "ao_client", "quick_prefs", "snapshot", "body_shape", "animation_explorer", "gestures", "avatar_health", "recent_people", "calendar").all { id ->
                         val d = m.def(id)
                         d != null && d.bridgeExtra && d.code == null &&
                             d.defaultSlot == app.linkpoint.pc.layout.LpDockSlot.FLOATING &&
@@ -27124,7 +27127,12 @@ object SelfTest {
                     ))
                     val chatRejected = !Updater.extractZip(chatHistoryZip, staging) && !staging.exists()
 
-                    cleanOk && siblingRejected && backslashRejected && stateRejected && chatRejected
+                    val webviewZip = makeZip("webview2-violation.zip", listOf(
+                        "webview2/grid_agni/Cookies" to "wiped",
+                    ))
+                    val webviewRejected = !Updater.extractZip(webviewZip, staging) && !staging.exists()
+
+                    cleanOk && siblingRejected && backslashRejected && stateRejected && chatRejected && webviewRejected
                 } finally { base.deleteRecursively() }
             })
         o6("pre-window rollback predicate: true only when both pending-update record and update-rollback/ directory exist",
@@ -27332,6 +27340,7 @@ object SelfTest {
                             app.linkpoint.pc.layout.swing.PcDockedSessionWindow.LAYOUT_FILE,
                             AppDataPaths.file("chat_logs"),
                             AppDataPaths.file("transaction_logs"),
+                            PcGridWebViewStorageManager.defaultStorageRoot().toFile(),
                             PcAssetCacheManager.fromConfig(AppConfig()).rootDir(),
                             ControllerMappingsStore.settingsFile("agni", "Alice Resident"),
                             AccessibilityStore.settingsFile("agni", "Alice Resident"),
@@ -32254,7 +32263,7 @@ object SelfTest {
             "parcel", "outfits", "offline_grid", "grid_console",
         )
         sc("shared panel catalog completeness, AO placement under Avatar, and viewer-mode gating",
-            allCatalog.size == 42 &&
+            allCatalog.size == 44 &&
                 allCatalog.map { it.id }.distinct().size == allCatalog.size &&
                 LpLayoutModel.catalogEntry("animation_override")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("ao_client")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
@@ -32262,13 +32271,15 @@ object SelfTest {
                 LpLayoutModel.catalogEntry("body_shape")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("animation_explorer")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("gestures")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                LpLayoutModel.catalogEntry("recent_people")?.category == app.linkpoint.pc.layout.LpPanelCategory.PEOPLE &&
+                LpLayoutModel.catalogEntry("calendar")?.category == app.linkpoint.pc.layout.LpPanelCategory.WORLD &&
                 LpLayoutModel.catalogEntry("chat_logs")?.category == app.linkpoint.pc.layout.LpPanelCategory.COMMUNICATION &&
                 LpLayoutModel.catalogEntry("snapshot")?.category == app.linkpoint.pc.layout.LpPanelCategory.WORLD &&
                 o4Ids.all { LpLayoutModel.catalogEntry(it) != null } &&
-                extCatalog.size == 42 &&
-                listOf("chat.im", "friends", "groups", "snapshot", "avatar_health").all { id -> simplifiedCatalog.any { it.id == id } } &&
+                extCatalog.size == 44 &&
+                listOf("chat.im", "friends", "groups", "snapshot", "avatar_health", "recent_people", "calendar").all { id -> simplifiedCatalog.any { it.id == id } } &&
                 simplifiedCatalog.none { it.id in SIMPLIFIED_HIDDEN_PANEL_IDS } &&
-                simplifiedCatalog.size == 42 - SIMPLIFIED_HIDDEN_PANEL_IDS.size)
+                simplifiedCatalog.size == 44 - SIMPLIFIED_HIDDEN_PANEL_IDS.size)
 
         // S-2: PcCategorizedTabs enforces SCROLL_TAB_LAYOUT on outer tabs and all 6 sub-panes,
         // and selects panels/categories cleanly.
@@ -32291,7 +32302,7 @@ object SelfTest {
                     }
                 val selectedAo = catTabs.selectPanel("ao_client") &&
                     outer.getTitleAt(outer.selectedIndex) == "Avatar"
-                outerScroll && sixCats && allSubScroll && selectedTp && selectedAo && catTabs.panelCount() == 42
+                outerScroll && sixCats && allSubScroll && selectedTp && selectedAo && catTabs.panelCount() == 44
             })
 
         // S-3: Docked window supports Chat Logs (open/dock/float/close), SCROLL_TAB_LAYOUT on
@@ -34257,6 +34268,7 @@ object SelfTest {
                 parcelMediaVolume = 45,
                 customMusicUrl = "https://radio.example.com/jazz.pls",
                 sharedMediaEnabled = false,
+                allowPortableHostMediaFallback = true,
             )
             orig.save(cfgFile, async = false)
             AppConfig.invalidateCache(cfgFile)
@@ -34265,12 +34277,168 @@ object SelfTest {
                 !loaded.parcelMusicEnabled && loaded.parcelMusicVolume == 62 &&
                     !loaded.parcelMediaEnabled && loaded.parcelMediaVolume == 45 &&
                     loaded.customMusicUrl == "https://radio.example.com/jazz.pls" &&
-                    !loaded.sharedMediaEnabled)
+                    !loaded.sharedMediaEnabled &&
+                    loaded.allowPortableHostMediaFallback)
         } finally {
             cfgFile.delete()
         }
 
-        // 9. Shared libvlc instance ref-counting, single-threaded media executor, WebView2 probe cache, and CoTaskMemFree cleanup
+        // 9. Portable WebView2 storage isolation via AppDataPaths (withDataDirOverride, --portable, -Dlinkpoint.data.dir, migration)
+        val tmpPortableBase = java.nio.file.Files.createTempDirectory("linkpoint-portable-media-test").toFile()
+        try {
+            val overrideDir = java.io.File(tmpPortableBase, "override-data").also { it.mkdirs() }
+            val overrideRoot = AppDataPaths.withDataDirOverride(overrideDir) {
+                PcGridWebViewStorageManager.defaultStorageRoot()
+            }
+            check("webview2 portable: defaultStorageRoot honors AppDataPaths.withDataDirOverride",
+                overrideRoot.toFile().canonicalFile == java.io.File(overrideDir, "webview2").canonicalFile)
+
+            // Verify --portable routes defaultStorageRoot() to <installDir>/data/webview2 without touching host profile dirs
+            val portableRoot = AppDataPaths.withDataDirOverride(null) {
+                val prevDataProp = System.getProperty(AppDataPaths.DATA_DIR_PROP)
+                try {
+                    System.clearProperty(AppDataPaths.DATA_DIR_PROP)
+                    AppDataPaths.configure(arrayOf(AppDataPaths.PORTABLE_ARG))
+                    PcGridWebViewStorageManager.defaultStorageRoot()
+                } finally {
+                    if (prevDataProp != null) System.setProperty(AppDataPaths.DATA_DIR_PROP, prevDataProp)
+                }
+            }
+            check("webview2 portable: defaultStorageRoot honors --portable under installDir/data/webview2",
+                portableRoot.toFile().canonicalFile ==
+                    java.io.File(AppDataPaths.installDir(), "${AppDataPaths.DATA_SUBDIR_NAME}/webview2").canonicalFile)
+
+            // Verify -Dlinkpoint.data.dir override
+            val propDir = java.io.File(tmpPortableBase, "prop-data").also { it.mkdirs() }
+            val propRoot = AppDataPaths.withDataDirOverride(null) {
+                val prevDataProp = System.getProperty(AppDataPaths.DATA_DIR_PROP)
+                try {
+                    System.setProperty(AppDataPaths.DATA_DIR_PROP, propDir.absolutePath)
+                    PcGridWebViewStorageManager.defaultStorageRoot()
+                } finally {
+                    if (prevDataProp != null) System.setProperty(AppDataPaths.DATA_DIR_PROP, prevDataProp)
+                    else System.clearProperty(AppDataPaths.DATA_DIR_PROP)
+                }
+            }
+            check("webview2 portable: defaultStorageRoot honors -Dlinkpoint.data.dir",
+                propRoot.toFile().canonicalFile == java.io.File(propDir, "webview2").canonicalFile)
+
+            // Verify AppDataMigration includes webview2 directory
+            val migSrc = java.io.File(tmpPortableBase, "mig-src").also { it.mkdirs() }
+            val migDst = java.io.File(tmpPortableBase, "mig-dst")
+            val srcCookie = java.io.File(migSrc, "webview2/grid_agni/Cookies")
+            srcCookie.parentFile.mkdirs()
+            srcCookie.writeText("agni-session")
+            val migRes = AppDataMigration.migrateIfNeeded(legacyDir = migSrc, targetDir = migDst)
+            check("webview2 migration: AppDataMigration recognizes and copies webview2/grid_* profiles",
+                AppDataMigration.isLegacyUserStateEntry("webview2", isDirectory = true) &&
+                    migRes.status == AppDataMigration.Status.MIGRATED &&
+                    java.io.File(migDst, "webview2/grid_agni/Cookies").readText() == "agni-session")
+
+            // 10. LibVlcRuntime install-root priority and portable host-probe gating
+            val fakeInstall = java.io.File(tmpPortableBase, "install-root").also { it.mkdirs() }
+            val hostEnv = mapOf(
+                "VLC_PLUGIN_PATH" to java.io.File(tmpPortableBase, "host-vlc/plugins").path,
+                "ProgramFiles" to "C:\\Program Files",
+                "ProgramFiles(x86)" to "C:\\Program Files (x86)",
+            )
+            val portableWinDirs = LibVlcRuntime.candidateInstallDirs(
+                installDir = fakeInstall,
+                isWindows = true,
+                portable = true,
+                allowHostFallback = false,
+                env = hostEnv,
+            )
+            val portableLinuxDirs = LibVlcRuntime.candidateInstallDirs(
+                installDir = fakeInstall,
+                isWindows = false,
+                portable = true,
+                allowHostFallback = false,
+                env = hostEnv,
+            )
+            val optInWinDirs = LibVlcRuntime.candidateInstallDirs(
+                installDir = fakeInstall,
+                isWindows = true,
+                portable = true,
+                allowHostFallback = true,
+                env = hostEnv,
+            )
+            check("libvlc portable: prioritizes installDir/app/vlc and skips host OS paths in portable mode unless opted in",
+                portableWinDirs.firstOrNull() == java.io.File(fakeInstall, "app/vlc") &&
+                    portableWinDirs.none { it.path.contains("VideoLAN") || it.path.contains("host-vlc") } &&
+                    portableLinuxDirs.none { it.path.startsWith("/usr/lib") } &&
+                    optInWinDirs.firstOrNull() == java.io.File(fakeInstall, "app/vlc") &&
+                    optInWinDirs.any { it.path.contains("VideoLAN") })
+
+            // 11. WebView2Runtime install-root loader priority, app-local Fixed Version detection, and portable Evergreen gating
+            val fakeLoaderDir = java.io.File(fakeInstall, "app").also { it.mkdirs() }
+            val fakeFixedDir = java.io.File(fakeInstall, "app/webview2").also { it.mkdirs() }
+            val loaderSearchOrder = WebView2Runtime.candidateLoaderDirs(fakeInstall)
+            val probedFolders = mutableListOf<String?>()
+            val fakeLoader = object : WebView2LoaderNative {
+                override fun GetAvailableCoreWebView2BrowserVersionString(
+                    browserExecutableFolder: com.sun.jna.WString?,
+                    versionInfo: com.sun.jna.ptr.PointerByReference,
+                ): Int {
+                    val folderStr = browserExecutableFolder?.toString()
+                    probedFolders += folderStr
+                    return if (folderStr == fakeFixedDir.absolutePath) {
+                        versionInfo.value = com.sun.jna.Pointer.createConstant(1L)
+                        0
+                    } else if (folderStr == null) {
+                        versionInfo.value = com.sun.jna.Pointer.createConstant(2L)
+                        0
+                    } else {
+                        -1
+                    }
+                }
+            }
+            val fixedProbe = WebView2Runtime.probeInternal(
+                installDir = fakeInstall,
+                isWindows = true,
+                portable = true,
+                allowHostFallback = false,
+                loaderProvider = { fakeLoader },
+                versionReader = { ptr -> if (com.sun.jna.Pointer.nativeValue(ptr) == 1L) "131.0.2903.40" else "130.0.0.0" },
+                freeTaskMem = {},
+            )
+            // Remove app/webview2 to test portable fallback without Evergreen probe
+            fakeFixedDir.deleteRecursively()
+            probedFolders.clear()
+            val portableNoFixed = WebView2Runtime.probeInternal(
+                installDir = fakeInstall,
+                isWindows = true,
+                portable = true,
+                allowHostFallback = false,
+                loaderProvider = { fakeLoader },
+                versionReader = { "130.0.0.0" },
+                freeTaskMem = {},
+            )
+            val portableOptIn = WebView2Runtime.probeInternal(
+                installDir = fakeInstall,
+                isWindows = true,
+                portable = true,
+                allowHostFallback = true,
+                loaderProvider = { fakeLoader },
+                versionReader = { "130.0.0.0" },
+                freeTaskMem = {},
+            )
+            check("webview2 runtime: detects app/webview2 Fixed Version first and gates host Evergreen in portable mode",
+                loaderSearchOrder.firstOrNull() == fakeLoaderDir &&
+                    fixedProbe.available &&
+                    fixedProbe.version == "131.0.2903.40" &&
+                    fixedProbe.browserExecutableFolder == fakeFixedDir.absolutePath &&
+                    !portableNoFixed.available &&
+                    portableNoFixed.message.contains("Open in Browser") &&
+                    probedFolders.size == 1 &&
+                    probedFolders.single() == null &&
+                    portableOptIn.available &&
+                    portableOptIn.version == "130.0.0.0")
+        } finally {
+            tmpPortableBase.deleteRecursively()
+        }
+
+        // 12. Shared libvlc instance ref-counting, single-threaded media executor, WebView2 probe cache, and CoTaskMemFree cleanup
         runLibVlcAndWebView2RuntimeChecks()
     }
 
@@ -35060,6 +35228,173 @@ object SelfTest {
             AppConfig.flush()
             dir.deleteRecursively()
         }
+    }
+
+    /** Offline checks for the desktop group admin, live roster moderation,
+     *  land/accounting, Contact Sets, abuse reporting, and social sort/filter suite. */
+    private fun runDesktopGroupAdminSuiteChecks() {
+        val selfId = Uuid.fromString("11111111-1111-1111-1111-111111111111")
+        val groupId = Uuid.fromString("22222222-2222-2222-2222-222222222222")
+        val ownerRoleId = Uuid.fromString("33333333-3333-3333-3333-333333333333")
+        val customRoleId = Uuid.fromString("44444444-4444-4444-4444-444444444444")
+        val aliceId = Uuid.fromString("55555555-5555-5555-5555-555555555555")
+        val bobId = Uuid.fromString("66666666-6666-6666-6666-666666666666")
+
+        // 1. Group admin logic: 12 editable abilities, Everyone/Owners protection, accounting gate, tier math.
+        check(
+            "group-admin: exposes all 12 editable GroupPowers abilities and toggles bits cleanly",
+            PcGroupAdminLogic.EDITABLE_ABILITIES.size == 12 && run {
+                var mask = 0L
+                for (ab in PcGroupAdminLogic.EDITABLE_ABILITIES) {
+                    mask = PcGroupAdminLogic.toggleAbility(mask, ab.mask, true)
+                }
+                val fullCount = PcGroupAdminLogic.countEditableAbilities(mask)
+                val cleared = PcGroupAdminLogic.toggleAbility(mask, GroupPowers.MEMBER_EJECT, false)
+                fullCount == 12 && PcGroupAdminLogic.countEditableAbilities(cleared) == 11
+            },
+        )
+        check(
+            "group-admin: protects Everyone (Uuid.ZERO) and Owners roles from deletion even with ALL_POWERS",
+            PcGroupAdminLogic.isProtectedRole(Uuid.ZERO, ownerRoleId) &&
+                PcGroupAdminLogic.isProtectedRole(ownerRoleId, ownerRoleId) &&
+                !PcGroupAdminLogic.isProtectedRole(customRoleId, ownerRoleId) &&
+                !PcGroupAdminLogic.canDeleteRole(Uuid.ZERO, ownerRoleId, GroupPowers.ALL_POWERS) &&
+                !PcGroupAdminLogic.canDeleteRole(ownerRoleId, ownerRoleId, GroupPowers.ALL_POWERS) &&
+                PcGroupAdminLogic.canDeleteRole(customRoleId, ownerRoleId, GroupPowers.ROLE_DELETE) &&
+                !PcGroupAdminLogic.canDeleteRole(customRoleId, ownerRoleId, GroupPowers.NONE),
+        )
+        check(
+            "group-admin: gates L$ accounting strictly on GP_ACCOUNTING_ACCOUNTABLE",
+            PcGroupAdminLogic.canViewGroupAccounting(GroupInfo(groupId, "G", true, powers = GroupPowers.GP_ACCOUNTING_ACCOUNTABLE)) &&
+                !PcGroupAdminLogic.canViewGroupAccounting(GroupInfo(groupId, "G", true, powers = GroupPowers.SESSION_MODERATE)) &&
+                !PcGroupAdminLogic.canViewGroupAccounting(null as GroupInfo?),
+        )
+        check(
+            "group-admin: validates tier contribution and computes available land",
+            PcGroupAdminLogic.validateTierContribution("512", 1024) == (GroupContributionValidation.VALID to 512) &&
+                PcGroupAdminLogic.validateTierContribution("-10", 1024).first == GroupContributionValidation.NEGATIVE &&
+                PcGroupAdminLogic.validateTierContribution("2048", 1024).first == GroupContributionValidation.EXCEEDS_AVAILABLE &&
+                PcGroupAdminLogic.validateTierContribution("abc", 1024).first == GroupContributionValidation.INVALID_NUMBER &&
+                PcGroupAdminLogic.availableGroupLandSqm(2048, 1536) == 512,
+        )
+        check(
+            "group-admin: banListStatusMessage reports OpenSim missing GroupBanList capability clearly",
+            PcGroupAdminLogic.banListStatusMessage(GroupBanListState(groupId, capAvailable = false))
+                .contains("GroupBanList", ignoreCase = true),
+        )
+
+        // 2. Live group chat roster moderation logic: filters, hidden non-mod menu, self-mute block, OpenSim cap message.
+        val pSelf = GroupSessionParticipant(selfId, "Me", isModerator = true)
+        val pMod = GroupSessionParticipant(aliceId, "Alice", isModerator = true, isTextMuted = false, isVoiceMuted = false)
+        val pMuted = GroupSessionParticipant(bobId, "Bob", isModerator = false, isTextMuted = true, isVoiceMuted = false)
+        val roster = listOf(pSelf, pMod, pMuted)
+        check(
+            "group-roster: filters ALL, MODERATORS, MUTED, and search query deterministically",
+            PcGroupRosterLogic.filterParticipants(roster, PcGroupRosterFilter.ALL).size == 3 &&
+                PcGroupRosterLogic.filterParticipants(roster, PcGroupRosterFilter.MODERATORS).map { it.agentId }.toSet() == setOf(selfId, aliceId) &&
+                PcGroupRosterLogic.filterParticipants(roster, PcGroupRosterFilter.MUTED).map { it.agentId } == listOf(bobId) &&
+                PcGroupRosterLogic.filterParticipants(roster, PcGroupRosterFilter.ALL, "bob").map { it.agentId } == listOf(bobId),
+        )
+        check(
+            "group-roster: hides moderation menu for non-moderators and blocks self-muting",
+            PcGroupRosterLogic.buildModerationMenuItems(pMuted, selfId, isLocalModerator = false).isEmpty() &&
+                PcGroupRosterLogic.buildModerationMenuItems(pSelf, selfId, isLocalModerator = true).isEmpty() &&
+                PcGroupRosterLogic.buildModerationMenuItems(pMuted, selfId, isLocalModerator = true).isNotEmpty(),
+        )
+        check(
+            "group-roster: reports OpenSim missing ChatSessionRequest capability clearly",
+            PcGroupRosterLogic.muteStatusLine("Bob", muteText = true, muteVoice = false, ok = false, capAvailable = false)
+                .contains("ChatSessionRequest", ignoreCase = true),
+        )
+
+        // 3. Groups, Notices, and Radar sort/filter helpers + unread tracker.
+        val unread = PcGroupUnreadTracker()
+        unread.recordChatMessage(groupId, isSelectedGroup = false)
+        unread.recordNotice(groupId, isSelectedGroup = false)
+        unread.recordChatMessage(aliceId, isSelectedGroup = true)
+        check(
+            "social-sort: PcGroupUnreadTracker tracks per-group chat + notice counts and clears on select",
+            unread.totalUnread(groupId) == 2 && unread.totalUnread(aliceId) == 0 && run {
+                unread.markGroupRead(groupId)
+                unread.totalUnread(groupId) == 0
+            },
+        )
+        val gA = GroupInfo(groupId, "Alpha", true, contribution = 128)
+        val gZ = GroupInfo(aliceId, "Zeta", true, contribution = 512)
+        check(
+            "social-sort: filterAndSortGroups handles NAME_ASC, NAME_DESC, UNREAD_FIRST, CONTRIBUTION_DESC, and search",
+            PcSocialSortFilter.filterAndSortGroups(listOf(gZ, gA), "", PcGroupListSortMode.NAME_ASC).map { it.name } == listOf("Alpha", "Zeta") &&
+                PcSocialSortFilter.filterAndSortGroups(listOf(gZ, gA), "", PcGroupListSortMode.CONTRIBUTION_DESC).map { it.name } == listOf("Zeta", "Alpha") &&
+                PcSocialSortFilter.filterAndSortGroups(listOf(gZ, gA), "", PcGroupListSortMode.UNREAD_FIRST, mapOf(gZ.id to 3)).first().id == gZ.id &&
+                PcSocialSortFilter.filterAndSortGroups(listOf(gZ, gA), "alp", PcGroupListSortMode.NAME_ASC).size == 1,
+        )
+        val n1 = GroupNoticeSummary(groupId, 100L, "Alice", "Welcome", hasAttachment = false, assetType = 0)
+        val n2 = GroupNoticeSummary(aliceId, 200L, "Bob", "Free Gift", hasAttachment = true, assetType = 0)
+        check(
+            "social-sort: filterAndSortNoticeEntries handles attachmentsOnly, search, and sort modes",
+            PcSocialSortFilter.filterAndSortNoticeEntries(listOf(n1, n2), "", attachmentsOnly = true, PcGroupNoticeSortMode.NEWEST_FIRST).map { it.id } == listOf(aliceId) &&
+                PcSocialSortFilter.filterAndSortNoticeEntries(listOf(n1, n2), "", attachmentsOnly = false, PcGroupNoticeSortMode.OLDEST_FIRST).first().id == groupId &&
+                PcSocialSortFilter.filterAndSortNoticeEntries(listOf(n1, n2), "gift", attachmentsOnly = false, PcGroupNoticeSortMode.SUBJECT_ASC).size == 1,
+        )
+        val rNear = PcRadarEntry(aliceId, "Alice", 12f, isFriend = true)
+        val rFar = PcRadarEntry(bobId, "Bob", 85f, isFriend = false)
+        check(
+            "social-sort: filterAndSortRadar handles FRIENDS_ONLY, WITHIN_20M, and DISTANCE_DESC",
+            PcSocialSortFilter.filterAndSortRadar(listOf(rFar, rNear), "", PcRadarAvatarFilter.FRIENDS_ONLY, PcRadarAvatarSort.DISTANCE_ASC).map { it.id } == listOf(aliceId) &&
+                PcSocialSortFilter.filterAndSortRadar(listOf(rFar, rNear), "", PcRadarAvatarFilter.WITHIN_20M, PcRadarAvatarSort.DISTANCE_ASC).map { it.id } == listOf(aliceId) &&
+                PcSocialSortFilter.filterAndSortRadar(listOf(rFar, rNear), "", PcRadarAvatarFilter.ALL, PcRadarAvatarSort.DISTANCE_DESC).first().id == bobId,
+        )
+
+        // 4. Abuse report validation & OpenSim fallback.
+        check(
+            "abuse-report: requires explicit category and non-blank summary before submit",
+            !PcAbuseReportLogic.canSubmit(null, "Spam") &&
+                !PcAbuseReportLogic.canSubmit(AbuseReportCategory.OTHER, "   ") &&
+                PcAbuseReportLogic.canSubmit(AbuseReportCategory.HARASSMENT_VERBAL_ABUSE, "Harassment in chat") &&
+                PcAbuseReportLogic.screenshotCapabilityNotice(false).contains("UDP UserReport", ignoreCase = true),
+        )
+
+        // 5. Contact Sets atomic persistence + resolution.
+        val csDir = java.nio.file.Files.createTempDirectory("lp-contact-sets-test").toFile()
+        try {
+            var csState = ContactSetState.EMPTY
+            csState = ContactSets.createSet(
+                csState, "VIP", ContactSets.PALETTE_COLORS[2],
+                notifyPresence = false, id = "vip-1", now = 1000L,
+            )
+            csState = ContactSets.addMember(csState, "vip-1", aliceId, now = 2000L)
+            csState = ContactSets.setAlias(csState, aliceId, "Ali")
+            val savedOk = PcContactSetsStore.save("agni_tester", csState, csDir)
+            val reloaded = PcContactSetsStore.load("agni_tester", csDir)
+            val resOk = ContactSets.resolve(reloaded, aliceId, isBlocked = false)
+            val resBlocked = ContactSets.resolve(reloaded, aliceId, isBlocked = true)
+            check(
+                "contact-sets: atomic save/load round-trips sets & aliases and suppresses color when blocked",
+                savedOk && reloaded.sets.size == 1 &&
+                    resOk.alias == "Ali" &&
+                    resOk.colorArgb == ContactSets.PALETTE_COLORS[2] &&
+                    !resOk.shouldNotifyPresence &&
+                    resBlocked.colorArgb == null,
+            )
+        } finally {
+            csDir.deleteRecursively()
+        }
+
+        // 6. Wire builders smoke check.
+        check(
+            "group-wire: desktop builders emit expected SL message IDs",
+            PcGroupWire.groupRoleMembersRequest(selfId, selfId, groupId, aliceId).id == PcGroupWire.GroupRoleMembersRequest &&
+                PcGroupWire.placesQuery(selfId, selfId, aliceId, queryFlags = PcGroupWire.DFQ_GROUP_OWNED).id == PcGroupWire.PlacesQuery &&
+                PcGroupWire.setGroupContribution(selfId, selfId, groupId, 256).id == PcGroupWire.SetGroupContribution &&
+                PcGroupWire.groupAccountSummaryRequest(selfId, selfId, groupId, aliceId, 7, 0).id == PcGroupWire.GroupAccountSummaryRequest &&
+                PcGroupWire.groupAccountDetailsRequest(selfId, selfId, groupId, aliceId, 7, 0).id == PcGroupWire.GroupAccountDetailsRequest &&
+                PcGroupWire.groupAccountTransactionsRequest(selfId, selfId, groupId, aliceId, 7, 0).id == PcGroupWire.GroupAccountTransactionsRequest &&
+                PcGroupWire.userReport(
+                    selfId, selfId, AbuseReportConstants.COMPLAINT_REPORT, AbuseReportCategory.OTHER.id,
+                    Vec3(128f, 128f, 25f), 0, Uuid.ZERO, Uuid.ZERO, aliceId, "Sandbox", groupId,
+                    "Summary", "Details", "Linkpoint",
+                ).id == PcGroupWire.UserReport,
+        )
     }
 
     /** Verify shared 3D object selection model, context-menu/panel action
@@ -35929,7 +36264,7 @@ object SelfTest {
                 PcMoreScreen.entries.all { it.panelId in catalogIds } &&
                 PcMoreScreen.GESTURES.panelId == "gestures" &&
                 PcMoreScreen.CONTROLS.panelId == "settings" &&
-                PcMoreScreen.CALENDAR.panelId == "groups" &&
+                PcMoreScreen.CALENDAR.panelId == "calendar" &&
                 PcMoreScreen.DEVELOPER_SETTINGS.panelId == "diagnostics",
         )
 
@@ -36682,25 +37017,15 @@ object SelfTest {
                 description: String,
                 targetFolderId: java.util.UUID?,
                 nextOwnerMask: Int,
-            ): java.util.UUID = uploadedUuid
-            override suspend fun uploadTexture(name: String, imageBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = uploadedUuid
-            override suspend fun uploadMeshModel(name: String, llMeshBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = uploadedUuid
-            override suspend fun uploadSoundAsset(name: String, wavBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = uploadedUuid
-            override suspend fun uploadAnimationAsset(name: String, animBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = uploadedUuid
-            override suspend fun uploadMaterialAsset(name: String, gltfMaterialBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = uploadedUuid
-            override suspend fun uploadScriptAsset(name: String, scriptBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = uploadedUuid
-            override suspend fun uploadNotecardAsset(
-                name: String,
-                notecardBytes: ByteArray,
-                description: String,
-                targetFolderId: java.util.UUID?,
-                nextOwnerMask: Int,
             ): java.util.UUID {
-                uploadCalls++
-                lastUploadName = name
-                lastUploadBytes = notecardBytes
-                lastUploadFolder = targetFolderId
-                return uploadBehavior()
+                if (spec == PcNewFileAgentInventoryProtocol.VERB_NOTECARD) {
+                    uploadCalls++
+                    lastUploadName = name
+                    lastUploadBytes = payloadBytes
+                    lastUploadFolder = targetFolderId
+                    return uploadBehavior()
+                }
+                return uploadedUuid
             }
         }
 
@@ -38127,6 +38452,232 @@ object SelfTest {
     }
 
     /**
+     * Headless verification for inline profile editing (5-tab ProfilePanel + SL UDP
+     * mutation codecs), dockable Recent People tracker/codec/store/panel, and dockable
+     * Calendar panel (.ics export, reminders, grid-scope guard, and More hub routing).
+     */
+    private fun runProfileEditingRecentPeopleCalendarChecks() {
+        val agentId = Uuid.random()
+        val sessionId = Uuid.random()
+        val pickId = Uuid.random()
+        val classifiedId = Uuid.random()
+        val snapId = Uuid.random()
+        val bomSentinel = PcProfileWire.BOM_SENTINEL_UUIDS.first()
+
+        // 1. Profile/Pick/Classified wire codecs, BoM sentinel masking, and form validators
+        val propPacket = PcProfileWire.buildAvatarPropertiesUpdate(
+            agentId = agentId,
+            sessionId = sessionId,
+            imageId = bomSentinel,
+            flImageId = snapId,
+            aboutText = "Hello SL!",
+            flAboutText = "First life",
+            allowPublish = true,
+            maturePublish = false,
+            profileUrl = "https://example.org",
+        )
+        val pickPacket = PcProfileWire.buildPickInfoUpdate(
+            agentId = agentId,
+            sessionId = sessionId,
+            pickId = pickId,
+            topPick = false,
+            parcelId = Uuid.ZERO,
+            name = "My Favorite Sim",
+            desc = "Great hangout",
+            snapshotId = snapId,
+            posGlobal = app.linkpoint.core.profile.Vec3d(256000.0, 256000.0, 25.0),
+            sortOrder = 0,
+            enabled = true,
+        )
+        val pickDelPacket = PcProfileWire.buildPickDelete(agentId, sessionId, pickId)
+        val clsPacket = PcProfileWire.buildClassifiedInfoUpdate(
+            agentId = agentId,
+            sessionId = sessionId,
+            classifiedId = classifiedId,
+            category = PcClassifiedCategory.SHOPPING.code,
+            name = "Mainstore",
+            desc = "Open daily",
+            parcelId = Uuid.ZERO,
+            parentEstate = 1L,
+            snapshotId = snapId,
+            posGlobal = app.linkpoint.core.profile.Vec3d(256100.0, 256200.0, 30.0),
+            classifiedFlags = PcClassifiedFlags.ENABLED or PcClassifiedFlags.AUTO_RENEW,
+            priceForListing = 50,
+        )
+        val clsDelPacket = PcProfileWire.buildClassifiedDelete(agentId, sessionId, classifiedId)
+        val truncOk = PcProfileWire.truncateUtf8("é".repeat(200), 254).encodeToByteArray().size <= 254
+        check("profile mutations: wire packets, BoM masking, UTF-8 truncation, and form validation",
+            propPacket.id == PcProfileWire.MSG_AVATAR_PROPERTIES_UPDATE && propPacket.body.isNotEmpty() &&
+                pickPacket.id == PcProfileWire.MSG_PICK_INFO_UPDATE && pickPacket.body.isNotEmpty() &&
+                pickDelPacket.id == PcProfileWire.MSG_PICK_DELETE && pickDelPacket.body.size == 64 &&
+                clsPacket.id == PcProfileWire.MSG_CLASSIFIED_INFO_UPDATE && clsPacket.body.isNotEmpty() &&
+                clsDelPacket.id == PcProfileWire.MSG_CLASSIFIED_DELETE && clsDelPacket.body.size == 48 &&
+                PcProfileWire.maskPortraitUuid(bomSentinel) == null &&
+                PcProfileWire.maskPortraitUuid(Uuid.ZERO) == null &&
+                PcProfileWire.maskPortraitUuid(snapId) == snapId &&
+                PcProfileFormValidator.parseOptionalUuid("") == Uuid.ZERO &&
+                PcProfileFormValidator.parseOptionalUuid("not-a-uuid") == null &&
+                PcProfileFormValidator.parseOptionalUuid(bomSentinel.toString()) == Uuid.ZERO &&
+                PcProfileFormValidator.parseOptionalUuid(snapId.toString()) == snapId &&
+                PcProfileFormValidator.parseListingFee("") == 0 &&
+                PcProfileFormValidator.parseListingFee("250") == 250 &&
+                PcProfileFormValidator.parseListingFee("-5") == null &&
+                PcProfileFormValidator.parseListingFee("abc") == null &&
+                truncOk)
+
+        // 2. ProfilePanel five-tab structure
+        val stubHttp = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                throw UnsupportedOperationException("selftest stub — no network")
+            override suspend fun post(
+                url: String,
+                body: ByteArray,
+                contentType: String,
+                headers: Map<String, String>,
+                timeoutMs: Int,
+            ): HttpResponse = throw UnsupportedOperationException("selftest stub — no network")
+        }
+        val profScope = CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        val dummySession = ViewerSession(stubHttp, profScope)
+        val profPanel = ProfilePanel(dummySession)
+        val tabTitles = profPanel.tabTitles()
+        profPanel.stop()
+        profScope.cancel()
+        check("ProfilePanel: exposes 5 tabs (About, Groups, Picks, Classifieds, Notes)",
+            tabTitles == listOf("About", "Groups", "Picks", "Classifieds", "Notes") &&
+                !profPanel.isOwnProfileLoaded() && !profPanel.hasUnsavedChanges())
+
+        // 3. RecentPeopleTracker (200-entry cap, chat/IM/nearby/leave streams, filter/sort, codec & AtomicFiles)
+        val selfId = Uuid.random()
+        val alice = Uuid.random()
+        val bob = Uuid.random()
+        val carol = Uuid.random()
+        val tracker = RecentPeopleTracker(maxEntries = 200)
+        tracker.onChatSnapshot(
+            chatEntries = listOf(
+                ChatEntry(1L, ChatKind.LOCAL, alice, "Alice Resident", "hi", timestampMs = 1_000L),
+                ChatEntry(2L, ChatKind.IM, bob, "Bob Resident", "ping", timestampMs = 2_000L),
+                ChatEntry(3L, ChatKind.LOCAL, selfId, "Self", "ignored", timestampMs = 3_000L),
+            ),
+            selfId = selfId,
+            regionName = "Sandbox",
+        )
+        tracker.onNearbySnapshot(
+            nearby = listOf(
+                NearbyAvatar(carol, "Carol Resident", 128, 128, 25, 10.0),
+                NearbyAvatar(selfId, "Self", 128, 128, 25, 0.0),
+            ),
+            selfId = selfId,
+            regionName = "Sandbox",
+            nowMs = 4_000L,
+        )
+        // Carol leaves radar -> recorded as REGION_LEAVE
+        tracker.onNearbySnapshot(
+            nearby = emptyList(),
+            selfId = selfId,
+            regionName = "Sandbox",
+            nowMs = 5_000L,
+        )
+        val allRecent = tracker.snapshot()
+        val onlyChat = tracker.filterAndSort(RecentPeopleFilter.CHAT, "", RecentPeopleSort.RECENCY)
+        val onlyIm = tracker.filterAndSort(RecentPeopleFilter.IM, "", RecentPeopleSort.RECENCY)
+        val onlyNearby = tracker.filterAndSort(RecentPeopleFilter.NEARBY, "", RecentPeopleSort.RECENCY)
+        val byName = tracker.filterAndSort(RecentPeopleFilter.ALL, "", RecentPeopleSort.NAME)
+        val encoded = RecentPeopleCodec.encode(allRecent)
+        val decoded = RecentPeopleCodec.decode(encoded)
+        val capTracker = RecentPeopleTracker(maxEntries = 200)
+        for (i in 1..250) {
+            capTracker.record(Uuid.random(), "User $i", RecentSource.NEARBY, "Region", i.toLong() * 1000L)
+        }
+        val tmpDir = java.nio.file.Files.createTempDirectory("lp-recent-cal-").toFile()
+        try {
+            val savedOk = RecentPeopleStore.save("secondlife", "tester", allRecent, tmpDir)
+            val loadedSame = RecentPeopleStore.load("secondlife", "tester", tmpDir)
+            val loadedOtherGrid = RecentPeopleStore.load("osgrid", "tester", tmpDir)
+            check("RecentPeople: tracks chat/IM/nearby/leave, enforces 200-entry cap, filters/sorts, persists per grid",
+                allRecent.size == 3 &&
+                    allRecent.none { it.id == selfId } &&
+                    onlyChat.map { it.id } == listOf(alice) &&
+                    onlyIm.map { it.id } == listOf(bob) &&
+                    onlyNearby.map { it.id } == listOf(carol) &&
+                    onlyNearby.first().source == RecentSource.REGION_LEAVE &&
+                    byName.map { it.name } == listOf("Alice Resident", "Bob Resident", "Carol Resident") &&
+                    decoded.size == 3 &&
+                    capTracker.snapshot().size == 200 &&
+                    savedOk && loadedSame.size == 3 && loadedOtherGrid.isEmpty())
+
+            // 4. Calendar .ics export, reminder persistence, trigger firing, and grid-scope guard
+            val draft = PcCalendarIcs.validateDraft(
+                titleRaw = "Live Jazz Night",
+                slurlRaw = "secondlife://Ahern/128/128/25",
+                dateRaw = "2026-12-27",
+                timeRaw = "19:30",
+                timeZoneMode = CalendarTimeZoneMode.SLT,
+                durationMinutes = 90,
+                descriptionRaw = "Bring friends!",
+                leadMinutes = ReminderLeadMinutes.M30.minutes,
+            )
+            val validDraft = draft as? CalendarEventValidation.Valid
+            val icsText = validDraft?.let {
+                PcCalendarIcs.buildIcs(
+                    uid = "evt-1@linkpoint",
+                    title = it.title,
+                    slurl = it.slurl,
+                    description = it.description,
+                    startEpochMs = it.startEpochMs,
+                    durationMinutes = it.durationMinutes,
+                    leadMinutes = it.leadMinutes,
+                    nowMs = it.startEpochMs - 3_600_000L,
+                )
+            }.orEmpty()
+            val reminder = ScheduledEventReminder(
+                id = "rem-1",
+                title = "Live Jazz Night",
+                slurl = "secondlife://Ahern/128/128/25",
+                description = "Bring friends!",
+                startEpochMs = 1_800_000_000_000L,
+                durationMinutes = 60,
+                leadMinutes = 15,
+                gridKey = "secondlife",
+                accountScope = accountSlug("secondlife", "tester"),
+            )
+            val calSaved = CalendarReminderStore.save("secondlife", "tester", listOf(reminder), tmpDir)
+            val calLoaded = CalendarReminderStore.load("secondlife", "tester", tmpDir)
+            val sched = CalendarReminderScheduler(calLoaded)
+            val dueWrongGrid = sched.pollDue(reminder.triggerEpochMs + 1000L, "osgrid")
+            val dueBefore = sched.pollDue(reminder.triggerEpochMs - 1000L, "secondlife")
+            val dueNow = sched.pollDue(reminder.triggerEpochMs + 1000L, "secondlife")
+            val dueAgain = sched.pollDue(reminder.triggerEpochMs + 2000L, "secondlife")
+            val calPanel = CalendarPanel(sched, "secondlife", accountSlug("secondlife", "tester"))
+            val rpPanel = RecentPeoplePanel(tracker, {}, {}, { _, _ -> }, { _, _ -> })
+            check("Calendar: manual .ics export, reminder persistence, trigger firing once, and cross-grid teleport guard",
+                validDraft != null &&
+                    icsText.contains("BEGIN:VCALENDAR") &&
+                    icsText.contains("SUMMARY:Live Jazz Night") &&
+                    icsText.contains("LOCATION:secondlife://Ahern/128/128/25") &&
+                    icsText.contains("TRIGGER:-PT30M") &&
+                    PcCalendarIcs.suggestedFileName("Live Jazz Night") == "Live-Jazz-Night.ics" &&
+                    calSaved && calLoaded == listOf(reminder) &&
+                    CalendarReminderStore.isGridScopeMatch(reminder, "secondlife") &&
+                    !CalendarReminderStore.isGridScopeMatch(reminder, "osgrid") &&
+                    dueWrongGrid.isEmpty() &&
+                    dueBefore.isEmpty() &&
+                    dueNow.size == 1 && dueNow[0].fired &&
+                    dueAgain.isEmpty() &&
+                    calPanel.name == "calendar_panel" &&
+                    rpPanel.name == "recent_people_panel")
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+
+        // 5. PcMoreScreen.CALENDAR canonical panelId and PcMoreHubRouting.tabTitleFor
+        check("More hub routing: PcMoreScreen.CALENDAR routes to calendar and tabTitleFor maps calendar & recent_people",
+            PcMoreScreen.CALENDAR.panelId == "calendar" &&
+                PcMoreHubRouting.tabTitleFor("calendar") == "Calendar" &&
+                PcMoreHubRouting.tabTitleFor("recent_people") == "Recent People")
+    }
+
+    /**
      * Live local HttpServer tests verifying Second Life / OpenSim HTTP protocol guardrails:
      * 1. Verbatim `http://` capability URL handling without dropping, filtering, or rewriting.
      * 2. Explicit bounded manual redirect loop in `PcBoundedHttp` (`301`/`302`/`303`/`307`/`308`,
@@ -39162,6 +39713,370 @@ object SelfTest {
                 !texRenderer.shouldRefreshStats(1499L) &&
                 texRenderer.shouldRefreshStats(1500L),
         )
+    }
+
+    /**
+     * PC AISv3 adapter, multi-item session clipboard, reverse/broken link manager,
+     * synced thumbnail cache, and Swing dialog smoke checks.
+     */
+    private fun runPcAisClipboardLinksThumbnailsChecks() {
+        val rootId = Uuid.fromString("10000000-0000-0000-0000-000000000001")
+        val outfitsRootId = Uuid.fromString("10000000-0000-0000-0000-000000000002")
+        val outfitAId = Uuid.fromString("10000000-0000-0000-0000-000000000003")
+        val outfitBId = Uuid.fromString("10000000-0000-0000-0000-000000000004")
+        val clothingId = Uuid.fromString("10000000-0000-0000-0000-000000000005")
+        val subFolderId = Uuid.fromString("10000000-0000-0000-0000-000000000006")
+        val trashId = Uuid.fromString("10000000-0000-0000-0000-000000000007")
+        val cofId = Uuid.fromString("10000000-0000-0000-0000-000000000008")
+        val libRootId = Uuid.fromString("10000000-0000-0000-0000-000000000009")
+
+        val oldBodyId = Uuid.fromString("20000000-0000-0000-0000-000000000001")
+        val newBodyId = Uuid.fromString("20000000-0000-0000-0000-000000000002")
+        val noCopyItemId = Uuid.fromString("20000000-0000-0000-0000-000000000003")
+        val subItemId = Uuid.fromString("20000000-0000-0000-0000-000000000004")
+        val linkToOldBodyA = Uuid.fromString("20000000-0000-0000-0000-000000000010")
+        val linkToOldBodyB = Uuid.fromString("20000000-0000-0000-0000-000000000011")
+        val linkToOldBodyCof = Uuid.fromString("20000000-0000-0000-0000-000000000012")
+        val linkToOldBodyLib = Uuid.fromString("20000000-0000-0000-0000-000000000013")
+        val linkToOldBodyTrash = Uuid.fromString("20000000-0000-0000-0000-000000000014")
+        val chainLinkId = Uuid.fromString("20000000-0000-0000-0000-000000000015")
+        val folderLinkId = Uuid.fromString("20000000-0000-0000-0000-000000000016")
+        val missingTargetLinkId = Uuid.fromString("20000000-0000-0000-0000-000000000017")
+        val zeroTargetLinkId = Uuid.fromString("20000000-0000-0000-0000-000000000018")
+        val trashedItemId = Uuid.fromString("20000000-0000-0000-0000-000000000019")
+        val linkToTrashedId = Uuid.fromString("20000000-0000-0000-0000-000000000020")
+        val texItemId = Uuid.fromString("20000000-0000-0000-0000-000000000021")
+        val texAssetId = Uuid.fromString("30000000-0000-0000-0000-000000000001")
+
+        val folders = linkedMapOf(
+            rootId to InventoryFolder(rootId, null, "My Inventory", 8, 1),
+            outfitsRootId to InventoryFolder(outfitsRootId, rootId, "My Outfits", 48, 1),
+            outfitAId to InventoryFolder(outfitAId, outfitsRootId, "Casual Look", 47, 1),
+            outfitBId to InventoryFolder(outfitBId, outfitsRootId, "Formal Look", 47, 1),
+            clothingId to InventoryFolder(clothingId, rootId, "Clothing", FOLDER_TYPE_CLOTHING, 1),
+            subFolderId to InventoryFolder(subFolderId, clothingId, "Accessories", -1, 1),
+            trashId to InventoryFolder(trashId, rootId, "Trash", FOLDER_TYPE_TRASH, 1),
+            cofId to InventoryFolder(cofId, rootId, "Current Outfit", FOLDER_TYPE_CURRENT_OUTFIT, 1),
+            libRootId to InventoryFolder(libRootId, null, "Library", -1, 1),
+        )
+
+        val oldBody = InventoryItem(oldBodyId, clothingId, "Mesh Body v1", PcInventoryActionLogic.ASSET_CLOTHING, 18, "Old body", Uuid.fromString("30000000-0000-0000-0000-000000000010"), ownerMask = PERM_COPY or PERM_MODIFY)
+        val newBody = InventoryItem(newBodyId, clothingId, "Mesh Body v2", PcInventoryActionLogic.ASSET_CLOTHING, 18, "Updated body", Uuid.fromString("30000000-0000-0000-0000-000000000011"), ownerMask = PERM_COPY or PERM_MODIFY)
+        val noCopyItem = InventoryItem(noCopyItemId, clothingId, "Unique Ring", PcInventoryActionLogic.ASSET_OBJECT, 6, "No-copy ring", Uuid.fromString("30000000-0000-0000-0000-000000000012"), ownerMask = PERM_TRANSFER)
+        val subItem = InventoryItem(subItemId, subFolderId, "Scarf", PcInventoryActionLogic.ASSET_CLOTHING, 18, "Silk scarf", Uuid.fromString("30000000-0000-0000-0000-000000000013"), ownerMask = PERM_COPY)
+        val trashedItem = InventoryItem(trashedItemId, trashId, "Old Hat", PcInventoryActionLogic.ASSET_OBJECT, 6, "", Uuid.fromString("30000000-0000-0000-0000-000000000014"), ownerMask = PERM_COPY)
+        val texItem = InventoryItem(texItemId, clothingId, "Cover Photo", PcInventoryActionLogic.ASSET_TEXTURE, 0, "Outfit cover", texAssetId, ownerMask = PERM_COPY)
+
+        val linkA = InventoryItem(linkToOldBodyA, outfitAId, "Mesh Body v1", ASSET_LINK, 18, "@40", oldBodyId)
+        val linkB = InventoryItem(linkToOldBodyB, outfitBId, "Mesh Body v1", ASSET_LINK, 18, "@52", oldBodyId)
+        val linkCof = InventoryItem(linkToOldBodyCof, cofId, "Mesh Body v1", ASSET_LINK, 18, "@40", oldBodyId)
+        val linkLib = InventoryItem(linkToOldBodyLib, libRootId, "Mesh Body v1", ASSET_LINK, 18, "@40", oldBodyId)
+        val linkTrash = InventoryItem(linkToOldBodyTrash, trashId, "Mesh Body v1", ASSET_LINK, 18, "@40", oldBodyId)
+        val chainLink = InventoryItem(chainLinkId, outfitAId, "Chained Body", ASSET_LINK, 18, "", linkToOldBodyA)
+        val folderLink = InventoryItem(folderLinkId, outfitAId, "Folder Link", ASSET_LINK_FOLDER, 25, "", outfitBId)
+        val missingTargetLink = InventoryItem(missingTargetLinkId, outfitAId, "Missing Shirt", ASSET_LINK, 18, "", Uuid.fromString("99999999-0000-0000-0000-000000000099"))
+        val zeroTargetLink = InventoryItem(zeroTargetLinkId, outfitBId, "Zero Link", ASSET_LINK, 18, "", Uuid.ZERO)
+        val linkToTrashed = InventoryItem(linkToTrashedId, outfitBId, "Trashed Hat Link", ASSET_LINK, 6, "", trashedItemId)
+
+        val invState = app.linkpoint.core.model.InventoryState(
+            rootId = rootId,
+            folders = folders,
+            items = mapOf(
+                clothingId to listOf(oldBody, newBody, noCopyItem, texItem),
+                subFolderId to listOf(subItem),
+                trashId to listOf(trashedItem, linkTrash),
+                outfitAId to listOf(linkA, chainLink, folderLink, missingTargetLink),
+                outfitBId to listOf(linkB, zeroTargetLink, linkToTrashed),
+                cofId to listOf(linkCof),
+                libRootId to listOf(linkLib),
+            ),
+            loaded = folders.keys,
+        )
+
+        // 1. PcInventoryClipboard tests
+        val clipboard = PcInventoryClipboard()
+        val captured = clipboard.captureSelection(invState, listOf(oldBody, noCopyItem, subItem, chainLink, folderLink, trashedItem))
+        check("clipboard: captures eligible items and skips AT_LINK_FOLDER and Trash items", captured == 4 && clipboard.size == 4)
+
+        val copyEntries = PcInventoryClipboardPolicy.pasteCopyEntries(invState, clipboard.entries)
+        check("clipboard: pasteCopyEntries enforces PERM_COPY and skips links",
+            copyEntries.map { it.itemId }.toSet() == setOf(oldBodyId, subItemId))
+
+        val linkPayloads = PcInventoryClipboardPolicy.pasteLinkPayloads(invState, clipboard.entries)
+        check("clipboard: pasteLinkPayloads unwraps link chains and deduplicates by target UUID",
+            linkPayloads.map { it.linkedId } == listOf(oldBodyId, noCopyItemId, subItemId))
+
+        check("clipboard: destination guards allow personal folders and block Library, Trash, and COF",
+            PcInventoryClipboardPolicy.canReceivePaste(invState, outfitAId) &&
+                !PcInventoryClipboardPolicy.canReceivePaste(invState, libRootId) &&
+                !PcInventoryClipboardPolicy.canReceivePaste(invState, trashId) &&
+                !PcInventoryClipboardPolicy.canReceivePaste(invState, cofId))
+
+        val prunedItems = clipboard.pruneOnItemsDeleted(listOf(noCopyItemId))
+        check("clipboard: pruneOnItemsDeleted removes only affected entries", prunedItems == 1 && clipboard.size == 3)
+
+        val prunedFolder = clipboard.pruneOnFolderDeleted(invState, clothingId)
+        check("clipboard: pruneOnFolderDeleted prunes items in deleted folder and descendants",
+            prunedFolder == 2 && clipboard.entries.map { it.itemId } == listOf(chainLinkId))
+
+        clipboard.clear()
+        check("clipboard: clear empties session clipboard on logout", clipboard.isEmpty)
+
+        // 2. PcAisProtocol & PcAisInventoryClient tests
+        val createdLinkUuid1 = Uuid.fromString("40000000-0000-0000-0000-000000000001")
+        val createdLinkUuid2 = Uuid.fromString("40000000-0000-0000-0000-000000000002")
+        val linkXml = PcAisProtocol.buildCreateLinksXml(
+            listOf(PcAisLinkCreateSpec(oldBodyId, ASSET_LINK, 18, "Mesh Body v1", "@40")),
+        )
+        val parsedLinkReq = Llsd.parseXml(linkXml).asLlsdMap()
+        val parsedLinksArr = parsedLinkReq?.get("links").asLlsdList()
+        check("aisv3: buildCreateLinksXml encodes links array with linked_id, type, inv_type, name, desc",
+            parsedLinksArr?.size == 1 && parsedLinksArr[0].asLlsdMap()?.get("linked_id") == oldBodyId &&
+                parsedLinksArr[0].asLlsdMap()?.get("desc") == "@40")
+
+        val replyXml = Llsd.toXml(mapOf("_created_items" to listOf(Uuid.ZERO, createdLinkUuid1, createdLinkUuid2)))
+        val parsedCreated = PcAisProtocol.parseCreatedLinkIds(replyXml.encodeToByteArray())
+        check("aisv3: parseCreatedLinkIds rejects Uuid.ZERO and returns valid created UUIDs",
+            parsedCreated == listOf(createdLinkUuid1, createdLinkUuid2))
+
+        val bomSentinel = PcAisProtocol.BOM_SENTINEL_TEXTURE_IDS.first()
+        val blankTex = Uuid.fromString("5748decc-f629-461c-9a36-a35a221fe21f")
+        check("aisv3: normalizeThumbnailAssetId masks BoM sentinels and ZERO while preserving blank texture",
+            PcAisProtocol.normalizeThumbnailAssetId(bomSentinel) == null &&
+                PcAisProtocol.normalizeThumbnailAssetId(Uuid.ZERO) == null &&
+                PcAisProtocol.normalizeThumbnailAssetId(blankTex) == blankTex)
+
+        val thumbPatchXml = PcAisProtocol.buildThumbnailPatchXml(texAssetId)
+        check("aisv3: thumbnail PATCH XML round-trips through parseLlsdThumbnailId",
+            PcAisProtocol.parseLlsdThumbnailId(Llsd.parseXml(thumbPatchXml).asLlsdMap()) == texAssetId)
+
+        val clearThumbXml = PcAisProtocol.buildThumbnailPatchXml(bomSentinel)
+        check("aisv3: BoM sentinel thumbnail PATCH encodes Uuid.ZERO and parses as cleared (null)",
+            PcAisProtocol.parseLlsdThumbnailId(Llsd.parseXml(clearThumbXml).asLlsdMap()) == null)
+
+        val recordedRequests = ArrayList<Triple<String, String, String>>()
+        val fakeAisHttp = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                HttpResponse(404, ByteArray(0))
+
+            override suspend fun post(
+                url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int,
+            ): HttpResponse {
+                recordedRequests += Triple("POST", url, body.decodeToString())
+                return HttpResponse(200, Llsd.toXml(mapOf("_created_items" to listOf(createdLinkUuid1))).encodeToByteArray())
+            }
+
+            override suspend fun request(
+                method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int,
+            ): HttpResponse {
+                recordedRequests += Triple(method, url, body?.decodeToString().orEmpty())
+                return when (method) {
+                    "DELETE" -> HttpResponse(410, ByteArray(0))
+                    "PATCH" -> HttpResponse(200, ByteArray(0))
+                    else -> HttpResponse(405, ByteArray(0))
+                }
+            }
+        }
+        val aisClient = PcAisInventoryClient(
+            http = fakeAisHttp,
+            isConnected = { true },
+            aisCapUrl = { "https://sim.example.test/cap/ais3/" },
+        )
+        val aisFlowOk = kotlinx.coroutines.runBlocking {
+            val batch = aisClient.createLinksBatch(outfitAId, listOf(PcAisLinkCreateSpec(newBodyId, ASSET_LINK, 18, "Mesh Body v2", "@40")))
+            val deleted = aisClient.deleteItem(linkToOldBodyA)
+            val catThumb = aisClient.updateCategoryThumbnail(outfitAId, texAssetId)
+            val itemThumb = aisClient.updateItemThumbnail(oldBodyId, null)
+            batch.createdIds == listOf(createdLinkUuid1) &&
+                deleted &&
+                catThumb == texAssetId &&
+                itemThumb == null &&
+                recordedRequests.size == 4 &&
+                recordedRequests[0].first == "POST" && recordedRequests[0].second.contains("/category/$outfitAId?tid=") &&
+                recordedRequests[1].first == "DELETE" && recordedRequests[1].second.endsWith("/item/$linkToOldBodyA") &&
+                recordedRequests[2].first == "PATCH" && recordedRequests[2].second.endsWith("/category/$outfitAId") &&
+                recordedRequests[3].first == "PATCH" && recordedRequests[3].second.endsWith("/item/$oldBodyId")
+        }
+        check("aisv3: PcAisInventoryClient executes POST links, DELETE (410 Gone), and PATCH category/item thumbnails", aisFlowOk)
+
+        val missingCapClient = PcAisInventoryClient(http = fakeAisHttp, isConnected = { true }, aisCapUrl = { null })
+        val capErrorOk = kotlinx.coroutines.runBlocking {
+            runCatching { missingCapClient.updateItemThumbnail(oldBodyId, texAssetId) }.exceptionOrNull() is PcAisCapabilityUnavailableException
+        }
+        check("aisv3: missing InventoryAPIv3 capability throws PcAisCapabilityUnavailableException", capErrorOk)
+
+        var patchFallbackUsed = false
+        val unsupportedPatchHttp = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse = HttpResponse(404, ByteArray(0))
+            override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse = HttpResponse(200, ByteArray(0))
+            override suspend fun request(method: String, url: String, body: ByteArray?, contentType: String?, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                throw UnsupportedOperationException("HttpURLConnection cannot send PATCH")
+        }
+        val fallbackClient = PcAisInventoryClient(
+            http = unsupportedPatchHttp,
+            isConnected = { true },
+            aisCapUrl = { "https://sim.example.test/cap/ais3" },
+            patchFallback = { _, _, _, _, _ ->
+                patchFallbackUsed = true
+                HttpResponse(200, ByteArray(0))
+            },
+        )
+        val fallbackOk = kotlinx.coroutines.runBlocking {
+            fallbackClient.updateCategoryThumbnail(outfitAId, texAssetId) == texAssetId && patchFallbackUsed
+        }
+        check("aisv3: PATCH falls back cleanly when Http.request throws UnsupportedOperationException", fallbackOk)
+
+        // 3. PcInventoryLinkScanner & PcInventoryLinkManagerCoordinator tests
+        val foundReverse = PcInventoryLinkScanner.findAllLinks(invState, oldBodyId)
+        check("link manager: findAllLinks skips COF, Library, and Trash",
+            foundReverse.map { it.linkItem.id }.toSet() == setOf(linkToOldBodyA, linkToOldBodyB))
+
+        val brokenIncomplete = PcInventoryLinkScanner.findBrokenLinks(invState, PcBrokenLinkScope.MY_OUTFITS, crawlComplete = false)
+        check("link manager: crawlComplete=false never flags TARGET_MISSING",
+            brokenIncomplete.none { it.reason == PcBrokenLinkReason.TARGET_MISSING } &&
+                brokenIncomplete.any { it.linkItem.id == zeroTargetLinkId && it.reason == PcBrokenLinkReason.ZERO_TARGET_ID } &&
+                brokenIncomplete.any { it.linkItem.id == linkToTrashedId && it.reason == PcBrokenLinkReason.TARGET_IN_TRASH })
+
+        val brokenComplete = PcInventoryLinkScanner.findBrokenLinks(invState, PcBrokenLinkScope.MY_OUTFITS, crawlComplete = true)
+        check("link manager: crawlComplete=true flags TARGET_MISSING alongside ZERO and TARGET_IN_TRASH",
+            brokenComplete.any { it.linkItem.id == missingTargetLinkId && it.reason == PcBrokenLinkReason.TARGET_MISSING })
+
+        check("link manager: PcWearableLayerToken preserves @<type><layer> tokens",
+            PcWearableLayerToken.preserveLayerToken("@40", "Updated body") == "Updated body @40" &&
+                PcWearableLayerToken.preserveLayerToken("@52", "") == "@52")
+
+        val opLog = ArrayList<String>()
+        val createdPayloadsLog = ArrayList<PcInventoryPasteLinkPayload>()
+        var failCreateForFolder: Uuid? = null
+        val fakeAisSession = object : PcInventoryAisSession {
+            override val connected: Boolean = true
+            override val hasAisCapability: Boolean = true
+            override val inventory: app.linkpoint.core.model.InventoryState = invState
+
+            override suspend fun copyItemsBatch(itemIds: List<Uuid>, targetFolderId: Uuid): Result<PcBatchCopyResult> =
+                Result.success(PcBatchCopyResult(itemIds.size))
+
+            override suspend fun createLinksBatch(
+                targetFolderId: Uuid, payloads: List<PcInventoryPasteLinkPayload>,
+            ): Result<PcBatchLinkResult> {
+                opLog += "create:$targetFolderId"
+                if (failCreateForFolder == targetFolderId) {
+                    return Result.failure(IllegalStateException("Simulated AISv3 error"))
+                }
+                createdPayloadsLog += payloads
+                return Result.success(PcBatchLinkResult(payloads.map { Uuid.random() }, payloads.size))
+            }
+
+            override suspend fun deleteLinksBatch(linkIds: List<Uuid>): Result<PcBatchDeleteResult> {
+                opLog += "delete:${linkIds.joinToString(",")}"
+                return Result.success(PcBatchDeleteResult(linkIds))
+            }
+
+            override suspend fun updateItemThumbnail(itemId: Uuid, thumbnailAssetId: Uuid?): Result<Uuid?> =
+                Result.success(PcAisProtocol.normalizeThumbnailAssetId(thumbnailAssetId))
+
+            override suspend fun updateFolderThumbnail(folderId: Uuid, thumbnailAssetId: Uuid?): Result<Uuid?> =
+                Result.success(PcAisProtocol.normalizeThumbnailAssetId(thumbnailAssetId))
+
+            override suspend fun fetchFolder(folderId: Uuid) = Unit
+        }
+
+        val coordinator = PcInventoryLinkManagerCoordinator(fakeAisSession)
+        val entriesWithExcluded = foundReverse + PcLinkEntry(linkCof, cofId, "Current Outfit", "Current Outfit", oldBodyId)
+        val replaceRes = kotlinx.coroutines.runBlocking {
+            coordinator.replaceLinks(entriesWithExcluded, newBody)
+        }
+        check("link manager: replaceLinks skips COF, creates before deleting, and preserves wearable tokens",
+            replaceRes.succeeded == 2 && replaceRes.skipped == 1 && replaceRes.failed == 0 &&
+                opLog.size == 4 &&
+                opLog[0].startsWith("create:") && opLog[1].startsWith("delete:") &&
+                opLog[2].startsWith("create:") && opLog[3].startsWith("delete:") &&
+                createdPayloadsLog.any { it.description.contains("@40") } &&
+                createdPayloadsLog.any { it.description.contains("@52") })
+
+        opLog.clear()
+        failCreateForFolder = outfitAId
+        val failReplaceRes = kotlinx.coroutines.runBlocking {
+            coordinator.replaceLinks(foundReverse, newBody)
+        }
+        check("link manager: failed link creation never deletes old links in that folder",
+            failReplaceRes.failed == 1 && failReplaceRes.succeeded == 1 &&
+                opLog.none { it.contains(linkToOldBodyA.toString()) })
+        failCreateForFolder = null
+
+        val cancelRes = kotlinx.coroutines.runBlocking {
+            coordinator.deleteBrokenLinks(brokenComplete, isCancelled = { true })
+        }
+        check("link manager: deleteBrokenLinks honors cancellation", cancelRes.cancelled && cancelRes.succeeded == 0)
+
+        // 4. PcOutfitThumbnailCache persistence + BoM sentinel masking
+        val thumbDir = java.nio.file.Files.createTempDirectory("linkpoint-thumb-cache-test").toFile()
+        try {
+            val cacheA = PcOutfitThumbnailCache()
+            cacheA.putAssetId(outfitAId, texAssetId)
+            cacheA.putAssetId(outfitBId, bomSentinel) // masked to cleared
+            check("thumbnail cache: stores valid asset UUID and masks BoM sentinel",
+                cacheA.getAssetId(outfitAId) == texAssetId && cacheA.getAssetId(outfitBId) == null)
+            cacheA.save(thumbDir)
+            val cacheB = PcOutfitThumbnailCache()
+            val loadedCount = cacheB.load(thumbDir)
+            check("thumbnail cache: atomic persistence round-trips synced asset UUIDs",
+                loadedCount == 1 && cacheB.getAssetId(outfitAId) == texAssetId)
+        } finally {
+            thumbDir.deleteRecursively()
+        }
+
+        // 5. Fake-adapter Swing smoke tests for PcLinkManagerDialog and PcChangeThumbnailDialog
+        if (!java.awt.GraphicsEnvironment.isHeadless()) {
+            var swingOk = false
+            javax.swing.SwingUtilities.invokeAndWait {
+                val linkDlg = PcLinkManagerDialog(
+                    owner = null,
+                    aisSession = fakeAisSession,
+                    initialTargetItem = oldBody,
+                )
+                linkDlg.triggerBrokenScanForTest(PcBrokenLinkScope.MY_OUTFITS, crawlComplete = true)
+                val linkCountsOk = linkDlg.findLinksRowCountForTest() == 2 && linkDlg.brokenLinksRowCountForTest() == 3
+                linkDlg.dispose()
+
+                var uploadCalled = false
+                val fakeUpload = object : PcAssetUploadSession {
+                    override fun hasUploadCapability(): Boolean = true
+                    override suspend fun uploadAsset(
+                        spec: PcUploadVerbSpec,
+                        name: String,
+                        payloadBytes: ByteArray,
+                        description: String,
+                        targetFolderId: java.util.UUID?,
+                        nextOwnerMask: Int,
+                    ): java.util.UUID {
+                        if (spec == PcNewFileAgentInventoryProtocol.VERB_TEXTURE) {
+                            uploadCalled = true
+                            return java.util.UUID.fromString(texAssetId.toString())
+                        }
+                        throw UnsupportedOperationException()
+                    }
+                }
+                var feePromptCount = 0
+                val thumbDlg = PcChangeThumbnailDialog(
+                    owner = null,
+                    target = PcThumbnailTarget.Folder(outfitAId, "Casual Look"),
+                    aisSession = fakeAisSession,
+                    uploadSession = fakeUpload,
+                    confirmUploadFee = { fee, _ ->
+                        feePromptCount++
+                        fee == 10 && false // reject to verify guardrail blocks upload
+                    },
+                )
+                val dummyImg = java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+                thumbDlg.uploadImageForTest(dummyImg, "test snapshot")
+                val feeGuardOk = feePromptCount == 1 && !uploadCalled
+                thumbDlg.dispose()
+
+                swingOk = linkCountsOk && feeGuardOk
+            }
+            check("swing smoke: PcLinkManagerDialog and PcChangeThumbnailDialog fee guardrail work with fake adapters", swingOk)
+        }
     }
 
     /**
