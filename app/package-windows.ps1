@@ -7,13 +7,13 @@
 #
 #   dist/LinkpointPC/            jpackage app-image (LinkpointPC.exe,
 #                                app/, runtime/)
-#   dist/linkpoint-pc-portable-<version>.zip
+#   dist/linkpoint-pc-portable-<version>-<arch>.zip
 #                                primary first-install portable archive:
 #                                app-image contents + LinkpointPC.bat +
 #                                README.txt + portable.txt at the root
 #                                so all state stays inside the extracted
 #                                folder.
-#   dist/linkpoint-pc-app-<version>.zip
+#   dist/linkpoint-pc-app-<version>-<arch>.zip
 #                                allowlisted in-app updater archive:
 #                                app-image contents + LinkpointPC.bat +
 #                                README.txt (no portable.txt) so older
@@ -32,6 +32,8 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^\d+\.\d+\.\d+$')]
     [string]$Version,
+    [ValidateSet("x64", "arm64")]
+    [string]$Arch = "x64",
     [string]$SignCertPfxPath = $env:WINDOWS_SIGN_CERT_PFX_PATH,
     [string]$SignCertPassword = $env:WINDOWS_SIGN_CERT_PASSWORD,
     [string]$TimestampUrl = $(if ($env:WINDOWS_SIGN_TIMESTAMP_URL) { $env:WINDOWS_SIGN_TIMESTAMP_URL } else { "http://timestamp.digicert.com" }),
@@ -43,14 +45,20 @@ param(
 $ErrorActionPreference = "Stop"
 
 function Find-SignTool {
+    param([string]$TargetArch = "x64")
     $cmd = Get-Command signtool.exe -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
     $kitsRoot = "C:\Program Files (x86)\Windows Kits\10\bin"
     if (Test-Path $kitsRoot) {
-        $found = Get-ChildItem $kitsRoot -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -match "\\x64\\signtool\.exe$" } |
-            Sort-Object FullName -Descending |
-            Select-Object -First 1
+        $all = Get-ChildItem $kitsRoot -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending
+        $found = $all | Where-Object { $_.FullName -match "\\$TargetArch\\signtool\.exe$" } | Select-Object -First 1
+        if (-not $found) {
+            $found = $all | Where-Object { $_.FullName -match "\\x64\\signtool\.exe$" } | Select-Object -First 1
+        }
+        if (-not $found) {
+            $found = $all | Select-Object -First 1
+        }
         if ($found) { return $found.FullName }
     }
     throw "signtool.exe not found in PATH or Windows Kits 10"
@@ -67,6 +75,7 @@ function Invoke-AuthenticodeSign {
         [string]$CertPfxPath,
         [string]$CertPassword,
         [string]$TimestampServerUrl,
+        [string]$TargetArch = "x64",
         [bool]$MustSign = $false,
         [bool]$AllowUntrusted = $false
     )
@@ -80,7 +89,7 @@ function Invoke-AuthenticodeSign {
     if (-not (Test-Path $CertPfxPath)) {
         throw "Signing certificate file not found: $CertPfxPath"
     }
-    $signtool = Find-SignTool
+    $signtool = Find-SignTool -TargetArch $TargetArch
     $signArgs = @("sign", "/fd", "SHA256", "/td", "SHA256", "/tr", $TimestampServerUrl, "/f", $CertPfxPath)
     if ($CertPassword) {
         $signArgs += @("/p", $CertPassword)
@@ -114,6 +123,7 @@ $SignParams = @{
     CertPfxPath        = $SignCertPfxPath
     CertPassword       = $SignCertPassword
     TimestampServerUrl = $TimestampUrl
+    TargetArch         = $Arch
     MustSign           = $RequireSigning.IsPresent
     AllowUntrusted     = $AllowUntrustedRoot.IsPresent
 }
@@ -129,14 +139,27 @@ $CdsWorkDir = Join-Path $DistDir "appcds-work"
 if (Test-Path $DistDir) { Remove-Item -Recurse -Force $DistDir }
 New-Item -ItemType Directory -Force $InputDir, $CdsWorkDir | Out-Null
 
-# jpackage input: the app jar, every dependency jar, and the native XInput bridge DLL, flat.
+# jpackage input: the app jar, native XInput bridge DLL, common dependency jars,
+# and the target architecture's isolated native jars from app/.deps/<arch>.
 $xinputDll = Join-Path $AppDir "build\linkpoint-xinput.dll"
 if (-not (Test-Path $xinputDll)) {
-    throw "Native XInput bridge DLL not found: $xinputDll (run app/build-windows.ps1 first)"
+    throw "Native XInput bridge DLL not found: $xinputDll (run app/build-windows.ps1 -Arch $Arch first)"
 }
 Copy-Item (Join-Path $AppDir "build\linkpoint-pc.jar") $InputDir
 Copy-Item $xinputDll $InputDir
-Get-ChildItem (Join-Path $AppDir ".deps\*.jar") | Copy-Item -Destination $InputDir
+$DepsDir = Join-Path $AppDir ".deps"
+$ArchDepsDir = Join-Path $DepsDir $Arch
+if (-not (Test-Path $ArchDepsDir)) {
+    throw "Architecture native dependency directory not found: $ArchDepsDir (run build-windows.ps1 -Arch $Arch first)"
+}
+Get-ChildItem (Join-Path $DepsDir "*.jar") |
+    Where-Object { $_.Name -notlike "*-natives-windows*.jar" -and $_.Name -notlike "*-windows-*.jar" -and $_.Name -notlike "*-natives-linux*.jar" } |
+    Copy-Item -Destination $InputDir
+$archJars = @(Get-ChildItem (Join-Path $ArchDepsDir "*.jar"))
+if ($archJars.Count -eq 0) {
+    throw "No native JARs found in $ArchDepsDir"
+}
+$archJars | Copy-Item -Destination $InputDir
 
 # Build a minimal JDK 21 runtime image via jlink containing only the modules
 # needed by Swing/AWT (jawt.dll), LWJGL (jdk.unsupported), webrtc-java
@@ -210,20 +233,23 @@ if (-not (Test-Path $appExe)) { throw "LinkpointPC.exe was not produced" }
 $packagedXinputDll = Join-Path $ImageDir "app\linkpoint-xinput.dll"
 if (-not (Test-Path $packagedXinputDll)) { throw "Packaged app\linkpoint-xinput.dll was not produced" }
 
-# Pre-extract Windows x64 native DLLs from LWJGL 3.3.6 and JNA 5.15.0 JARs
-# into app\natives\ so runtime launches load signed binaries directly without
-# extracting unsigned DLLs into OS %TEMP%.
+# Pre-extract Windows native DLLs from LWJGL 3.3.6 and JNA 5.15.0 JARs for
+# $Arch into app\natives\ so runtime launches load signed binaries directly
+# without extracting unsigned DLLs into OS %TEMP%.
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $packagedAppDir = Join-Path $ImageDir "app"
 $packagedNativesDir = Join-Path $packagedAppDir "natives"
 New-Item -ItemType Directory -Force $packagedNativesDir | Out-Null
 
+$lwjglJarSuffix = if ($Arch -eq "arm64") { "-arm64" } else { "" }
+$lwjglEntryArch = if ($Arch -eq "arm64") { "arm64" } else { "x64" }
+$jnaEntryArch = if ($Arch -eq "arm64") { "win32-aarch64" } else { "win32-x86-64" }
 $nativeExtractions = @(
-    @{ Jar = "lwjgl-3.3.6-natives-windows.jar"; Entry = "windows/x64/org/lwjgl/lwjgl.dll"; Target = "lwjgl.dll" },
-    @{ Jar = "lwjgl-opengl-3.3.6-natives-windows.jar"; Entry = "windows/x64/org/lwjgl/opengl/lwjgl_opengl.dll"; Target = "lwjgl_opengl.dll" },
-    @{ Jar = "lwjgl-openal-3.3.6-natives-windows.jar"; Entry = "windows/x64/org/lwjgl/openal/OpenAL.dll"; Target = "OpenAL.dll" },
-    @{ Jar = "lwjgl-stb-3.3.6-natives-windows.jar"; Entry = "windows/x64/org/lwjgl/stb/lwjgl_stb.dll"; Target = "lwjgl_stb.dll" },
-    @{ Jar = "jna-5.15.0.jar"; Entry = "com/sun/jna/win32-x86-64/jnidispatch.dll"; Target = "jnidispatch.dll" }
+    @{ Jar = "lwjgl-3.3.6-natives-windows$lwjglJarSuffix.jar"; Entry = "windows/$lwjglEntryArch/org/lwjgl/lwjgl.dll"; Target = "lwjgl.dll" },
+    @{ Jar = "lwjgl-opengl-3.3.6-natives-windows$lwjglJarSuffix.jar"; Entry = "windows/$lwjglEntryArch/org/lwjgl/opengl/lwjgl_opengl.dll"; Target = "lwjgl_opengl.dll" },
+    @{ Jar = "lwjgl-openal-3.3.6-natives-windows$lwjglJarSuffix.jar"; Entry = "windows/$lwjglEntryArch/org/lwjgl/openal/OpenAL.dll"; Target = "OpenAL.dll" },
+    @{ Jar = "lwjgl-stb-3.3.6-natives-windows$lwjglJarSuffix.jar"; Entry = "windows/$lwjglEntryArch/org/lwjgl/stb/lwjgl_stb.dll"; Target = "lwjgl_stb.dll" },
+    @{ Jar = "jna-5.15.0.jar"; Entry = "com/sun/jna/$jnaEntryArch/jnidispatch.dll"; Target = "jnidispatch.dll" }
 )
 foreach ($spec in $nativeExtractions) {
     $jarPath = Join-Path $packagedAppDir $spec.Jar
@@ -363,7 +389,7 @@ Copy-Item (Join-Path $AppDir "README.md") (Join-Path $ImageDir "README.txt")
 
 # Build the allowlisted updater zip first (without portable.txt) so older
 # clients pass runtime payload checks and preserve their current data directory.
-$zip = Join-Path $DistDir "linkpoint-pc-app-$Version.zip"
+$zip = Join-Path $DistDir "linkpoint-pc-app-$Version-$Arch.zip"
 Compress-Archive -Path (Join-Path $ImageDir "*") -DestinationPath $zip -CompressionLevel Optimal
 
 # Build the primary first-install portable zip by cloning the updater zip and
@@ -371,7 +397,7 @@ Compress-Archive -Path (Join-Path $ImageDir "*") -DestinationPath $zip -Compress
 # caches, and logs inside the extracted directory.
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$portableZip = Join-Path $DistDir "linkpoint-pc-portable-$Version.zip"
+$portableZip = Join-Path $DistDir "linkpoint-pc-portable-$Version-$Arch.zip"
 Copy-Item -Path $zip -Destination $portableZip -Force
 $portableArchive = [System.IO.Compression.ZipFile]::Open($portableZip, [System.IO.Compression.ZipArchiveMode]::Update)
 try {
