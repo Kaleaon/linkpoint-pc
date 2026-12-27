@@ -115,6 +115,43 @@ interface PcShareSession {
 }
 
 // ---------------------------------------------------------------------------
+// 6. AISv3 Inventory Links, Batch Copy, and Thumbnail adapter contract
+// ---------------------------------------------------------------------------
+
+data class PcBatchCopyResult(
+    val copiedCount: Int,
+    val failedIds: List<Uuid> = emptyList(),
+    val errors: List<String> = emptyList(),
+)
+
+data class PcBatchLinkResult(
+    val createdIds: List<Uuid>,
+    val requestedCount: Int,
+)
+
+data class PcBatchDeleteResult(
+    val deletedIds: List<Uuid>,
+    val failedIds: List<Uuid> = emptyList(),
+    val errors: List<String> = emptyList(),
+)
+
+interface PcInventoryAisSession {
+    val connected: Boolean
+    val hasAisCapability: Boolean
+    val inventory: InventoryState
+
+    suspend fun copyItemsBatch(itemIds: List<Uuid>, targetFolderId: Uuid): Result<PcBatchCopyResult>
+    suspend fun createLinksBatch(
+        targetFolderId: Uuid,
+        payloads: List<PcInventoryPasteLinkPayload>,
+    ): Result<PcBatchLinkResult>
+    suspend fun deleteLinksBatch(linkIds: List<Uuid>): Result<PcBatchDeleteResult>
+    suspend fun updateItemThumbnail(itemId: Uuid, thumbnailAssetId: Uuid?): Result<Uuid?>
+    suspend fun updateFolderThumbnail(folderId: Uuid, thumbnailAssetId: Uuid?): Result<Uuid?>
+    suspend fun fetchFolder(folderId: Uuid)
+}
+
+// ---------------------------------------------------------------------------
 // File-private adapter helpers
 // ---------------------------------------------------------------------------
 
@@ -167,7 +204,6 @@ private fun InventoryItem.toRezAttachment(ownerId: Uuid, point: Int): Messages.R
         name = name,
         description = description,
     )
-
 // ---------------------------------------------------------------------------
 // Live ViewerSession adapters
 // ---------------------------------------------------------------------------
@@ -525,5 +561,137 @@ class PcShareSessionAdapter(
             return Result.failure(IllegalStateException("Invalid recipient for folder share."))
         }
         return Result.failure(PcBaseSurfaceMissing("giveInventoryFolder (IM_INVENTORY_OFFERED)"))
+    }
+}
+
+class PcInventoryAisSessionAdapter(
+    private val session: ViewerSession,
+    http: Http?,
+    private val thumbnailCache: PcOutfitThumbnailCache = PcOutfitThumbnailCache(),
+) : PcInventoryAisSession {
+
+    private val aisClient: PcAisInventoryClient? = http?.let { PcAisInventoryClient.forViewerSession(session, it) }
+
+    override val connected: Boolean
+        get() = session.state.value == ConnectionState.CONNECTED
+
+    override val hasAisCapability: Boolean
+        get() = aisClient?.isAvailable() == true
+
+    override val inventory: InventoryState
+        get() = session.inventory.value
+
+    override suspend fun copyItemsBatch(
+        itemIds: List<Uuid>,
+        targetFolderId: Uuid,
+    ): Result<PcBatchCopyResult> {
+        if (!connected) return Result.failure(IllegalStateException("Not connected to a region."))
+        if (itemIds.isEmpty()) return Result.success(PcBatchCopyResult(0))
+        var copied = 0
+        val failedIds = ArrayList<Uuid>()
+        val errors = ArrayList<String>()
+        for (itemId in itemIds) {
+            try {
+                session.copyInventoryItem(itemId, targetFolderId)
+                copied++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failedIds += itemId
+                errors += "$itemId: ${e.message ?: e.javaClass.simpleName}"
+            }
+        }
+        return Result.success(PcBatchCopyResult(copied, failedIds, errors))
+    }
+
+    override suspend fun createLinksBatch(
+        targetFolderId: Uuid,
+        payloads: List<PcInventoryPasteLinkPayload>,
+    ): Result<PcBatchLinkResult> {
+        if (!connected) return Result.failure(IllegalStateException("Not connected to a region."))
+        val client = aisClient ?: return Result.failure(
+            PcAisCapabilityUnavailableException("Cannot create inventory links: HTTP client is unavailable."),
+        )
+        return try {
+            val specs = payloads.map {
+                PcAisLinkCreateSpec(
+                    linkedId = it.linkedId,
+                    assetType = it.assetType,
+                    invType = it.invType,
+                    name = it.name,
+                    description = it.description,
+                )
+            }
+            val resp = client.createLinksBatch(targetFolderId, specs)
+            runCatching { session.fetchInventoryFolder(targetFolderId) }
+            Result.success(PcBatchLinkResult(resp.createdIds, resp.requestedCount))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun deleteLinksBatch(linkIds: List<Uuid>): Result<PcBatchDeleteResult> {
+        if (!connected) return Result.failure(IllegalStateException("Not connected to a region."))
+        if (linkIds.isEmpty()) return Result.success(PcBatchDeleteResult(emptyList()))
+        val deleted = ArrayList<Uuid>(linkIds.size)
+        val failed = ArrayList<Uuid>()
+        val errors = ArrayList<String>()
+        val client = aisClient
+        for (linkId in linkIds) {
+            try {
+                if (client != null && client.isAvailable()) {
+                    client.deleteItem(linkId)
+                } else {
+                    session.deleteInventoryItem(linkId)
+                }
+                deleted += linkId
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed += linkId
+                errors += "$linkId: ${e.message ?: e.javaClass.simpleName}"
+            }
+        }
+        return Result.success(PcBatchDeleteResult(deleted, failed, errors))
+    }
+
+    override suspend fun updateItemThumbnail(itemId: Uuid, thumbnailAssetId: Uuid?): Result<Uuid?> {
+        if (!connected) return Result.failure(IllegalStateException("Not connected to a region."))
+        val client = aisClient ?: return Result.failure(
+            PcAisCapabilityUnavailableException("Cannot update item thumbnail: HTTP client is unavailable."),
+        )
+        return try {
+            val synced = client.updateItemThumbnail(itemId, thumbnailAssetId)
+            thumbnailCache.putAssetId(itemId, synced)
+            thumbnailCache.save()
+            Result.success(synced)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun updateFolderThumbnail(folderId: Uuid, thumbnailAssetId: Uuid?): Result<Uuid?> {
+        if (!connected) return Result.failure(IllegalStateException("Not connected to a region."))
+        val client = aisClient ?: return Result.failure(
+            PcAisCapabilityUnavailableException("Cannot update folder thumbnail: HTTP client is unavailable."),
+        )
+        return try {
+            val synced = client.updateCategoryThumbnail(folderId, thumbnailAssetId)
+            thumbnailCache.putAssetId(folderId, synced)
+            thumbnailCache.save()
+            Result.success(synced)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun fetchFolder(folderId: Uuid) {
+        if (connected) session.fetchInventoryFolder(folderId)
     }
 }

@@ -7,6 +7,9 @@ import app.linkpoint.core.directory.EventHit
 import app.linkpoint.core.directory.PlaceHit
 import app.linkpoint.core.model.AvatarProfile
 import app.linkpoint.core.names.PeopleHit
+import app.linkpoint.core.profile.AvatarGroupMembership
+import app.linkpoint.core.profile.ClassifiedDetail
+import app.linkpoint.core.profile.ClassifiedSummary
 import app.linkpoint.core.profile.ProfileFlags
 import app.linkpoint.core.profile.ProfilePick
 import app.linkpoint.core.profile.ProfilePickDetail
@@ -21,20 +24,27 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import java.awt.BorderLayout
+import java.awt.Dimension
 import java.awt.FlowLayout
+import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.Insets
+import javax.swing.BorderFactory
 import javax.swing.DefaultListModel
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JList
+import javax.swing.JOptionPane
 import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.JSplitPane
+import javax.swing.JTabbedPane
 import javax.swing.JTextArea
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
+import javax.swing.event.DocumentEvent
+import javax.swing.event.DocumentListener
 
 /**
  * Directory search, profiles/picks, and area search (Firestorm-parity chunk,
@@ -212,7 +222,7 @@ private fun JPanel.installFormAndResultsScaffold(
     add(statusLabel, BorderLayout.SOUTH)
 }
 
-private fun applyTeleportResolution(
+internal fun applyTeleportResolution(
     resolution: TeleportResolution,
     statusLabel: JLabel,
     onStatus: (String) -> Unit,
@@ -435,18 +445,20 @@ internal data class ProfileLoadResult(
     val profile: AvatarProfile?,
     val picks: List<ProfilePick>?,
     val notes: String?,
+    val classifieds: List<ClassifiedSummary>? = null,
 )
 
 /**
- * Fetch profile, picks, and notes concurrently under structured concurrency.
- * Non-cancellation failures in [requestNotes] fall back to `null` without
- * cancelling the profile or picks requests; [CancellationException] always
- * propagates so caller cancellation unwinds cleanly.
+ * Fetch profile, picks, notes, and classifieds concurrently under structured
+ * concurrency. Non-cancellation failures in [requestNotes] or [requestClassifieds]
+ * fall back to `null` without cancelling the profile or picks requests;
+ * [CancellationException] always propagates so caller cancellation unwinds cleanly.
  */
 internal suspend fun fetchProfileBundle(
     requestProfile: suspend () -> AvatarProfile?,
     requestPicks: suspend () -> List<ProfilePick>?,
     requestNotes: suspend () -> String?,
+    requestClassifieds: suspend () -> List<ClassifiedSummary>? = { null },
 ): ProfileLoadResult = coroutineScope {
     val profileDeferred = async { requestProfile() }
     val picksDeferred = async { requestPicks() }
@@ -459,18 +471,33 @@ internal suspend fun fetchProfileBundle(
             null
         }
     }
+    val classifiedsDeferred = async {
+        try {
+            requestClassifieds()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
     ProfileLoadResult(
         profile = profileDeferred.await(),
         picks = picksDeferred.await(),
         notes = notesDeferred.await(),
+        classifieds = classifiedsDeferred.await(),
     )
 }
 
 /**
- * Profiles and picks (U-26): load a resident's profile by UUID (or via
- * [showProfile] from the Search tab), read their picks, and open a pick
- * for its full detail. Sections the grid never sends stay absent — the
- * panel reports what did not arrive instead of inventing it.
+ * Profiles, Picks, Classifieds, Groups, and Notes (U-26): load a resident's
+ * profile by UUID (or via [showProfile] from Search, Recent People, or More hub).
+ *
+ * Renders five tabs (`About`, `Groups`, `Picks`, `Classifieds`, `Notes`) matching
+ * Linkpoint Android's `ProfileExtrasDialog`:
+ *  - When viewing our own profile (`currentAvatar == session.selfId`), inline
+ *    editors are enabled on `About`, `Picks`, and `Classifieds`.
+ *  - When viewing another resident, `About`, `Picks`, and `Classifieds` stay
+ *    read-only while `Notes` remains editable with a live character count.
  */
 class ProfilePanel(
     private val session: ViewerSession,
@@ -478,25 +505,138 @@ class ProfilePanel(
     private val onPayResident: (Uuid) -> Unit = {},
     private val onShareWithResident: (Uuid, String) -> Unit = { _, _ -> },
     private val onTeleportPick: ((ProfilePickDetail) -> TeleportResolution)? = null,
+    private val sessionIdProvider: () -> Uuid? = { null },
+    private val onTeleportClassified: ((ClassifiedDetail) -> TeleportResolution)? = null,
 ) : JPanel(BorderLayout()) {
 
     private val panelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    private val uuidField = PcAccessibleControls.accessibleTextField("Avatar UUID")
+    private val uuidField = PcAccessibleControls.accessibleTextField(PcStrings.desktop("Avatar UUID"))
     private val loadButton = JButton(PcStrings.desktop("Load profile"))
     private val payButton = JButton(PcStrings.desktop("Pay L$…"))
     private val shareButton = JButton(PcStrings.desktop("Share item…"))
-    private val profileArea = JTextArea()
-    private val pickModel = DefaultListModel<String>()
-    private val pickList = JList(pickModel)
-    private val pickDetailArea = JTextArea()
-    private val teleportPickButton = JButton(PcStrings.desktop("Teleport to pick"))
     private val statusLabel = JLabel(PcStrings.desktop("Enter an avatar UUID, or pick a resident in Search."))
+    private val profileTabs = JTabbedPane()
+
+    // ---- About tab ----
+    private val profileArea = JTextArea().apply {
+        isEditable = false
+        lineWrap = true
+        wrapStyleWord = true
+        accessibleContext.accessibleName = PcStrings.desktop("Resident profile summary")
+    }
+    private val aboutMetaLabel = JLabel(PcStrings.desktop("No profile loaded."))
+    private val slAboutField = JTextArea(4, 28).apply {
+        lineWrap = true
+        wrapStyleWord = true
+        accessibleContext.accessibleName = PcStrings.desktop("Second Life bio")
+    }
+    private val flAboutField = JTextArea(3, 28).apply {
+        lineWrap = true
+        wrapStyleWord = true
+        accessibleContext.accessibleName = PcStrings.desktop("First Life bio")
+    }
+    private val webUrlField = PcAccessibleControls.accessibleTextField(PcStrings.desktop("Profile web URL"), columns = 24)
+    private val slPortraitField = PcAccessibleControls.accessibleTextField(PcStrings.desktop("Second Life portrait UUID"), columns = 28)
+    private val flPortraitField = PcAccessibleControls.accessibleTextField(PcStrings.desktop("First Life portrait UUID"), columns = 28)
+    private val allowPublishBox = PcAccessibleControls.accessibleCheckBox(PcStrings.desktop("Allow publish on web"), false)
+    private val maturePublishBox = PcAccessibleControls.accessibleCheckBox(PcStrings.desktop("Mature publish"), false)
+    private val saveAboutButton = JButton(PcStrings.desktop("Save profile"))
+    private val revertAboutButton = JButton(PcStrings.desktop("Revert"))
+    private val aboutEditorPanel = JPanel(BorderLayout(4, 4))
+    private val aboutHost = JPanel(BorderLayout())
+
+    // ---- Groups tab ----
+    private val groupModel = DefaultListModel<String>()
+    private val groupList = JList(groupModel).apply {
+        selectionMode = ListSelectionModel.SINGLE_SELECTION
+        accessibleContext.accessibleName = PcStrings.desktop("Resident groups")
+    }
+
+    // ---- Picks tab ----
+    private val pickModel = DefaultListModel<String>()
+    private val pickList = JList(pickModel).apply {
+        selectionMode = ListSelectionModel.SINGLE_SELECTION
+        accessibleContext.accessibleName = PcStrings.desktop("Resident picks")
+    }
+    private val pickDetailArea = JTextArea().apply {
+        isEditable = false
+        lineWrap = true
+        wrapStyleWord = true
+        preferredSize = Dimension(0, 110)
+        accessibleContext.accessibleName = PcStrings.desktop("Pick details")
+    }
+    private val pickNameField = PcAccessibleControls.accessibleTextField(PcStrings.desktop("Pick title"), columns = 20)
+    private val pickSnapshotField = PcAccessibleControls.accessibleTextField(PcStrings.desktop("Pick snapshot UUID"), columns = 24)
+    private val pickDescArea = JTextArea(3, 24).apply {
+        lineWrap = true
+        wrapStyleWord = true
+        accessibleContext.accessibleName = PcStrings.desktop("Pick description")
+    }
+    private val pickEnabledBox = PcAccessibleControls.accessibleCheckBox(PcStrings.desktop("Pick enabled"), true)
+    private val pickNewButton = JButton(PcStrings.desktop("New pick"))
+    private val pickSaveButton = JButton(PcStrings.desktop("Save pick"))
+    private val pickDeleteButton = JButton(PcStrings.desktop("Delete pick"))
+    private val teleportPickButton = JButton(PcStrings.desktop("Teleport to pick"))
+    private val pickEditorPanel = JPanel(BorderLayout(4, 4))
+
+    // ---- Classifieds tab ----
+    private val classifiedModel = DefaultListModel<String>()
+    private val classifiedList = JList(classifiedModel).apply {
+        selectionMode = ListSelectionModel.SINGLE_SELECTION
+        accessibleContext.accessibleName = PcStrings.desktop("Resident classifieds")
+    }
+    private val classifiedDetailArea = JTextArea().apply {
+        isEditable = false
+        lineWrap = true
+        wrapStyleWord = true
+        preferredSize = Dimension(0, 110)
+        accessibleContext.accessibleName = PcStrings.desktop("Classified details")
+    }
+    private val classifiedNameField = PcAccessibleControls.accessibleTextField(PcStrings.desktop("Classified title"), columns = 20)
+    private val classifiedCategoryCombo = PcAccessibleControls.accessibleComboBox(
+        label = PcStrings.desktop("Classified category"),
+        items = PcClassifiedCategory.entries.toTypedArray(),
+    )
+    private val classifiedPriceField = PcAccessibleControls.accessibleTextField(PcStrings.desktop("Listing fee in L$"), text = "0", columns = 8)
+    private val classifiedSnapshotField = PcAccessibleControls.accessibleTextField(PcStrings.desktop("Classified snapshot UUID"), columns = 24)
+    private val classifiedDescArea = JTextArea(3, 24).apply {
+        lineWrap = true
+        wrapStyleWord = true
+        accessibleContext.accessibleName = PcStrings.desktop("Classified description")
+    }
+    private val classifiedMatureBox = PcAccessibleControls.accessibleCheckBox(PcStrings.desktop("Mature listing"), false)
+    private val classifiedAutoRenewBox = PcAccessibleControls.accessibleCheckBox(PcStrings.desktop("Auto-renew weekly"), false)
+    private val classifiedNewButton = JButton(PcStrings.desktop("New classified"))
+    private val classifiedSaveButton = JButton(PcStrings.desktop("Save classified"))
+    private val classifiedDeleteButton = JButton(PcStrings.desktop("Delete classified"))
+    private val teleportClassifiedButton = JButton(PcStrings.desktop("Teleport to classified"))
+    private val classifiedEditorPanel = JPanel(BorderLayout(4, 4))
+
+    // ---- Notes tab ----
+    private val notesArea = JTextArea(8, 30).apply {
+        isEditable = false
+        lineWrap = true
+        wrapStyleWord = true
+        accessibleContext.accessibleName = PcStrings.desktop("Private resident notes")
+    }
+    private val notesCountLabel = JLabel(PcStrings.desktop("0 / 65534 chars"))
+    private val saveNotesButton = JButton(PcStrings.desktop("Save notes"))
 
     private var currentAvatar: Uuid? = null
+    private var currentProfile: AvatarProfile? = null
     private var picks: List<ProfilePick> = emptyList()
     private var currentPickDetail: ProfilePickDetail? = null
+    private var editingNewPick = false
+    private var classifieds: List<ClassifiedSummary> = emptyList()
+    private var currentClassifiedDetail: ClassifiedDetail? = null
+    private var editingNewClassified = false
     private var loading = false
+    private var suppressDirty = false
+    private var aboutDirty = false
+    private var pickDirty = false
+    private var classifiedDirty = false
+    private var notesDirty = false
 
     init {
         val form = JPanel(BorderLayout(6, 0))
@@ -509,39 +649,278 @@ class ProfilePanel(
         form.add(formEast, BorderLayout.EAST)
         add(form, BorderLayout.NORTH)
 
-        profileArea.isEditable = false
-        profileArea.lineWrap = true
-        profileArea.wrapStyleWord = true
-        pickDetailArea.isEditable = false
-        pickDetailArea.lineWrap = true
-        pickDetailArea.wrapStyleWord = true
-        pickList.selectionMode = ListSelectionModel.SINGLE_SELECTION
-        val picksSide = JPanel(BorderLayout())
-        picksSide.add(JScrollPane(pickList), BorderLayout.CENTER)
-        val pickDetailPane = JPanel(BorderLayout())
-        pickDetailPane.add(JScrollPane(pickDetailArea), BorderLayout.CENTER)
-        val pickActions = JPanel(FlowLayout(FlowLayout.LEFT))
-        teleportPickButton.isEnabled = false
-        pickActions.add(teleportPickButton)
-        pickDetailPane.add(pickActions, BorderLayout.SOUTH)
-        picksSide.add(pickDetailPane, BorderLayout.SOUTH)
-        pickDetailArea.preferredSize = java.awt.Dimension(0, 120)
-        val split = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, JScrollPane(profileArea), picksSide)
-        split.dividerLocation = 340
-        add(split, BorderLayout.CENTER)
+        buildAboutTab()
+        val groupsTab = buildGroupsTab()
+        val picksTab = buildPicksTab()
+        val classifiedsTab = buildClassifiedsTab()
+        val notesTab = buildNotesTab()
+
+        profileTabs.addTab(PcStrings.desktop("About"), aboutHost)
+        profileTabs.addTab(PcStrings.desktop("Groups"), groupsTab)
+        profileTabs.addTab(PcStrings.desktop("Picks"), picksTab)
+        profileTabs.addTab(PcStrings.desktop("Classifieds"), classifiedsTab)
+        profileTabs.addTab(PcStrings.desktop("Notes"), notesTab)
+        add(profileTabs, BorderLayout.CENTER)
         add(statusLabel, BorderLayout.SOUTH)
 
+        wireDirtyTrackers()
+        wireActions()
+        updateEditModeUi()
+    }
+
+    /** Test/inspection helper: titles of the five profile tabs. */
+    fun tabTitles(): List<String> = (0 until profileTabs.tabCount).map { profileTabs.getTitleAt(it) }
+
+    /** True when the currently loaded profile belongs to `session.selfId`. */
+    fun isOwnProfileLoaded(): Boolean {
+        val self = session.selfId ?: return false
+        return currentAvatar == self
+    }
+
+    /** True when any inline editor has unsaved modifications. */
+    fun hasUnsavedChanges(): Boolean = aboutDirty || pickDirty || classifiedDirty || notesDirty
+
+    /** Currently loaded avatar UUID, if any. */
+    fun loadedAvatarId(): Uuid? = currentAvatar
+
+    private fun buildAboutTab() {
+        val editGrid = JPanel(GridBagLayout())
+        editGrid.border = BorderFactory.createEmptyBorder(4, 4, 4, 4)
+        val gbc = GridBagConstraints().apply {
+            insets = Insets(3, 4, 3, 4)
+            anchor = GridBagConstraints.WEST
+            fill = GridBagConstraints.HORIZONTAL
+        }
+        fun row(y: Int, label: String, comp: JComponent, growY: Double = 0.0) {
+            gbc.gridx = 0
+            gbc.gridy = y
+            gbc.weightx = 0.0
+            gbc.weighty = 0.0
+            gbc.fill = GridBagConstraints.NONE
+            editGrid.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop(label), comp), gbc)
+            gbc.gridx = 1
+            gbc.weightx = 1.0
+            gbc.weighty = growY
+            gbc.fill = if (growY > 0.0) GridBagConstraints.BOTH else GridBagConstraints.HORIZONTAL
+            editGrid.add(comp, gbc)
+        }
+        row(0, "SL Bio:", JScrollPane(slAboutField), growY = 0.6)
+        row(1, "FL Bio:", JScrollPane(flAboutField), growY = 0.4)
+        row(2, "Web URL:", webUrlField)
+        row(3, "SL Portrait UUID:", slPortraitField)
+        row(4, "FL Portrait UUID:", flPortraitField)
+        val flagsRow = JPanel(FlowLayout(FlowLayout.LEFT, 8, 0)).apply {
+            add(allowPublishBox)
+            add(maturePublishBox)
+        }
+        gbc.gridx = 0
+        gbc.gridy = 5
+        gbc.gridwidth = 2
+        gbc.weightx = 1.0
+        gbc.weighty = 0.0
+        gbc.fill = GridBagConstraints.HORIZONTAL
+        editGrid.add(flagsRow, gbc)
+        gbc.gridwidth = 1
+
+        val aboutButtons = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2)).apply {
+            add(saveAboutButton)
+            add(revertAboutButton)
+        }
+        aboutEditorPanel.add(aboutMetaLabel, BorderLayout.NORTH)
+        aboutEditorPanel.add(editGrid, BorderLayout.CENTER)
+        aboutEditorPanel.add(aboutButtons, BorderLayout.SOUTH)
+
+        aboutHost.add(JScrollPane(profileArea), BorderLayout.CENTER)
+    }
+
+    private fun buildGroupsTab(): JPanel = JPanel(BorderLayout()).apply {
+        add(JScrollPane(groupList), BorderLayout.CENTER)
+    }
+
+    private fun buildPicksTab(): JPanel {
+        val grid = JPanel(GridBagLayout())
+        val gbc = GridBagConstraints().apply {
+            insets = Insets(2, 4, 2, 4)
+            anchor = GridBagConstraints.WEST
+            fill = GridBagConstraints.HORIZONTAL
+        }
+        fun row(y: Int, label: String, comp: JComponent, growY: Double = 0.0) {
+            gbc.gridx = 0
+            gbc.gridy = y
+            gbc.weightx = 0.0
+            gbc.weighty = 0.0
+            gbc.fill = GridBagConstraints.NONE
+            grid.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop(label), comp), gbc)
+            gbc.gridx = 1
+            gbc.weightx = 1.0
+            gbc.weighty = growY
+            gbc.fill = if (growY > 0.0) GridBagConstraints.BOTH else GridBagConstraints.HORIZONTAL
+            grid.add(comp, gbc)
+        }
+        row(0, "Title:", pickNameField)
+        row(1, "Snapshot UUID:", pickSnapshotField)
+        row(2, "Description:", JScrollPane(pickDescArea), growY = 1.0)
+        gbc.gridx = 1
+        gbc.gridy = 3
+        gbc.weighty = 0.0
+        gbc.fill = GridBagConstraints.HORIZONTAL
+        grid.add(pickEnabledBox, gbc)
+
+        val editButtons = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2)).apply {
+            add(pickNewButton)
+            add(pickSaveButton)
+            add(pickDeleteButton)
+        }
+        pickEditorPanel.border = BorderFactory.createTitledBorder(PcStrings.desktop("Edit Pick"))
+        pickEditorPanel.add(grid, BorderLayout.CENTER)
+        pickEditorPanel.add(editButtons, BorderLayout.SOUTH)
+
+        val detailPane = JPanel(BorderLayout(4, 4))
+        detailPane.add(JScrollPane(pickDetailArea), BorderLayout.CENTER)
+        val actions = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2)).apply {
+            teleportPickButton.isEnabled = false
+            add(teleportPickButton)
+        }
+        detailPane.add(actions, BorderLayout.NORTH)
+        detailPane.add(pickEditorPanel, BorderLayout.SOUTH)
+
+        val split = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, JScrollPane(pickList), detailPane)
+        split.dividerLocation = 210
+        return JPanel(BorderLayout()).apply { add(split, BorderLayout.CENTER) }
+    }
+
+    private fun buildClassifiedsTab(): JPanel {
+        val grid = JPanel(GridBagLayout())
+        val gbc = GridBagConstraints().apply {
+            insets = Insets(2, 4, 2, 4)
+            anchor = GridBagConstraints.WEST
+            fill = GridBagConstraints.HORIZONTAL
+        }
+        fun row(y: Int, label: String, comp: JComponent, growY: Double = 0.0) {
+            gbc.gridx = 0
+            gbc.gridy = y
+            gbc.weightx = 0.0
+            gbc.weighty = 0.0
+            gbc.fill = GridBagConstraints.NONE
+            grid.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop(label), comp), gbc)
+            gbc.gridx = 1
+            gbc.weightx = 1.0
+            gbc.weighty = growY
+            gbc.fill = if (growY > 0.0) GridBagConstraints.BOTH else GridBagConstraints.HORIZONTAL
+            grid.add(comp, gbc)
+        }
+        row(0, "Title:", classifiedNameField)
+        row(1, "Category:", classifiedCategoryCombo)
+        row(2, "Listing fee (L$):", classifiedPriceField)
+        row(3, "Snapshot UUID:", classifiedSnapshotField)
+        row(4, "Description:", JScrollPane(classifiedDescArea), growY = 1.0)
+        val flags = JPanel(FlowLayout(FlowLayout.LEFT, 8, 0)).apply {
+            add(classifiedMatureBox)
+            add(classifiedAutoRenewBox)
+        }
+        gbc.gridx = 0
+        gbc.gridy = 5
+        gbc.gridwidth = 2
+        gbc.weighty = 0.0
+        gbc.fill = GridBagConstraints.HORIZONTAL
+        grid.add(flags, gbc)
+        gbc.gridwidth = 1
+
+        val editButtons = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2)).apply {
+            add(classifiedNewButton)
+            add(classifiedSaveButton)
+            add(classifiedDeleteButton)
+        }
+        classifiedEditorPanel.border = BorderFactory.createTitledBorder(PcStrings.desktop("Edit Classified"))
+        classifiedEditorPanel.add(grid, BorderLayout.CENTER)
+        classifiedEditorPanel.add(editButtons, BorderLayout.SOUTH)
+
+        val detailPane = JPanel(BorderLayout(4, 4))
+        detailPane.add(JScrollPane(classifiedDetailArea), BorderLayout.CENTER)
+        val actions = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2)).apply {
+            teleportClassifiedButton.isEnabled = false
+            add(teleportClassifiedButton)
+        }
+        detailPane.add(actions, BorderLayout.NORTH)
+        detailPane.add(classifiedEditorPanel, BorderLayout.SOUTH)
+
+        val split = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, JScrollPane(classifiedList), detailPane)
+        split.dividerLocation = 210
+        return JPanel(BorderLayout()).apply { add(split, BorderLayout.CENTER) }
+    }
+
+    private fun buildNotesTab(): JPanel {
+        val bar = JPanel(BorderLayout())
+        bar.add(notesCountLabel, BorderLayout.WEST)
+        saveNotesButton.isEnabled = false
+        bar.add(saveNotesButton, BorderLayout.EAST)
+        return JPanel(BorderLayout(4, 4)).apply {
+            border = BorderFactory.createEmptyBorder(4, 4, 4, 4)
+            add(JScrollPane(notesArea), BorderLayout.CENTER)
+            add(bar, BorderLayout.SOUTH)
+        }
+    }
+
+    private fun docListener(onChange: () -> Unit): DocumentListener = object : DocumentListener {
+        override fun insertUpdate(e: DocumentEvent) {
+            if (!suppressDirty) onChange()
+        }
+
+        override fun removeUpdate(e: DocumentEvent) {
+            if (!suppressDirty) onChange()
+        }
+
+        override fun changedUpdate(e: DocumentEvent) {
+            if (!suppressDirty) onChange()
+        }
+    }
+
+    private fun wireDirtyTrackers() {
+        val markAbout = docListener { aboutDirty = true }
+        slAboutField.document.addDocumentListener(markAbout)
+        flAboutField.document.addDocumentListener(markAbout)
+        webUrlField.document.addDocumentListener(markAbout)
+        slPortraitField.document.addDocumentListener(markAbout)
+        flPortraitField.document.addDocumentListener(markAbout)
+        allowPublishBox.addActionListener { if (!suppressDirty) aboutDirty = true }
+        maturePublishBox.addActionListener { if (!suppressDirty) aboutDirty = true }
+
+        val markPick = docListener { pickDirty = true }
+        pickNameField.document.addDocumentListener(markPick)
+        pickSnapshotField.document.addDocumentListener(markPick)
+        pickDescArea.document.addDocumentListener(markPick)
+        pickEnabledBox.addActionListener { if (!suppressDirty) pickDirty = true }
+
+        val markClassified = docListener { classifiedDirty = true }
+        classifiedNameField.document.addDocumentListener(markClassified)
+        classifiedPriceField.document.addDocumentListener(markClassified)
+        classifiedSnapshotField.document.addDocumentListener(markClassified)
+        classifiedDescArea.document.addDocumentListener(markClassified)
+        classifiedCategoryCombo.addActionListener { if (!suppressDirty) classifiedDirty = true }
+        classifiedMatureBox.addActionListener { if (!suppressDirty) classifiedDirty = true }
+        classifiedAutoRenewBox.addActionListener { if (!suppressDirty) classifiedDirty = true }
+
+        notesArea.document.addDocumentListener(object : DocumentListener {
+            private fun update() {
+                notesCountLabel.text = PcStrings.desktop("${notesArea.text.length} / 65534 chars")
+                if (!suppressDirty) notesDirty = true
+            }
+
+            override fun insertUpdate(e: DocumentEvent) = update()
+            override fun removeUpdate(e: DocumentEvent) = update()
+            override fun changedUpdate(e: DocumentEvent) = update()
+        })
+    }
+
+    private fun wireActions() {
         loadButton.addActionListener {
             val id = runCatching { Uuid.fromString(uuidField.text.trim()) }.getOrNull()
             if (id == null) {
-                statusLabel.text = "That is not an avatar UUID."
+                statusLabel.text = PcStrings.desktop("That is not an avatar UUID.")
             } else {
                 showProfile(id)
             }
         }
-        // L$ payments (mirror cycle 77): opens the confirmed payment
-        // modal for the profile on screen. Disabled until a profile is
-        // loaded — there is no resident to pay before then.
         payButton.isEnabled = false
         payButton.addActionListener {
             val id = currentAvatar ?: return@addActionListener
@@ -552,10 +931,18 @@ class ProfilePanel(
             val id = currentAvatar ?: return@addActionListener
             onShareWithResident(id, session.nameOf(id) ?: id.toString())
         }
+        saveAboutButton.addActionListener { saveOwnProfileFromUi() }
+        revertAboutButton.addActionListener {
+            currentProfile?.let { populateAboutFields(it) }
+            aboutDirty = false
+            statusLabel.text = PcStrings.desktop("Reverted profile edits.")
+        }
+
         pickList.addListSelectionListener { e ->
             if (e.valueIsAdjusting) return@addListSelectionListener
             val pick = picks.getOrNull(pickList.selectedIndex) ?: return@addListSelectionListener
             val avatar = currentAvatar ?: return@addListSelectionListener
+            editingNewPick = false
             loadPickDetail(avatar, pick)
         }
         teleportPickButton.addActionListener {
@@ -564,61 +951,440 @@ class ProfilePanel(
                 ?: DefaultTeleportDestinationResolver.resolvePick(detail)
             applyTeleportResolution(resolution, statusLabel, onStatus)
         }
+        pickNewButton.addActionListener {
+            editingNewPick = true
+            currentPickDetail = null
+            pickList.clearSelection()
+            suppressDirty = true
+            pickNameField.text = ""
+            pickSnapshotField.text = ""
+            pickDescArea.text = ""
+            pickEnabledBox.isSelected = true
+            suppressDirty = false
+            pickDirty = false
+            pickDeleteButton.isEnabled = false
+            statusLabel.text = PcStrings.desktop("Creating a new pick at your current location.")
+        }
+        pickSaveButton.addActionListener { savePickFromUi() }
+        pickDeleteButton.addActionListener { deleteSelectedPickFromUi() }
+
+        classifiedList.addListSelectionListener { e ->
+            if (e.valueIsAdjusting) return@addListSelectionListener
+            val summary = classifieds.getOrNull(classifiedList.selectedIndex) ?: return@addListSelectionListener
+            editingNewClassified = false
+            loadClassifiedDetail(summary)
+        }
+        teleportClassifiedButton.addActionListener {
+            val detail = currentClassifiedDetail ?: return@addActionListener
+            val resolution = onTeleportClassified?.invoke(detail) ?: resolveClassifiedTeleport(detail)
+            applyTeleportResolution(resolution, statusLabel, onStatus)
+        }
+        classifiedNewButton.addActionListener {
+            editingNewClassified = true
+            currentClassifiedDetail = null
+            classifiedList.clearSelection()
+            suppressDirty = true
+            classifiedNameField.text = ""
+            classifiedCategoryCombo.selectedItem = PcClassifiedCategory.ANY
+            classifiedPriceField.text = "0"
+            classifiedSnapshotField.text = ""
+            classifiedDescArea.text = ""
+            classifiedMatureBox.isSelected = false
+            classifiedAutoRenewBox.isSelected = false
+            suppressDirty = false
+            classifiedDirty = false
+            classifiedDeleteButton.isEnabled = false
+            statusLabel.text = PcStrings.desktop("Creating a new classified at your current location.")
+        }
+        classifiedSaveButton.addActionListener { saveClassifiedFromUi() }
+        classifiedDeleteButton.addActionListener { deleteSelectedClassifiedFromUi() }
+
+        saveNotesButton.addActionListener { saveNotesFromUi() }
     }
 
-    /** Load [id]'s profile and picks (the Search tab's View profile lands here). */
-    fun showProfile(id: Uuid) {
+    private fun resolveClassifiedTeleport(detail: ClassifiedDetail): TeleportResolution {
+        if (detail.simName.isBlank()) {
+            return TeleportResolution.Unavailable(PcStrings.desktop("This classified has no region destination."))
+        }
+        val x = (detail.posGlobal.x % 256.0).toInt().coerceIn(0, 255)
+        val y = (detail.posGlobal.y % 256.0).toInt().coerceIn(0, 255)
+        val z = detail.posGlobal.z.toInt().coerceIn(0, 4096)
+        return TeleportResolution.Target(TeleportLocation(detail.simName, x, y, z))
+    }
+
+    private fun updateEditModeUi() {
+        val isOwn = isOwnProfileLoaded()
+        aboutHost.removeAll()
+        if (isOwn && currentProfile != null) {
+            aboutHost.add(aboutEditorPanel, BorderLayout.CENTER)
+        } else {
+            aboutHost.add(JScrollPane(profileArea), BorderLayout.CENTER)
+        }
+        aboutHost.revalidate()
+        aboutHost.repaint()
+
+        pickEditorPanel.isVisible = isOwn
+        pickDeleteButton.isEnabled = isOwn && currentPickDetail != null && !editingNewPick
+        classifiedEditorPanel.isVisible = isOwn
+        classifiedDeleteButton.isEnabled = isOwn && currentClassifiedDetail != null && !editingNewClassified
+
+        val hasAvatar = currentAvatar != null
+        notesArea.isEditable = hasAvatar
+        saveNotesButton.isEnabled = hasAvatar
+    }
+
+    private fun populateAboutFields(profile: AvatarProfile) {
+        suppressDirty = true
+        val name = session.nameOf(profile.id) ?: profile.id.toString()
+        aboutMetaLabel.text = PcStrings.desktop("$name · Born: ${profile.bornOn.ifBlank { "Unknown" }}")
+        slAboutField.text = profile.about
+        flAboutField.text = profile.flAbout
+        webUrlField.text = profile.profileUrl
+        slPortraitField.text = PcProfileWire.maskPortraitUuid(profile.imageId)?.toString().orEmpty()
+        flPortraitField.text = PcProfileWire.maskPortraitUuid(profile.flImageId)?.toString().orEmpty()
+        allowPublishBox.isSelected = (profile.flags and ProfileFlags.ALLOW_PUBLISH) != 0L
+        maturePublishBox.isSelected = (profile.flags and ProfileFlags.MATURE_PUBLISH) != 0L
+        suppressDirty = false
+        aboutDirty = false
+    }
+
+    private fun populateGroups(groups: List<AvatarGroupMembership>?) {
+        groupModel.clear()
+        if (groups.isNullOrEmpty()) {
+            groupModel.addElement(PcStrings.desktop("No groups reported by the grid."))
+        } else {
+            for (g in groups) {
+                val titlePart = if (g.groupTitle.isNotBlank()) " — ${g.groupTitle}" else ""
+                groupModel.addElement("${g.groupName.ifBlank { g.groupId.toString() }}$titlePart")
+            }
+        }
+    }
+
+    private fun saveOwnProfileFromUi() {
+        val sid = sessionIdProvider()
+        if (!isOwnProfileLoaded() || sid == null) {
+            statusLabel.text = PcStrings.desktop("Session unavailable — cannot save profile.")
+            return
+        }
+        val slImage = PcProfileFormValidator.parseOptionalUuid(slPortraitField.text)
+        if (slImage == null) {
+            statusLabel.text = PcStrings.desktop("Second Life portrait UUID is invalid.")
+            return
+        }
+        val flImage = PcProfileFormValidator.parseOptionalUuid(flPortraitField.text)
+        if (flImage == null) {
+            statusLabel.text = PcStrings.desktop("First Life portrait UUID is invalid.")
+            return
+        }
+        runCatching {
+            val updated = session.updateOwnProfile(
+                sessionId = sid,
+                aboutText = slAboutField.text,
+                flAboutText = flAboutField.text,
+                profileUrl = webUrlField.text,
+                imageId = slImage,
+                flImageId = flImage,
+                allowPublish = allowPublishBox.isSelected,
+                maturePublish = maturePublishBox.isSelected,
+            )
+            currentProfile = updated
+            aboutDirty = false
+            statusLabel.text = PcStrings.desktop("Profile saved to grid.")
+            onStatus(PcStrings.desktop("Profile updated."))
+        }.onFailure { err ->
+            statusLabel.text = PcStrings.desktop("Save profile failed: ${err.message ?: err.javaClass.simpleName}")
+        }
+    }
+
+    private fun savePickFromUi() {
+        val sid = sessionIdProvider()
+        if (!isOwnProfileLoaded() || sid == null) {
+            statusLabel.text = PcStrings.desktop("Session unavailable — cannot save pick.")
+            return
+        }
+        val name = pickNameField.text.trim()
+        if (name.isEmpty()) {
+            statusLabel.text = PcStrings.desktop("Enter a title for the pick.")
+            return
+        }
+        val snapId = PcProfileFormValidator.parseOptionalUuid(pickSnapshotField.text)
+        if (snapId == null) {
+            statusLabel.text = PcStrings.desktop("Pick snapshot UUID is invalid.")
+            return
+        }
+        val existing = if (editingNewPick) null else currentPickDetail
+        runCatching {
+            val saved = session.savePick(
+                sessionId = sid,
+                pickId = existing?.pickId ?: Uuid.random(),
+                name = name,
+                desc = pickDescArea.text,
+                snapshotId = snapId,
+                parcelId = existing?.parcelId ?: Uuid.ZERO,
+                posGlobal = existing?.posGlobal ?: PcProfileFormValidator.currentGlobalPosition(session),
+                topPick = existing?.topPick ?: false,
+                sortOrder = existing?.sortOrder ?: picks.size,
+                enabled = pickEnabledBox.isSelected,
+            )
+            currentPickDetail = saved
+            editingNewPick = false
+            pickDirty = false
+            picks = picks.filterNot { it.id == saved.pickId } + ProfilePick(saved.pickId, saved.name)
+            pickModel.clear()
+            picks.forEach { pickModel.addElement(pickLine(it)) }
+            pickDetailArea.text = pickDetailText(saved)
+            pickDeleteButton.isEnabled = true
+            statusLabel.text = PcStrings.desktop("Pick saved: ${saved.name}")
+            onStatus(PcStrings.desktop("Pick saved."))
+        }.onFailure { err ->
+            statusLabel.text = PcStrings.desktop("Save pick failed: ${err.message ?: err.javaClass.simpleName}")
+        }
+    }
+
+    private fun deleteSelectedPickFromUi() {
+        val sid = sessionIdProvider()
+        val detail = currentPickDetail ?: return
+        if (!isOwnProfileLoaded() || sid == null) return
+        val confirm = JOptionPane.showConfirmDialog(
+            this,
+            PcStrings.desktop("Delete pick \"${detail.name}\"?"),
+            PcStrings.desktop("Delete Pick"),
+            JOptionPane.YES_NO_OPTION,
+        )
+        if (confirm != JOptionPane.YES_OPTION) return
+        runCatching {
+            session.deletePick(sid, detail.pickId)
+            picks = picks.filterNot { it.id == detail.pickId }
+            currentPickDetail = null
+            pickDirty = false
+            pickModel.clear()
+            picks.forEach { pickModel.addElement(pickLine(it)) }
+            pickDetailArea.text = ""
+            pickDeleteButton.isEnabled = false
+            teleportPickButton.isEnabled = false
+            statusLabel.text = PcStrings.desktop("Pick deleted.")
+            onStatus(PcStrings.desktop("Pick deleted."))
+        }.onFailure { err ->
+            statusLabel.text = PcStrings.desktop("Delete pick failed: ${err.message ?: err.javaClass.simpleName}")
+        }
+    }
+
+    private fun saveClassifiedFromUi() {
+        val sid = sessionIdProvider()
+        if (!isOwnProfileLoaded() || sid == null) {
+            statusLabel.text = PcStrings.desktop("Session unavailable — cannot save classified.")
+            return
+        }
+        val name = classifiedNameField.text.trim()
+        if (name.isEmpty()) {
+            statusLabel.text = PcStrings.desktop("Enter a title for the classified.")
+            return
+        }
+        val price = PcProfileFormValidator.parseListingFee(classifiedPriceField.text)
+        if (price == null) {
+            statusLabel.text = PcStrings.desktop("Listing fee must be a whole number >= 0 L$.")
+            return
+        }
+        val snapId = PcProfileFormValidator.parseOptionalUuid(classifiedSnapshotField.text)
+        if (snapId == null) {
+            statusLabel.text = PcStrings.desktop("Classified snapshot UUID is invalid.")
+            return
+        }
+        if (price > 0) {
+            val confirm = JOptionPane.showConfirmDialog(
+                this,
+                PcStrings.desktop("Publish classified \"$name\" with a listing fee of L\$$price?"),
+                PcStrings.desktop("Confirm Classified Fee"),
+                JOptionPane.YES_NO_OPTION,
+            )
+            if (confirm != JOptionPane.YES_OPTION) return
+        }
+        val existing = if (editingNewClassified) null else currentClassifiedDetail
+        val cat = (classifiedCategoryCombo.selectedItem as? PcClassifiedCategory) ?: PcClassifiedCategory.ANY
+        var flags = PcClassifiedFlags.ENABLED
+        if (classifiedMatureBox.isSelected) flags = flags or PcClassifiedFlags.MATURE
+        if (classifiedAutoRenewBox.isSelected) flags = flags or PcClassifiedFlags.AUTO_RENEW
+        runCatching {
+            val saved = session.saveClassified(
+                sessionId = sid,
+                classifiedId = existing?.classifiedId ?: Uuid.random(),
+                name = name,
+                desc = classifiedDescArea.text,
+                category = cat.code,
+                snapshotId = snapId,
+                parcelId = existing?.parcelId ?: Uuid.ZERO,
+                parentEstate = existing?.parentEstate ?: 0L,
+                posGlobal = existing?.posGlobal ?: PcProfileFormValidator.currentGlobalPosition(session),
+                classifiedFlags = flags,
+                priceForListing = price,
+            )
+            currentClassifiedDetail = saved
+            editingNewClassified = false
+            classifiedDirty = false
+            classifieds = classifieds.filterNot { it.id == saved.classifiedId } + ClassifiedSummary(saved.classifiedId, saved.name)
+            classifiedModel.clear()
+            classifieds.forEach { classifiedModel.addElement(it.name.ifBlank { it.id.toString() }) }
+            classifiedDetailArea.text = classifiedDetailText(saved)
+            classifiedDeleteButton.isEnabled = true
+            statusLabel.text = PcStrings.desktop("Classified saved: ${saved.name}")
+            onStatus(PcStrings.desktop("Classified saved."))
+        }.onFailure { err ->
+            statusLabel.text = PcStrings.desktop("Save classified failed: ${err.message ?: err.javaClass.simpleName}")
+        }
+    }
+
+    private fun deleteSelectedClassifiedFromUi() {
+        val sid = sessionIdProvider()
+        val detail = currentClassifiedDetail ?: return
+        if (!isOwnProfileLoaded() || sid == null) return
+        val confirm = JOptionPane.showConfirmDialog(
+            this,
+            PcStrings.desktop("Delete classified \"${detail.name}\"?"),
+            PcStrings.desktop("Delete Classified"),
+            JOptionPane.YES_NO_OPTION,
+        )
+        if (confirm != JOptionPane.YES_OPTION) return
+        runCatching {
+            session.deleteClassified(sid, detail.classifiedId)
+            classifieds = classifieds.filterNot { it.id == detail.classifiedId }
+            currentClassifiedDetail = null
+            classifiedDirty = false
+            classifiedModel.clear()
+            classifieds.forEach { classifiedModel.addElement(it.name.ifBlank { it.id.toString() }) }
+            classifiedDetailArea.text = ""
+            classifiedDeleteButton.isEnabled = false
+            teleportClassifiedButton.isEnabled = false
+            statusLabel.text = PcStrings.desktop("Classified deleted.")
+            onStatus(PcStrings.desktop("Classified deleted."))
+        }.onFailure { err ->
+            statusLabel.text = PcStrings.desktop("Delete classified failed: ${err.message ?: err.javaClass.simpleName}")
+        }
+    }
+
+    private fun saveNotesFromUi() {
+        val avatar = currentAvatar ?: return
+        runCatching {
+            session.updateAvatarNotes(avatar, notesArea.text)
+            notesDirty = false
+            statusLabel.text = PcStrings.desktop("Notes saved.")
+            onStatus(PcStrings.desktop("Resident notes saved."))
+        }.onFailure { err ->
+            statusLabel.text = PcStrings.desktop("Save notes failed: ${err.message ?: err.javaClass.simpleName}")
+        }
+    }
+
+    private fun classifiedDetailText(d: ClassifiedDetail): String = buildString {
+        appendLine(d.name.ifBlank { PcStrings.desktop("(untitled classified)") })
+        appendLine("${PcStrings.desktop("Category:")} ${PcClassifiedCategory.fromCode(d.category).label}")
+        appendLine("${PcStrings.desktop("Listing fee:")} L\$${d.priceForListing}")
+        if (d.simName.isNotBlank()) {
+            val parcelPart = if (d.parcelName.isNotBlank()) " — ${d.parcelName}" else ""
+            appendLine("${PcStrings.desktop("Location:")} ${d.simName}$parcelPart")
+        }
+        if (d.desc.isNotBlank()) {
+            appendLine()
+            append(d.desc.trim())
+        }
+    }
+
+    /** Load [id]'s profile, groups, picks, classifieds, and notes. */
+    fun showProfile(id: Uuid, force: Boolean = false) {
         if (loading) return
+        if (!force && hasUnsavedChanges() && currentAvatar != null && currentAvatar != id) {
+            val confirm = JOptionPane.showConfirmDialog(
+                this,
+                PcStrings.desktop("Discard unsaved profile edits and load another resident?"),
+                PcStrings.desktop("Unsaved Changes"),
+                JOptionPane.YES_NO_OPTION,
+            )
+            if (confirm != JOptionPane.YES_OPTION) return
+        }
         uuidField.text = id.toString()
         currentAvatar = id
+        currentProfile = null
+        aboutDirty = false
+        pickDirty = false
+        classifiedDirty = false
+        notesDirty = false
         loading = true
         loadButton.isEnabled = false
-        statusLabel.text = "Loading profile…"
+        statusLabel.text = PcStrings.desktop("Loading profile…")
         profileArea.text = ""
+        groupModel.clear()
         pickDetailArea.text = ""
         pickModel.clear()
         picks = emptyList()
         currentPickDetail = null
+        editingNewPick = false
         teleportPickButton.isEnabled = false
+        classifiedDetailArea.text = ""
+        classifiedModel.clear()
+        classifieds = emptyList()
+        currentClassifiedDetail = null
+        editingNewClassified = false
+        teleportClassifiedButton.isEnabled = false
+        suppressDirty = true
+        notesArea.text = ""
+        notesCountLabel.text = PcStrings.desktop("0 / 65534 chars")
+        suppressDirty = false
+        updateEditModeUi()
         panelScope.launch {
             try {
                 val result = fetchProfileBundle(
                     requestProfile = { session.requestProfile(id) },
                     requestPicks = { session.requestPicks(id) },
                     requestNotes = { session.requestNotes(id) },
+                    requestClassifieds = { session.requestClassifieds(id) },
                 )
                 val profile = result.profile
                 val fetchedPicks = result.picks
                 val notes = result.notes
+                val fetchedClassifieds = result.classifieds
+                val groups = session.profileStore.profileOf(id)?.groups
                 SwingUtilities.invokeLater {
+                    currentProfile = profile
                     if (profile == null) {
-                        statusLabel.text = "The grid did not send a profile for this resident."
+                        statusLabel.text = PcStrings.desktop("The grid did not send a profile for this resident.")
                     } else {
                         val name = session.nameOf(id) ?: id.toString()
                         profileArea.text = profileText(name, profile, notes)
                         profileArea.caretPosition = 0
-                        statusLabel.text = "Profile loaded."
+                        populateAboutFields(profile)
+                        statusLabel.text = PcStrings.desktop("Profile loaded.")
                     }
+                    populateGroups(groups)
                     if (fetchedPicks != null) {
                         picks = fetchedPicks
                         fetchedPicks.forEach { pickModel.addElement(pickLine(it)) }
-                        if (profile != null) {
-                            statusLabel.text = "Profile loaded — ${fetchedPicks.size} pick(s)."
-                        }
                     }
+                    if (fetchedClassifieds != null) {
+                        classifieds = fetchedClassifieds
+                        fetchedClassifieds.forEach { classifiedModel.addElement(it.name.ifBlank { it.id.toString() }) }
+                    }
+                    suppressDirty = true
+                    notesArea.text = notes.orEmpty()
+                    notesCountLabel.text = PcStrings.desktop("${notesArea.text.length} / 65534 chars")
+                    suppressDirty = false
+                    notesDirty = false
+                    if (profile != null) {
+                        val pCount = fetchedPicks?.size ?: 0
+                        val cCount = fetchedClassifieds?.size ?: 0
+                        statusLabel.text = PcStrings.desktop("Profile loaded — $pCount pick(s), $cCount classified(s).")
+                    }
+                    updateEditModeUi()
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 SwingUtilities.invokeLater {
-                    statusLabel.text = "Profile failed: ${e.message ?: e.javaClass.simpleName}"
+                    statusLabel.text = PcStrings.desktop("Profile failed: ${e.message ?: e.javaClass.simpleName}")
                 }
             } finally {
                 SwingUtilities.invokeLater {
                     loading = false
                     loadButton.isEnabled = true
-                    payButton.isEnabled = currentAvatar != null
-                    shareButton.isEnabled = currentAvatar != null
+                    payButton.isEnabled = currentAvatar != null && !isOwnProfileLoaded()
+                    shareButton.isEnabled = currentAvatar != null && !isOwnProfileLoaded()
                 }
             }
         }
@@ -627,22 +1393,73 @@ class ProfilePanel(
     private fun loadPickDetail(creatorId: Uuid, pick: ProfilePick) {
         currentPickDetail = null
         teleportPickButton.isEnabled = false
-        pickDetailArea.text = "Loading pick…"
+        pickDeleteButton.isEnabled = false
+        pickDetailArea.text = PcStrings.desktop("Loading pick…")
         panelScope.launch {
             try {
                 val detail = session.requestPickDetail(creatorId, pick.id)
                 SwingUtilities.invokeLater {
                     currentPickDetail = detail
                     teleportPickButton.isEnabled = detail != null && detail.simName.isNotBlank()
+                    pickDeleteButton.isEnabled = isOwnProfileLoaded() && detail != null
                     pickDetailArea.text =
-                        if (detail == null) "The grid did not send this pick's detail." else pickDetailText(detail)
+                        if (detail == null) PcStrings.desktop("The grid did not send this pick's detail.") else pickDetailText(detail)
                     pickDetailArea.caretPosition = 0
+                    if (detail != null) {
+                        suppressDirty = true
+                        pickNameField.text = detail.name
+                        pickSnapshotField.text = PcProfileWire.maskPortraitUuid(detail.snapshotId)?.toString().orEmpty()
+                        pickDescArea.text = detail.desc
+                        pickEnabledBox.isSelected = detail.enabled
+                        suppressDirty = false
+                        pickDirty = false
+                    }
                 }
             } catch (e: Exception) {
                 SwingUtilities.invokeLater {
                     currentPickDetail = null
                     teleportPickButton.isEnabled = false
-                    pickDetailArea.text = "Pick failed: ${e.message ?: e.javaClass.simpleName}"
+                    pickDeleteButton.isEnabled = false
+                    pickDetailArea.text = PcStrings.desktop("Pick failed: ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+        }
+    }
+
+    private fun loadClassifiedDetail(summary: ClassifiedSummary) {
+        currentClassifiedDetail = null
+        teleportClassifiedButton.isEnabled = false
+        classifiedDeleteButton.isEnabled = false
+        classifiedDetailArea.text = PcStrings.desktop("Loading classified…")
+        panelScope.launch {
+            try {
+                val detail = session.requestClassifiedDetail(summary.id)
+                SwingUtilities.invokeLater {
+                    currentClassifiedDetail = detail
+                    teleportClassifiedButton.isEnabled = detail != null && detail.simName.isNotBlank()
+                    classifiedDeleteButton.isEnabled = isOwnProfileLoaded() && detail != null
+                    classifiedDetailArea.text =
+                        if (detail == null) PcStrings.desktop("The grid did not send this classified's detail.") else classifiedDetailText(detail)
+                    classifiedDetailArea.caretPosition = 0
+                    if (detail != null) {
+                        suppressDirty = true
+                        classifiedNameField.text = detail.name
+                        classifiedCategoryCombo.selectedItem = PcClassifiedCategory.fromCode(detail.category)
+                        classifiedPriceField.text = detail.priceForListing.toString()
+                        classifiedSnapshotField.text = PcProfileWire.maskPortraitUuid(detail.snapshotId)?.toString().orEmpty()
+                        classifiedDescArea.text = detail.desc
+                        classifiedMatureBox.isSelected = (detail.classifiedFlags and PcClassifiedFlags.MATURE) != 0
+                        classifiedAutoRenewBox.isSelected = (detail.classifiedFlags and PcClassifiedFlags.AUTO_RENEW) != 0
+                        suppressDirty = false
+                        classifiedDirty = false
+                    }
+                }
+            } catch (e: Exception) {
+                SwingUtilities.invokeLater {
+                    currentClassifiedDetail = null
+                    teleportClassifiedButton.isEnabled = false
+                    classifiedDeleteButton.isEnabled = false
+                    classifiedDetailArea.text = PcStrings.desktop("Classified failed: ${e.message ?: e.javaClass.simpleName}")
                 }
             }
         }

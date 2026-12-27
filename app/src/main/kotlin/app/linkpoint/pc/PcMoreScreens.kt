@@ -184,7 +184,7 @@ enum class PcMoreScreen(
     ),
     CALENDAR(
         "Calendar event (.ics)", "Calendar event (.ics)", "Create & export in-world invites",
-        "Event", PcMoreSection.WORLD_SOCIAL, "groups",
+        "Event", PcMoreSection.WORLD_SOCIAL, "calendar",
     ),
     SETTINGS(
         "Settings & appearance", "Settings & appearance", "Themes, layout packs & graphics",

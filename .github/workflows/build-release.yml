@@ -238,6 +238,7 @@ jobs:
           path: |
             linkpoint-pc/dist/linkpoint-pc-portable-${{ steps.ver.outputs.version }}-${{ matrix.arch }}.zip
             linkpoint-pc/dist/linkpoint-pc-app-${{ steps.ver.outputs.version }}-${{ matrix.arch }}.zip
+            linkpoint-pc/dist/SHA256SUMS.txt
           if-no-files-found: warn
 
       - name: Notice unsigned build publication skipped (${{ matrix.arch }})
@@ -266,6 +267,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Download x64 release assets artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -298,6 +301,33 @@ jobs:
             echo "Verified release zip: $zip"
           done
 
+      - name: Generate combined SHA256SUMS.txt manifest
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          v="${RELEASE_VERSION}"
+          (
+            cd release-assets
+            sha256sum \
+              "linkpoint-pc-app-${v}-x64.zip" \
+              "linkpoint-pc-portable-${v}-x64.zip" \
+              "linkpoint-pc-app-${v}-arm64.zip" \
+              "linkpoint-pc-portable-${v}-arm64.zip" \
+              > SHA256SUMS.txt
+          )
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Attest build provenance for release binaries
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: |
+            release-assets/linkpoint-pc-app-${{ needs.build.outputs.version }}-x64.zip
+            release-assets/linkpoint-pc-portable-${{ needs.build.outputs.version }}-x64.zip
+            release-assets/linkpoint-pc-app-${{ needs.build.outputs.version }}-arm64.zip
+            release-assets/linkpoint-pc-portable-${{ needs.build.outputs.version }}-arm64.zip
+
       - name: Publish the GitHub Release (x64 + arm64)
         shell: bash
         env:
@@ -311,7 +341,19 @@ jobs:
           x64_portable_zip="release-assets/linkpoint-pc-portable-${v}-x64.zip"
           arm64_zip="release-assets/linkpoint-pc-app-${v}-arm64.zip"
           arm64_portable_zip="release-assets/linkpoint-pc-portable-${v}-arm64.zip"
-          notes="Built on GitHub Actions (Windows x64 + Windows ARM64). First install (recommended): download linkpoint-pc-portable-${v}-x64.zip (or linkpoint-pc-portable-${v}-arm64.zip for ARM64), extract it to any folder or drive, and run LinkpointPC.exe. The portable archive includes portable.txt so all settings, caches, and logs stay inside the extracted folder with zero Windows Installer registration; move or back up the installation anytime by moving or copying that folder. Existing installations can upgrade in place using Check for Updates (served via update.json from linkpoint-pc-app-${v}-<arch>.zip)."
+          checksums="release-assets/SHA256SUMS.txt"
+          if [ ! -f "$checksums" ]; then
+            echo "ERROR: expected checksum manifest not found: $checksums" >&2
+            exit 1
+          fi
+          notes="$(cat <<EOF
+          Built on GitHub Actions (Windows x64 + Windows ARM64). First install (recommended): download linkpoint-pc-portable-${v}-x64.zip (or linkpoint-pc-portable-${v}-arm64.zip for ARM64), extract it to any folder or drive, and run LinkpointPC.exe. The portable archive includes portable.txt so all settings, caches, and logs stay inside the extracted folder with zero Windows Installer registration; move or back up the installation anytime by moving or copying that folder. Existing installations can upgrade in place using Check for Updates (served via update.json from linkpoint-pc-app-${v}-<arch>.zip).
+
+          ### Verify downloads
+          - Checksums (\`SHA256SUMS.txt\`): \`(Get-FileHash <file> -Algorithm SHA256).Hash.ToLower()\`
+          - Build provenance: \`gh attestation verify <file> --repo ${GITHUB_REPO}\`
+          EOF
+          )"
           # Create as a draft and upload the x64 updater zip deterministically first
           # before portable/arm64 zips, then publish, so legacy v6.0.6 x64 clients
           # (which pick the first .zip asset) never race against concurrent uploads
@@ -326,6 +368,7 @@ jobs:
           gh release upload "v${v}" "$x64_portable_zip" --repo "${GITHUB_REPO}"
           gh release upload "v${v}" "$arm64_zip" --repo "${GITHUB_REPO}"
           gh release upload "v${v}" "$arm64_portable_zip" --repo "${GITHUB_REPO}"
+          gh release upload "v${v}" "$checksums" --repo "${GITHUB_REPO}"
           gh release edit "v${v}" --draft=false --repo "${GITHUB_REPO}"
 
       - name: Check out linkpoint-pc (main)
