@@ -7,13 +7,13 @@
 #
 #   dist/LinkpointPC/            jpackage app-image (LinkpointPC.exe,
 #                                app/, runtime/)
-#   dist/linkpoint-pc-portable-<version>.zip
+#   dist/linkpoint-pc-portable-<version>-<arch>.zip
 #                                primary first-install portable archive:
 #                                app-image contents + LinkpointPC.bat +
 #                                README.txt + portable.txt at the root
 #                                so all state stays inside the extracted
 #                                folder.
-#   dist/linkpoint-pc-app-<version>.zip
+#   dist/linkpoint-pc-app-<version>-<arch>.zip
 #                                allowlisted in-app updater archive:
 #                                app-image contents + LinkpointPC.bat +
 #                                README.txt (no portable.txt) so older
@@ -32,6 +32,8 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^\d+\.\d+\.\d+$')]
     [string]$Version,
+    [ValidateSet("x64", "arm64")]
+    [string]$Arch = "x64",
     [string]$SignCertPfxPath = $env:WINDOWS_SIGN_CERT_PFX_PATH,
     [string]$SignCertPassword = $env:WINDOWS_SIGN_CERT_PASSWORD,
     [string]$TimestampUrl = $(if ($env:WINDOWS_SIGN_TIMESTAMP_URL) { $env:WINDOWS_SIGN_TIMESTAMP_URL } else { "http://timestamp.digicert.com" }),
@@ -43,14 +45,20 @@ param(
 $ErrorActionPreference = "Stop"
 
 function Find-SignTool {
+    param([string]$TargetArch = "x64")
     $cmd = Get-Command signtool.exe -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
     $kitsRoot = "C:\Program Files (x86)\Windows Kits\10\bin"
     if (Test-Path $kitsRoot) {
-        $found = Get-ChildItem $kitsRoot -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -match "\\x64\\signtool\.exe$" } |
-            Sort-Object FullName -Descending |
-            Select-Object -First 1
+        $all = Get-ChildItem $kitsRoot -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending
+        $found = $all | Where-Object { $_.FullName -match "\\$TargetArch\\signtool\.exe$" } | Select-Object -First 1
+        if (-not $found) {
+            $found = $all | Where-Object { $_.FullName -match "\\x64\\signtool\.exe$" } | Select-Object -First 1
+        }
+        if (-not $found) {
+            $found = $all | Select-Object -First 1
+        }
         if ($found) { return $found.FullName }
     }
     throw "signtool.exe not found in PATH or Windows Kits 10"
@@ -67,6 +75,7 @@ function Invoke-AuthenticodeSign {
         [string]$CertPfxPath,
         [string]$CertPassword,
         [string]$TimestampServerUrl,
+        [string]$TargetArch = "x64",
         [bool]$MustSign = $false,
         [bool]$AllowUntrusted = $false
     )
@@ -80,7 +89,7 @@ function Invoke-AuthenticodeSign {
     if (-not (Test-Path $CertPfxPath)) {
         throw "Signing certificate file not found: $CertPfxPath"
     }
-    $signtool = Find-SignTool
+    $signtool = Find-SignTool -TargetArch $TargetArch
     $signArgs = @("sign", "/fd", "SHA256", "/td", "SHA256", "/tr", $TimestampServerUrl, "/f", $CertPfxPath)
     if ($CertPassword) {
         $signArgs += @("/p", $CertPassword)
@@ -110,10 +119,79 @@ function Invoke-AuthenticodeSign {
     Write-Host "SIGNED OK: $FilePath (Subject=$($sig.SignerCertificate.Subject), Timestamp=$($sig.TimeStamperCertificate.Subject))"
 }
 
+function Confirm-UpstreamOrSignBinary {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute(
+        'PSAvoidUsingPlainTextForPassword',
+        '',
+        Justification = 'Signing certificate password is supplied via CI secret env var and passed to Invoke-AuthenticodeSign.'
+    )]
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string]$CertPfxPath,
+        [string]$CertPassword,
+        [string]$TimestampServerUrl,
+        [string]$TargetArch = "x64",
+        [bool]$MustSign = $false,
+        [bool]$AllowUntrusted = $false
+    )
+    if (-not (Test-Path $FilePath)) {
+        throw "Bundled native binary not found for signature verification: $FilePath"
+    }
+    $sig = Get-AuthenticodeSignature -FilePath $FilePath
+    if ($sig.Status -eq "Valid" -and $sig.SignerCertificate) {
+        Write-Host "UPSTREAM SIGNED OK: $FilePath (Subject=$($sig.SignerCertificate.Subject))"
+        return
+    }
+    if ($CertPfxPath -or $MustSign) {
+        Invoke-AuthenticodeSign -FilePath $FilePath `
+            -CertPfxPath $CertPfxPath `
+            -CertPassword $CertPassword `
+            -TimestampServerUrl $TimestampServerUrl `
+            -TargetArch $TargetArch `
+            -MustSign $MustSign `
+            -AllowUntrusted $AllowUntrusted
+        return
+    }
+    Write-Host "SKIP signing $FilePath (upstream signature status=$($sig.Status), no certificate configured)"
+}
+
+function Get-VerifiedManifestAsset {
+    param(
+        [Parameter(Mandatory = $true)][string]$ManifestPath,
+        [Parameter(Mandatory = $true)][string]$AssetName,
+        [Parameter(Mandatory = $true)][string]$CacheDir
+    )
+    if (-not (Test-Path $ManifestPath)) {
+        throw "Checksum manifest not found: $ManifestPath"
+    }
+    $entry = Get-Content -Path $ManifestPath |
+        Where-Object { $_ -match "^\s*[0-9a-fA-F]{64}\s+$([regex]::Escape($AssetName))\s+https://" } |
+        Select-Object -First 1
+    if (-not $entry) {
+        throw "Asset '$AssetName' not found in $ManifestPath"
+    }
+    $parts = $entry.Trim() -split '\s+'
+    $expectedSha = $parts[0].ToLowerInvariant()
+    $url = $parts[2]
+    New-Item -ItemType Directory -Force $CacheDir | Out-Null
+    $destFile = Join-Path $CacheDir $AssetName
+    if (-not (Test-Path $destFile)) {
+        Write-Host "Fetching $AssetName from $url ..."
+        Invoke-WebRequest -Uri $url -OutFile $destFile
+    }
+    $actualSha = (Get-FileHash -Path $destFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualSha -ne $expectedSha) {
+        Remove-Item -Path $destFile -Force -ErrorAction SilentlyContinue
+        throw "SHA-256 mismatch for ${AssetName}: expected $expectedSha, got $actualSha"
+    }
+    return $destFile
+}
+
 $SignParams = @{
     CertPfxPath        = $SignCertPfxPath
     CertPassword       = $SignCertPassword
     TimestampServerUrl = $TimestampUrl
+    TargetArch         = $Arch
     MustSign           = $RequireSigning.IsPresent
     AllowUntrusted     = $AllowUntrustedRoot.IsPresent
 }
@@ -129,14 +207,51 @@ $CdsWorkDir = Join-Path $DistDir "appcds-work"
 if (Test-Path $DistDir) { Remove-Item -Recurse -Force $DistDir }
 New-Item -ItemType Directory -Force $InputDir, $CdsWorkDir | Out-Null
 
-# jpackage input: the app jar, every dependency jar, and the native XInput bridge DLL, flat.
+$DepsDir = Join-Path $AppDir ".deps"
+$DepsManifest = Join-Path $AppDir "deps.sha256"
+
+# Stage WebView2Loader.dll ($Arch) + license notice from the pinned NuGet package
+# into jpackage input so it lands at app\WebView2Loader.dll.
+$webView2Nupkg = Get-VerifiedManifestAsset `
+    -ManifestPath $DepsManifest `
+    -AssetName "microsoft.web.webview2.1.0.2903.40.nupkg" `
+    -CacheDir $DepsDir
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$wv2Archive = [System.IO.Compression.ZipFile]::OpenRead($webView2Nupkg)
+try {
+    $loaderEntryPath = "build/native/$Arch/WebView2Loader.dll"
+    $loaderEntry = $wv2Archive.GetEntry($loaderEntryPath)
+    if (-not $loaderEntry) { throw "WebView2Loader.dll ($Arch) not found at $loaderEntryPath in $webView2Nupkg" }
+    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($loaderEntry, (Join-Path $InputDir "WebView2Loader.dll"), $true)
+    $wv2License = $wv2Archive.GetEntry("LICENSE.txt")
+    if ($wv2License) {
+        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($wv2License, (Join-Path $InputDir "WebView2-LICENSE.txt"), $true)
+    }
+} finally {
+    $wv2Archive.Dispose()
+}
+
+# jpackage input: the app jar, native XInput bridge DLL, WebView2Loader.dll,
+# common dependency jars, and the target architecture's isolated native jars
+# from app/.deps/<arch>.
 $xinputDll = Join-Path $AppDir "build\linkpoint-xinput.dll"
 if (-not (Test-Path $xinputDll)) {
-    throw "Native XInput bridge DLL not found: $xinputDll (run app/build-windows.ps1 first)"
+    throw "Native XInput bridge DLL not found: $xinputDll (run app/build-windows.ps1 -Arch $Arch first)"
 }
 Copy-Item (Join-Path $AppDir "build\linkpoint-pc.jar") $InputDir
 Copy-Item $xinputDll $InputDir
-Get-ChildItem (Join-Path $AppDir ".deps\*.jar") | Copy-Item -Destination $InputDir
+$ArchDepsDir = Join-Path $DepsDir $Arch
+if (-not (Test-Path $ArchDepsDir)) {
+    throw "Architecture native dependency directory not found: $ArchDepsDir (run build-windows.ps1 -Arch $Arch first)"
+}
+Get-ChildItem (Join-Path $DepsDir "*.jar") |
+    Where-Object { $_.Name -notlike "*-natives-windows*.jar" -and $_.Name -notlike "*-windows-*.jar" -and $_.Name -notlike "*-natives-linux*.jar" } |
+    Copy-Item -Destination $InputDir
+$archJars = @(Get-ChildItem (Join-Path $ArchDepsDir "*.jar"))
+if ($archJars.Count -eq 0) {
+    throw "No native JARs found in $ArchDepsDir"
+}
+$archJars | Copy-Item -Destination $InputDir
 
 # Build a minimal JDK 21 runtime image via jlink containing only the modules
 # needed by Swing/AWT (jawt.dll), LWJGL (jdk.unsupported), webrtc-java
@@ -210,20 +325,23 @@ if (-not (Test-Path $appExe)) { throw "LinkpointPC.exe was not produced" }
 $packagedXinputDll = Join-Path $ImageDir "app\linkpoint-xinput.dll"
 if (-not (Test-Path $packagedXinputDll)) { throw "Packaged app\linkpoint-xinput.dll was not produced" }
 
-# Pre-extract Windows x64 native DLLs from LWJGL 3.3.6 and JNA 5.15.0 JARs
-# into app\natives\ so runtime launches load signed binaries directly without
-# extracting unsigned DLLs into OS %TEMP%.
+# Pre-extract Windows native DLLs from LWJGL 3.3.6 and JNA 5.15.0 JARs for
+# $Arch into app\natives\ so runtime launches load signed binaries directly
+# without extracting unsigned DLLs into OS %TEMP%.
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $packagedAppDir = Join-Path $ImageDir "app"
 $packagedNativesDir = Join-Path $packagedAppDir "natives"
 New-Item -ItemType Directory -Force $packagedNativesDir | Out-Null
 
+$lwjglJarSuffix = if ($Arch -eq "arm64") { "-arm64" } else { "" }
+$lwjglEntryArch = if ($Arch -eq "arm64") { "arm64" } else { "x64" }
+$jnaEntryArch = if ($Arch -eq "arm64") { "win32-aarch64" } else { "win32-x86-64" }
 $nativeExtractions = @(
-    @{ Jar = "lwjgl-3.3.6-natives-windows.jar"; Entry = "windows/x64/org/lwjgl/lwjgl.dll"; Target = "lwjgl.dll" },
-    @{ Jar = "lwjgl-opengl-3.3.6-natives-windows.jar"; Entry = "windows/x64/org/lwjgl/opengl/lwjgl_opengl.dll"; Target = "lwjgl_opengl.dll" },
-    @{ Jar = "lwjgl-openal-3.3.6-natives-windows.jar"; Entry = "windows/x64/org/lwjgl/openal/OpenAL.dll"; Target = "OpenAL.dll" },
-    @{ Jar = "lwjgl-stb-3.3.6-natives-windows.jar"; Entry = "windows/x64/org/lwjgl/stb/lwjgl_stb.dll"; Target = "lwjgl_stb.dll" },
-    @{ Jar = "jna-5.15.0.jar"; Entry = "com/sun/jna/win32-x86-64/jnidispatch.dll"; Target = "jnidispatch.dll" }
+    @{ Jar = "lwjgl-3.3.6-natives-windows$lwjglJarSuffix.jar"; Entry = "windows/$lwjglEntryArch/org/lwjgl/lwjgl.dll"; Target = "lwjgl.dll" },
+    @{ Jar = "lwjgl-opengl-3.3.6-natives-windows$lwjglJarSuffix.jar"; Entry = "windows/$lwjglEntryArch/org/lwjgl/opengl/lwjgl_opengl.dll"; Target = "lwjgl_opengl.dll" },
+    @{ Jar = "lwjgl-openal-3.3.6-natives-windows$lwjglJarSuffix.jar"; Entry = "windows/$lwjglEntryArch/org/lwjgl/openal/OpenAL.dll"; Target = "OpenAL.dll" },
+    @{ Jar = "lwjgl-stb-3.3.6-natives-windows$lwjglJarSuffix.jar"; Entry = "windows/$lwjglEntryArch/org/lwjgl/stb/lwjgl_stb.dll"; Target = "lwjgl_stb.dll" },
+    @{ Jar = "jna-5.15.0.jar"; Entry = "com/sun/jna/$jnaEntryArch/jnidispatch.dll"; Target = "jnidispatch.dll" }
 )
 foreach ($spec in $nativeExtractions) {
     $jarPath = Join-Path $packagedAppDir $spec.Jar
@@ -302,13 +420,109 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Host "AppCDS archive ready: $cdsArchivePath ($([math]::Round((Get-Item $cdsArchivePath).Length / 1MB, 2)) MB, $($portableClasses.Count) classes)"
 
+# Stage trimmed 64-bit libvlc (libvlc.dll, libvlccore.dll, and required audio/video
+# plugins without Qt GUI, skins, or streaming-server/transcode modules) into app\vlc\
+# on x64 so parcel audio, video, and HLS playback work on clean Windows hosts without
+# host VLC. VideoLAN.LibVLC.Windows 3.0.21 ships x64/x86 only (no native ARM64 build).
+$packagedWebView2LoaderDll = Join-Path $packagedAppDir "WebView2Loader.dll"
+if (-not (Test-Path $packagedWebView2LoaderDll)) {
+    throw "Packaged app\WebView2Loader.dll was not produced"
+}
+$packagedLibVlcDll = $null
+$packagedLibVlcCoreDll = $null
+if ($Arch -eq "x64") {
+    $libVlcNupkg = Get-VerifiedManifestAsset `
+        -ManifestPath $DepsManifest `
+        -AssetName "videolan.libvlc.windows.3.0.21.nupkg" `
+        -CacheDir $DepsDir
+    $vlcDestDir = Join-Path $packagedAppDir "vlc"
+    New-Item -ItemType Directory -Force $vlcDestDir | Out-Null
+    $vlcRequiredPluginDirs = @(
+        "access",
+        "audio_filter",
+        "audio_mixer",
+        "audio_output",
+        "codec",
+        "d3d11",
+        "d3d9",
+        "demux",
+        "logger",
+        "meta_engine",
+        "misc",
+        "packetizer",
+        "stream_filter",
+        "video_chroma",
+        "video_output"
+    )
+    $vlcStagedCount = 0
+    $vlcArchive = [System.IO.Compression.ZipFile]::OpenRead($libVlcNupkg)
+    try {
+        foreach ($entry in $vlcArchive.Entries) {
+            $norm = $entry.FullName -replace '\\', '/'
+            if ($norm.EndsWith("/")) { continue }
+            $relTarget = $null
+            if ($norm -eq "build/x64/libvlc.dll") {
+                $relTarget = "libvlc.dll"
+            } elseif ($norm -eq "build/x64/libvlccore.dll") {
+                $relTarget = "libvlccore.dll"
+            } elseif ($norm.StartsWith("build/x64/plugins/") -and $norm.EndsWith(".dll")) {
+                $pluginRel = $norm.Substring("build/x64/plugins/".Length)
+                $category = $pluginRel.Split('/')[0]
+                if ($vlcRequiredPluginDirs -contains $category) {
+                    $relTarget = "plugins/" + $pluginRel
+                }
+            }
+            if ($relTarget) {
+                $destPath = Join-Path $vlcDestDir ($relTarget -replace '/', '\')
+                $destParent = Split-Path -Parent $destPath
+                if (-not (Test-Path $destParent)) {
+                    New-Item -ItemType Directory -Force $destParent | Out-Null
+                }
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destPath, $true)
+                $vlcStagedCount++
+            }
+        }
+    } finally {
+        $vlcArchive.Dispose()
+    }
+    $packagedLibVlcDll = Join-Path $vlcDestDir "libvlc.dll"
+    $packagedLibVlcCoreDll = Join-Path $vlcDestDir "libvlccore.dll"
+    if (-not (Test-Path $packagedLibVlcDll) -or -not (Test-Path $packagedLibVlcCoreDll)) {
+        throw "Staged app\vlc is missing libvlc.dll or libvlccore.dll"
+    }
+    $lgplNotice = @"
+VideoLAN libvlc 3.0.21 (64-bit Windows)
+Copyright (C) 1998-2024 VideoLAN and VLC authors.
+
+This distribution includes unmodified binary libraries from VideoLAN.LibVLC.Windows 3.0.21
+(libvlc.dll, libvlccore.dll, and audio/video playback plugins) licensed under the GNU Lesser
+General Public License version 2.1 (LGPL-2.1) or later.
+
+Source code and full license text:
+  https://www.videolan.org/vlc/download-sources.html
+  https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt
+
+Users may replace the libvlc dynamic libraries in app\vlc\ with a compatible LGPL-2.1 build.
+"@
+    Set-Content -Path (Join-Path $vlcDestDir "LICENSE-LGPL-2.1.txt") -Value $lgplNotice -Encoding UTF8
+    Write-Host "Staged trimmed libvlc into $vlcDestDir ($vlcStagedCount DLLs) and WebView2Loader.dll into $packagedAppDir"
+} else {
+    Write-Host "SKIP bundling libvlc for $Arch (VideoLAN.LibVLC.Windows 3.0.21 provides x64/x86 only); staged WebView2Loader.dll ($Arch) into $packagedAppDir"
+}
+
 # Sign LinkpointPC.exe, linkpoint-xinput.dll, and every extracted native DLL
-# in app\natives\ before packaging the portable and updater zips so both
-# distribution archives carry signed binaries.
+# in app\natives\, and verify upstream Authenticode signatures (or sign if unsigned)
+# on WebView2Loader.dll (and libvlc.dll / libvlccore.dll when bundled) before
+# packaging the portable and updater zips so both distribution archives carry signed binaries.
 Invoke-AuthenticodeSign -FilePath $appExe @SignParams
 Invoke-AuthenticodeSign -FilePath $packagedXinputDll @SignParams
 foreach ($nativeDll in (Get-ChildItem -Path $packagedNativesDir -Filter "*.dll" | Sort-Object Name)) {
     Invoke-AuthenticodeSign -FilePath $nativeDll.FullName @SignParams
+}
+Confirm-UpstreamOrSignBinary -FilePath $packagedWebView2LoaderDll @SignParams
+if ($packagedLibVlcDll -and $packagedLibVlcCoreDll) {
+    Confirm-UpstreamOrSignBinary -FilePath $packagedLibVlcDll @SignParams
+    Confirm-UpstreamOrSignBinary -FilePath $packagedLibVlcCoreDll @SignParams
 }
 
 # Fallback launcher: prefer the exe; the old jre path stays for
@@ -363,7 +577,7 @@ Copy-Item (Join-Path $AppDir "README.md") (Join-Path $ImageDir "README.txt")
 
 # Build the allowlisted updater zip first (without portable.txt) so older
 # clients pass runtime payload checks and preserve their current data directory.
-$zip = Join-Path $DistDir "linkpoint-pc-app-$Version.zip"
+$zip = Join-Path $DistDir "linkpoint-pc-app-$Version-$Arch.zip"
 Compress-Archive -Path (Join-Path $ImageDir "*") -DestinationPath $zip -CompressionLevel Optimal
 
 # Build the primary first-install portable zip by cloning the updater zip and
@@ -371,7 +585,7 @@ Compress-Archive -Path (Join-Path $ImageDir "*") -DestinationPath $zip -Compress
 # caches, and logs inside the extracted directory.
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$portableZip = Join-Path $DistDir "linkpoint-pc-portable-$Version.zip"
+$portableZip = Join-Path $DistDir "linkpoint-pc-portable-$Version-$Arch.zip"
 Copy-Item -Path $zip -Destination $portableZip -Force
 $portableArchive = [System.IO.Compression.ZipFile]::Open($portableZip, [System.IO.Compression.ZipArchiveMode]::Update)
 try {
@@ -448,8 +662,8 @@ function Test-ReleaseZipPayload {
 Test-ReleaseZipPayload -ZipPath $zip
 Test-ReleaseZipPayload -ZipPath $portableZip -Portable
 
-$sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-$portableSha = (Get-FileHash $portableZip -Algorithm SHA256).Hash.ToLower()
+$sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+$portableSha = (Get-FileHash $portableZip -Algorithm SHA256).Hash.ToLowerInvariant()
 
 # Measure JAR, jpackage app-image, and release zip sizes and enforce the
 # versioned package_sizes_mb budgets before publication.
@@ -510,7 +724,14 @@ if ($sizeViolations.Count -gt 0) {
     throw "Package size budget gate failed: $($sizeViolations -join '; ')"
 }
 
+$checksumLines = New-Object System.Collections.Generic.List[string]
+$checksumLines.Add("$sha  $(Split-Path -Leaf $zip)")
+$checksumLines.Add("$portableSha  $(Split-Path -Leaf $portableZip)")
+$checksumsPath = Join-Path $DistDir "SHA256SUMS.txt"
+Set-Content -Path $checksumsPath -Value $checksumLines -Encoding Ascii
+
 Write-Host "PORTABLE_ZIP=$portableZip"
 Write-Host "PORTABLE_SHA256=$portableSha"
 Write-Host "ZIP=$zip"
 Write-Host "SHA256=$sha"
+Write-Host "SHA256SUMS=$checksumsPath"

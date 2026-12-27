@@ -3,16 +3,16 @@ package app.linkpoint.pc
 import app.linkpoint.core.env.EnvSample
 import app.linkpoint.core.env.Sky
 import app.linkpoint.core.env.SkyState
+import org.lwjgl.opengl.GL11
+import org.lwjgl.opengl.GL12
+import org.lwjgl.opengl.GL13
+import org.lwjgl.opengl.GL30
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.math.round
-import org.lwjgl.opengl.GL11
-import org.lwjgl.opengl.GL12
-import org.lwjgl.opengl.GL13
-import org.lwjgl.opengl.GL30
 
 /**
  * Reflections cubemap source — Windows bridge port (mirror cycle 93,

@@ -12,6 +12,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$BaseSeed,
     [Parameter(Mandatory = $true)][string]$KotlincHome,
+    [ValidateSet("x64", "arm64")]
+    [string]$Arch = "x64",
     [switch]$RunBenchmark,
     [string]$BenchmarkOut = ""
 )
@@ -28,10 +30,26 @@ trap {
 
 $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $DepsDir = Join-Path $AppDir ".deps"
+$ArchDepsDir = Join-Path $DepsDir $Arch
 $OutDir = Join-Path $AppDir "build"
-New-Item -ItemType Directory -Force $DepsDir, $OutDir | Out-Null
+New-Item -ItemType Directory -Force $DepsDir, $ArchDepsDir, $OutDir | Out-Null
+
+function Get-NativeJarArch {
+    param([string]$FileName)
+    if ($FileName -like "*-natives-windows-arm64.jar" -or $FileName -like "*-windows-aarch64.jar") {
+        return "arm64"
+    }
+    if ($FileName -like "*-natives-windows.jar" -or $FileName -like "*-windows-x86_64.jar") {
+        return "x64"
+    }
+    if ($FileName -like "*-natives-linux*.jar") {
+        return "linux"
+    }
+    return "common"
+}
 
 function Initialize-MsvcEnvironment {
+    param([string]$TargetArch = "x64")
     if (Get-Command cl.exe -ErrorAction SilentlyContinue) {
         return
     }
@@ -41,21 +59,31 @@ function Initialize-MsvcEnvironment {
     ) | Where-Object { $_ -and (Test-Path $_) }
     $vswhere = $vswhereCandidates | Select-Object -First 1
     if (-not $vswhere) {
-        throw "cl.exe not found on PATH and vswhere.exe not found; run from an x64 Visual Studio Developer shell or install MSVC Build Tools"
+        throw "cl.exe not found on PATH and vswhere.exe not found; run from a $TargetArch Visual Studio Developer shell or install MSVC Build Tools"
     }
-    $vsInstallPath = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+    $requiredComponent = if ($TargetArch -eq "arm64") {
+        "Microsoft.VisualStudio.Component.VC.Tools.ARM64"
+    } else {
+        "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+    }
+    $vsInstallPath = (& $vswhere -latest -products * -requires $requiredComponent -property installationPath | Select-Object -First 1)
     if ($LASTEXITCODE -ne 0 -or -not $vsInstallPath) {
-        throw "vswhere.exe could not locate a Visual Studio installation with MSVC x64 tools"
+        throw "vswhere.exe could not locate a Visual Studio installation with MSVC $TargetArch tools ($requiredComponent)"
     }
-    $vcvars = Join-Path $vsInstallPath.Trim() "VC\Auxiliary\Build\vcvars64.bat"
+    $vcvars = Join-Path $vsInstallPath.Trim() "VC\Auxiliary\Build\vcvarsall.bat"
     if (-not (Test-Path $vcvars)) {
-        throw "vcvars64.bat not found at $vcvars"
+        throw "vcvarsall.bat not found at $vcvars"
     }
-    Write-Host "Initializing MSVC x64 environment via $vcvars ..."
-    $cmdLine = "call `"$vcvars`" >nul && set"
+    $vcvarsArch = if ($TargetArch -eq "arm64") {
+        if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64_arm64" }
+    } else {
+        "x64"
+    }
+    Write-Host "Initializing MSVC $TargetArch environment via $vcvars ($vcvarsArch) ..."
+    $cmdLine = "call `"$vcvars`" $vcvarsArch >nul && set"
     $envLines = & cmd.exe /d /c $cmdLine
     if ($LASTEXITCODE -ne 0) {
-        throw "vcvars64.bat failed ($LASTEXITCODE)"
+        throw "vcvarsall.bat $vcvarsArch failed ($LASTEXITCODE)"
     }
     foreach ($line in $envLines) {
         $eq = $line.IndexOf('=')
@@ -66,12 +94,12 @@ function Initialize-MsvcEnvironment {
         }
     }
     if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
-        throw "cl.exe still not found on PATH after running $vcvars"
+        throw "cl.exe still not found on PATH after running $vcvars $vcvarsArch"
     }
 }
 
 # Dependency jars: verified against app/deps.sha256 (both fresh downloads and
-# pre-existing cached files in app/.deps).
+# pre-existing cached files in app/.deps and app/.deps/<arch>).
 $ManifestPath = Join-Path $AppDir "deps.sha256"
 if (-not (Test-Path $ManifestPath)) { throw "Checksum manifest not found: $ManifestPath" }
 
@@ -86,16 +114,25 @@ foreach ($rawLine in (Get-Content -Path $ManifestPath)) {
     $source = $parts[2]
     if ($expectedSha -notmatch '^[0-9a-f]{64}$') { throw "Invalid SHA-256 digest for ${name} in deps.sha256: $expectedSha" }
     if (-not $name.EndsWith(".jar")) { continue }
-    $deps += ,@($name, $source, $expectedSha)
+    $jarArch = Get-NativeJarArch -FileName $name
+    if ($jarArch -eq "common") {
+        $destDir = $DepsDir
+    } elseif ($jarArch -eq $Arch) {
+        $destDir = $ArchDepsDir
+    } else {
+        continue
+    }
+    $deps += ,@($name, $source, $expectedSha, $destDir)
 }
-if ($deps.Count -eq 0) { throw "No JAR dependencies found in $ManifestPath" }
+if ($deps.Count -eq 0) { throw "No JAR dependencies found in $ManifestPath for arch $Arch" }
 foreach ($d in $deps) {
     $name = $d[0]
     $mavenPath = $d[1]
     $expectedSha = $d[2]
-    $file = Join-Path $DepsDir $name
+    $destDir = $d[3]
+    $file = Join-Path $destDir $name
     if (-not (Test-Path $file)) {
-        Write-Host "fetch $name"
+        Write-Host "fetch $name ($Arch)"
         Invoke-WebRequest "https://repo1.maven.org/maven2/$mavenPath" -OutFile $file
     }
     $actualSha = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -104,7 +141,7 @@ foreach ($d in $deps) {
         throw "SHA-256 mismatch for ${name}: expected $expectedSha, got $actualSha"
     }
 }
-$cp = ($deps | ForEach-Object { Join-Path $DepsDir $_[0] }) -join ";"
+$cp = ($deps | ForEach-Object { Join-Path $_[3] $_[0] }) -join ";"
 
 # Source lists: base commonMain is the -Xcommon-sources set; javaMain
 # and jvmMain compile on the platform side, like build.sh.
@@ -169,8 +206,8 @@ $jniWin32Include = Join-Path $jniInclude "win32"
 if (-not (Test-Path $jniInclude) -or -not (Test-Path $jniWin32Include)) {
     throw "JDK JNI headers not found under JAVA_HOME ($env:JAVA_HOME)"
 }
-Initialize-MsvcEnvironment
-Write-Host "Building $xinputDll ..."
+Initialize-MsvcEnvironment -TargetArch $Arch
+Write-Host "Building $xinputDll ($Arch) ..."
 Push-Location $OutDir
 try {
     & cl.exe /nologo /LD /O2 /MT /W4 /I $jniInclude /I $jniWin32Include $xinputSrc "/Fo:$xinputObj" "/Fe:$xinputDll" /link "/IMPLIB:$xinputLib"

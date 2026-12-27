@@ -451,6 +451,7 @@ object AppDataMigration {
         "chat_logs",
         "transaction_logs",
         "cache",
+        "webview2",
     ) + V2_EXACT_USER_STATE_DIRS
 
     private val PREFIXED_USER_STATE_DIRS: List<String> = listOf(

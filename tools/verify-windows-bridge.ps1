@@ -3,6 +3,10 @@
 #
 # Expects app/build/linkpoint-pc.jar and app/.deps/*.jar to exist
 # (produced by app/build-windows.ps1).
+param(
+    [ValidateSet("x64", "arm64")]
+    [string]$Arch = "x64"
+)
 $ErrorActionPreference = "Stop"
 
 trap {
@@ -16,13 +20,22 @@ $RepoDir = Split-Path -Parent $ToolsDir
 $AppDir = Join-Path $RepoDir "app"
 $JarPath = Join-Path $AppDir "build\linkpoint-pc.jar"
 $DepsDir = Join-Path $AppDir ".deps"
+$ArchDepsDir = Join-Path $DepsDir $Arch
 $HelperJava = Join-Path $ToolsDir "VerifyWindowsNtfs.java"
 
 if (-not (Test-Path $JarPath)) {
     throw "Built jar not found at $JarPath - run app/build-windows.ps1 first"
 }
 
-$depJars = Get-ChildItem (Join-Path $DepsDir "*.jar") | ForEach-Object { $_.FullName }
+$commonJars = Get-ChildItem (Join-Path $DepsDir "*.jar") |
+    Where-Object { $_.Name -notlike "*-natives-windows*.jar" -and $_.Name -notlike "*-windows-*.jar" } |
+    ForEach-Object { $_.FullName }
+$archJars = if (Test-Path $ArchDepsDir) {
+    Get-ChildItem (Join-Path $ArchDepsDir "*.jar") | ForEach-Object { $_.FullName }
+} else {
+    @()
+}
+$depJars = @($commonJars) + @($archJars)
 $cp = (@($JarPath) + $depJars) -join ";"
 
 Write-Host "=== 1/2: NTFS AtomicFiles and AppConfig persistence checks ==="

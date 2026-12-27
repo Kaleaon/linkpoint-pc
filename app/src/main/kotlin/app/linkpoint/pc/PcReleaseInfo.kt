@@ -51,9 +51,25 @@ data class PcReleaseInfo(
     val zip: PcReleaseAsset?,
 )
 
-/** First `.zip` asset (case-insensitive), or null when there is none. */
-fun selectZipAsset(assets: List<PcReleaseAsset>): PcReleaseAsset? =
-    assets.firstOrNull { it.name.lowercase().endsWith(".zip") }
+/**
+ * Select the `.zip` asset matching [targetArch] (normalized from `os.arch`).
+ * Prefers a `.zip` explicitly tagged for [targetArch] (e.g. `...-x64.zip` or `...-arm64.zip`).
+ * Falls back to the first untagged legacy `.zip` only on `x64`; refuses cross-architecture
+ * assets and refuses untagged legacy assets on `arm64`.
+ */
+fun selectZipAsset(
+    assets: List<PcReleaseAsset>,
+    targetArch: String? = normalizePcArch(),
+): PcReleaseAsset? {
+    val arch = normalizePcArch(targetArch) ?: return null
+    val zips = assets.filter { it.name.lowercase().endsWith(".zip") }
+    val exact = zips.firstOrNull { detectAssetArch(it.name) == arch }
+    if (exact != null) return exact
+    if (arch == "x64") {
+        return zips.firstOrNull { detectAssetArch(it.name) == null }
+    }
+    return null
+}
 
 /**
  * `sha256:<hex>` → lowercase hex; anything else → null. Strict, like
@@ -80,7 +96,10 @@ fun pcDigestToSha256(digest: String?): String? {
  * skipped; size is −1 when absent, 0 stays 0; the release name is null
  * when absent.
  */
-fun parsePcReleaseJson(jsonText: String): PcReleaseInfo? = try {
+fun parsePcReleaseJson(
+    jsonText: String,
+    targetArch: String? = normalizePcArch(),
+): PcReleaseInfo? = try {
     val obj = Json.parseToJsonElement(jsonText).jsonObject
     val tag = obj["tag_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
     if (!isValidReleaseVersion(tag.removePrefix("v"))) {
@@ -106,7 +125,7 @@ fun parsePcReleaseJson(jsonText: String): PcReleaseInfo? = try {
                 null
             }
         } ?: return null
-        PcReleaseInfo(tag = tag, name = name, zip = selectZipAsset(assets))
+        PcReleaseInfo(tag = tag, name = name, zip = selectZipAsset(assets, targetArch))
     }
 } catch (e: Exception) {
     null

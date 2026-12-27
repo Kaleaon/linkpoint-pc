@@ -33,6 +33,7 @@ import app.linkpoint.core.model.PendingOffer
 import app.linkpoint.core.model.ViewerNotice
 import app.linkpoint.core.mute.MuteFlags
 import app.linkpoint.core.names.PeopleHit
+import app.linkpoint.core.net.GroupRoleChange
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.render.RenderSettings
 import app.linkpoint.core.scene.Vec3
@@ -2335,7 +2336,10 @@ class SessionWindow(
     private var mediaTentativeAutoPlay = true
     private var sharedMediaEnabled = true
     @Volatile private var extraObjectMediaCaps: Map<String, String> = emptyMap()
-    private val webViewStorage = PcGridWebViewStorageManager(initialGridKey = gridKey)
+    private val webViewStorage = PcGridWebViewStorageManager(
+        storageRoot = AppDataPaths.file("webview2").toPath(),
+        initialGridKey = gridKey,
+    )
     private var parcelAudioPlayer: PcParcelAudioPlayer? = null
     private var parcelPanelRef: PcParcelPanel? = null
     private val mediaPlayback = MediaPlaybackSession(
@@ -2525,6 +2529,11 @@ class SessionWindow(
     private val friendPayButton = JButton(PcStrings.desktop("Pay L$…"))
     private val friendShareButton = JButton(PcStrings.desktop("Share item…"))
     private val friendRemoveButton = JButton(PcStrings.desktop("Remove friend"))
+    private val friendContactSetsButton = JButton(PcStrings.desktop("Contact Sets…"))
+    private val friendReportAbuseButton = JButton(PcStrings.desktop("Report Abuse…"))
+    private val friendContactSetFilterCombo = JComboBox<String>()
+    private var contactSetsState: ContactSetState =
+        PcContactSetsStore.load(pcChatLogAccountKey(gridKey, loginResult.fullName))
     private val friendSeeOnlineBox = JCheckBox(PcStrings.desktop("See Online"))
     private val friendSeeOnMapBox = JCheckBox(PcStrings.desktop("See on Map"))
     private val friendModifyObjectsBox = JCheckBox(PcStrings.desktop("Modify Objects"))
@@ -2543,10 +2552,14 @@ class SessionWindow(
     // Nearby tab.
     private val nearbyModel = DefaultListModel<NearbyAvatar>()
     private val nearbyList = JList(nearbyModel)
+    private val nearbySearchField = JTextField(14)
+    private val nearbyFilterCombo = JComboBox(PcRadarAvatarFilter.entries.toTypedArray())
+    private val nearbySortCombo = JComboBox(PcRadarAvatarSort.entries.toTypedArray())
     private val nearbyImButton = JButton("IM")
     private val nearbyFriendButton = JButton(PcStrings.desktop("Friend request"))
     private val nearbyTeleportButton = JButton(PcStrings.desktop("Offer teleport"))
     private val nearbyPayButton = JButton(PcStrings.desktop("Pay L$…"))
+    private val nearbyReportAbuseButton = JButton(PcStrings.desktop("Report Abuse…"))
     private var nearbyRangeInitialized = false
     private var nearbyInChatRange: Map<Uuid, String> = emptyMap()
     private var lastNearbyRegionHandle: Long? = null
@@ -2586,6 +2599,13 @@ class SessionWindow(
     private val groupChatSendButton = JButton(PcStrings.base("common.send"))
     private val groupOpenButton = JButton(PcStrings.desktop("Open chat"))
     private val groupLeaveButton = JButton(PcStrings.desktop("Leave chat"))
+    private val groupInspectButton = JButton(PcStrings.desktop("Inspect Group…"))
+    private val groupCreateButton = JButton(PcStrings.desktop("Create Group…"))
+    private val groupSearchField = JTextField(12)
+    private val groupSortCombo = JComboBox(PcGroupListSortMode.entries.toTypedArray())
+    private val groupUnreadTracker = PcGroupUnreadTracker()
+    private val openGroupInspectors = LinkedHashMap<Uuid, GroupInspectorDialog>()
+    private lateinit var groupRosterSidebar: GroupRosterSidebar
     private val groupActivateButton = JButton(PcStrings.desktop("Activate"))
     private val groupClearTagButton = JButton(PcStrings.desktop("Clear tag"))
     private val groupLeaveMembershipButton = JButton(PcStrings.desktop("Leave group…"))
@@ -2635,6 +2655,9 @@ class SessionWindow(
     private val noticeDetailArea = JTextArea()
     private val noticeRefreshButton = JButton(PcStrings.desktop("Refresh notices"))
     private val noticeNewButton = JButton(PcStrings.desktop("New notice…"))
+    private val noticeSearchField = JTextField(12)
+    private val noticeSortCombo = JComboBox(PcGroupNoticeSortMode.entries.toTypedArray())
+    private val noticeAttachmentsOnlyBox = JCheckBox(PcStrings.desktop("Attachments only"))
     private val noticeAcceptAttachmentButton = JButton(PcStrings.desktop("Accept attachment"))
     private val noticeDeclineAttachmentButton = JButton(PcStrings.desktop("Decline attachment"))
     private val noticesOnBox = JCheckBox(PcStrings.desktop("Group notices on"))
@@ -2703,6 +2726,11 @@ class SessionWindow(
     // Search / Profile / Area search tabs (U-25 / U-26 / U-51 shell wiring).
     private var searchPanel: SearchPanel? = null
     private var profilePanel: ProfilePanel? = null
+    private var recentPeopleTracker: RecentPeopleTracker? = null
+    private var recentPeoplePanel: RecentPeoplePanel? = null
+    private var calendarReminderScheduler: CalendarReminderScheduler? = null
+    private var calendarPanel: CalendarPanel? = null
+    private var calendarReminderTimer: javax.swing.Timer? = null
     private var areaSearchPanel: AreaSearchPanel? = null
     private var teleportNav: TeleportNavigationCoordinator? = null
     private var teleportPanel: PcTeleportPanel? = null
@@ -3141,6 +3169,7 @@ class SessionWindow(
     private val parcelMusicEnabledBox = JCheckBox(PcStrings.desktop("Enable parcel music & custom radio streaming (libvlc)"))
     private val parcelMediaEnabledBox = JCheckBox(PcStrings.desktop("Enable audio-only parcel media playback (libvlc)"))
     private val sharedMediaEnabledBox = JCheckBox(PcStrings.desktop("Enable interactive Shared Media (MOAP) sheets (WebView2 / libvlc)"))
+    private val allowPortableHostMediaFallbackBox = JCheckBox(PcStrings.desktop("Allow host OS libvlc / WebView2 fallback in portable mode"))
     private val mediaApplyButton = JButton(PcStrings.desktop("Apply media settings"))
 
     // Voice-processing settings (U-62, mirror cycle 18): the core's
@@ -3375,10 +3404,26 @@ class SessionWindow(
                 list: JList<*>, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean,
             ): java.awt.Component {
                 val c = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
-                (value as? Friend)?.let { text = friendLine(it) }
+                (value as? Friend)?.let { friend ->
+                    val isBlocked = session.muteStore.entries.value.any { it.id == friend.id }
+                    val resolved = ContactSets.resolve(contactSetsState, friend.id, isBlocked)
+                    val baseLine = friendLine(friend)
+                    val setTag = resolved.primarySet?.let { " [${it.name}]" }.orEmpty()
+                    val aliasPrefix = if (resolved.hasAlias) "${resolved.alias} — " else ""
+                    text = "$aliasPrefix$baseLine$setTag"
+                    if (!isSelected && resolved.colorArgb != null) {
+                        foreground = Color((resolved.colorArgb and 0x00FFFFFFL).toInt())
+                    }
+                }
                 return c
             }
         }
+        val friendsFilterBar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 4))
+        friendsFilterBar.add(JLabel(PcStrings.desktop("Contact Set:")))
+        friendsFilterBar.add(friendContactSetFilterCombo)
+        friendsFilterBar.add(friendContactSetsButton)
+        refreshContactSetFilterChoices()
+        friendContactSetFilterCombo.addActionListener { rebuildFriends(session.friends.value) }
         friendsList.addListSelectionListener { e ->
             if (!e.valueIsAdjusting) syncFriendPermissionControls()
         }
@@ -3410,6 +3455,7 @@ class SessionWindow(
         friendActions.add(friendPayButton)
         friendActions.add(friendShareButton)
         friendActions.add(friendRemoveButton)
+        friendActions.add(friendReportAbuseButton)
         friendUuidField.accessibleContext.accessibleName = PcStrings.desktop("Resident name or UUID")
         friendMessageField.accessibleContext.accessibleName = PcStrings.desktop("Message")
         friendLookupList.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -3449,6 +3495,7 @@ class SessionWindow(
         friendsSouth.add(friendActions, BorderLayout.CENTER)
         friendsSouth.add(friendRequestForm, BorderLayout.SOUTH)
         val friendsTab = JPanel(BorderLayout())
+        friendsTab.add(friendsFilterBar, BorderLayout.NORTH)
         friendsTab.add(JScrollPane(friendsList), BorderLayout.CENTER)
         friendsTab.add(friendsSouth, BorderLayout.SOUTH)
         // Core social communication stays enabled in both Simplified and Extended modes.
@@ -3498,6 +3545,7 @@ class SessionWindow(
         nearbyActions.add(nearbyFriendButton)
         nearbyActions.add(nearbyTeleportButton)
         nearbyActions.add(nearbyPayButton)
+        nearbyActions.add(nearbyReportAbuseButton)
         val nearbyTab = JPanel(BorderLayout())
         // U-58: the animesh line — animated objects in this region and
         // their control-avatar cost (see updateAnimeshLine). It sits
@@ -3517,10 +3565,27 @@ class SessionWindow(
         // pattern — visible without scrolling, list stays avatars only.
         val nearbySummaryRow = JPanel(FlowLayout(FlowLayout.LEFT))
         nearbySummaryRow.add(nearbySummaryLabel)
+        val nearbyFilterBar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
+        nearbyFilterBar.add(JLabel(PcStrings.desktop("Search:")))
+        nearbyFilterBar.add(nearbySearchField)
+        nearbyFilterBar.add(JLabel(PcStrings.desktop("Filter:")))
+        nearbyFilterBar.add(nearbyFilterCombo)
+        nearbyFilterBar.add(JLabel(PcStrings.desktop("Sort:")))
+        nearbyFilterBar.add(nearbySortCombo)
+        nearbySearchField.document.addDocumentListener(object : javax.swing.event.DocumentListener {
+            override fun insertUpdate(e: javax.swing.event.DocumentEvent) = rebuildNearby(session.nearby.value)
+            override fun removeUpdate(e: javax.swing.event.DocumentEvent) = rebuildNearby(session.nearby.value)
+            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = rebuildNearby(session.nearby.value)
+        })
+        nearbyFilterCombo.addActionListener { rebuildNearby(session.nearby.value) }
+        nearbySortCombo.addActionListener { rebuildNearby(session.nearby.value) }
         val nearbyNorthStack = JPanel(BorderLayout())
-        nearbyNorthStack.add(nearbyNorth, BorderLayout.NORTH)
-        nearbyNorthStack.add(nearbySummaryRow, BorderLayout.CENTER)
-        nearbyNorthStack.add(nearbyWarningRow, BorderLayout.SOUTH)
+        val nearbyTopLines = JPanel(BorderLayout())
+        nearbyTopLines.add(nearbyNorth, BorderLayout.NORTH)
+        nearbyTopLines.add(nearbySummaryRow, BorderLayout.CENTER)
+        nearbyTopLines.add(nearbyWarningRow, BorderLayout.SOUTH)
+        nearbyNorthStack.add(nearbyTopLines, BorderLayout.NORTH)
+        nearbyNorthStack.add(nearbyFilterBar, BorderLayout.SOUTH)
         nearbyTab.add(nearbyNorthStack, BorderLayout.NORTH)
         nearbyTab.add(JScrollPane(nearbyList), BorderLayout.CENTER)
         nearbyTab.add(nearbyActions, BorderLayout.SOUTH)
@@ -3715,7 +3780,22 @@ class SessionWindow(
                 (value as? GroupInfo)?.let { info ->
                     val row = groupRowsById[info.id]
                     val snoozed = GroupSnooze.isSnoozed(groupSnoozes, info.id, System.currentTimeMillis())
-                    text = formatGroupListRow(info, row, isActiveGroup = (info.id == activeGroupId), isSnoozed = snoozed)
+                    val trackerUnread = groupUnreadTracker.totalUnread(info.id)
+                    val effectiveRow = row?.let {
+                        val combinedUnread = maxOf(it.unreadCount, trackerUnread)
+                        if (combinedUnread != it.unreadCount) it.copy(unreadCount = combinedUnread) else it
+                    }
+                    val baseText = formatGroupListRow(
+                        info,
+                        effectiveRow,
+                        isActiveGroup = (info.id == activeGroupId),
+                        isSnoozed = snoozed,
+                    )
+                    text = if (effectiveRow == null && trackerUnread > 0) {
+                        "$baseText [$trackerUnread unread]"
+                    } else {
+                        baseText
+                    }
                 }
                 return c
             }
@@ -3723,13 +3803,16 @@ class SessionWindow(
         groupsList.addListSelectionListener { e ->
             if (e.valueIsAdjusting) return@addListSelectionListener
             selectedGroup = groupsList.selectedValue?.id
+            selectedGroup?.let { groupUnreadTracker.markGroupRead(it) }
             if (alertCoordinator.clearGroupUnread(selectedGroup)) {
                 rebuildGroupRows()
             } else {
                 refreshAlertBadges()
+                groupsList.repaint()
             }
             renderGroupTranscript()
             renderNotices()
+            refreshGroupRosterSidebar()
             renderGroupInfo()
             if (groupRightTabs.selectedIndex == 1) {
                 loadGroupInfo(selectedGroup)
@@ -3738,19 +3821,67 @@ class SessionWindow(
         groupTranscript.isEditable = false
         groupTranscript.accessibleContext.accessibleName = "Group chat transcript"
         attachChatLinks(groupTranscript, frame)
+        groupRosterSidebar = GroupRosterSidebar(
+            selfIdProvider = { session.selfId },
+            isLocalModeratorProvider = {
+                val g = selectedGroup ?: return@GroupRosterSidebar false
+                session.isLocalGroupModerator(g)
+            },
+            hasChatSessionCapProvider = { session.hasChatSessionRequestCapability() },
+            onMuteParticipant = { participant, muteText, muteVoice, onResult ->
+                val g = selectedGroup
+                if (g == null) {
+                    onResult(false, "Pick a group first.")
+                } else {
+                    sessionScope.launch {
+                        val res = runCatching {
+                            session.setGroupParticipantMute(g, participant.agentId, muteText, muteVoice)
+                        }.getOrElse { GroupModerationResult(false, it.message) }
+                        SwingUtilities.invokeLater { onResult(res.ok, res.errorMessage) }
+                    }
+                }
+            },
+            onReportAbuse = { participant ->
+                openReportAbuseDialog(
+                    PcAbuseReportTarget(
+                        abuserId = participant.agentId,
+                        abuserName = participant.name,
+                    ),
+                )
+            },
+        )
         val groupButtons = JPanel(FlowLayout(FlowLayout.LEFT))
         groupButtons.add(groupOpenButton)
         groupButtons.add(groupLeaveButton)
         groupButtons.add(groupSnoozeButton)
+        groupButtons.add(groupInspectButton)
+        groupButtons.add(groupCreateButton)
         val groupSendRow = JPanel(BorderLayout())
         groupSendRow.add(groupChatField, BorderLayout.CENTER)
         groupSendRow.add(groupChatSendButton, BorderLayout.EAST)
+        val groupChatAndRoster = JSplitPane(
+            JSplitPane.HORIZONTAL_SPLIT,
+            JScrollPane(groupTranscript),
+            groupRosterSidebar,
+        )
+        groupChatAndRoster.resizeWeight = 0.72
         val groupRight = JPanel(BorderLayout())
-        groupRight.add(JScrollPane(groupTranscript), BorderLayout.CENTER)
+        groupRight.add(groupChatAndRoster, BorderLayout.CENTER)
         val groupRightSouth = JPanel(BorderLayout())
         groupRightSouth.add(groupButtons, BorderLayout.NORTH)
         groupRightSouth.add(groupSendRow, BorderLayout.SOUTH)
         groupRight.add(groupRightSouth, BorderLayout.SOUTH)
+        val groupsFilterBar = JPanel(BorderLayout(4, 2))
+        groupsFilterBar.border = BorderFactory.createEmptyBorder(2, 4, 2, 4)
+        groupsFilterBar.add(groupSearchField, BorderLayout.CENTER)
+        groupsFilterBar.add(groupSortCombo, BorderLayout.EAST)
+        groupSearchField.toolTipText = PcStrings.desktop("Filter groups by name")
+        groupSearchField.document.addDocumentListener(object : javax.swing.event.DocumentListener {
+            override fun insertUpdate(e: javax.swing.event.DocumentEvent) = rebuildGroupsList()
+            override fun removeUpdate(e: javax.swing.event.DocumentEvent) = rebuildGroupsList()
+            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = rebuildGroupsList()
+        })
+        groupSortCombo.addActionListener { rebuildGroupsList() }
         val groupTagRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
         groupTagRow.add(groupActivateButton)
         groupTagRow.add(groupClearTagButton)
@@ -3771,7 +3902,10 @@ class SessionWindow(
         invitesButtons.add(inviteAcceptButton)
         invitesButtons.add(inviteDismissButton)
         invitesStrip.add(invitesButtons, BorderLayout.SOUTH)
-        groupsLeft.add(invitesStrip, BorderLayout.NORTH)
+        val groupsLeftNorth = JPanel(BorderLayout())
+        groupsLeftNorth.add(invitesStrip, BorderLayout.NORTH)
+        groupsLeftNorth.add(groupsFilterBar, BorderLayout.SOUTH)
+        groupsLeft.add(groupsLeftNorth, BorderLayout.NORTH)
         // ---- Group notices (U-14, C2): list + detail for the selected group ----
         noticesList.selectionMode = ListSelectionModel.SINGLE_SELECTION
         noticesList.cellRenderer = object : DefaultListCellRenderer() {
@@ -3796,6 +3930,17 @@ class SessionWindow(
         noticesHeader.add(noticeRefreshButton)
         noticesHeader.add(noticeNewButton)
         noticesHeader.add(noticesOnBox)
+        noticesHeader.add(JLabel(PcStrings.desktop("Search:")))
+        noticesHeader.add(noticeSearchField)
+        noticesHeader.add(noticeSortCombo)
+        noticesHeader.add(noticeAttachmentsOnlyBox)
+        noticeSearchField.document.addDocumentListener(object : javax.swing.event.DocumentListener {
+            override fun insertUpdate(e: javax.swing.event.DocumentEvent) = rebuildNoticesList()
+            override fun removeUpdate(e: javax.swing.event.DocumentEvent) = rebuildNoticesList()
+            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = rebuildNoticesList()
+        })
+        noticeSortCombo.addActionListener { rebuildNoticesList() }
+        noticeAttachmentsOnlyBox.addActionListener { rebuildNoticesList() }
         val noticesSplit = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, JScrollPane(noticesList), JScrollPane(noticeDetailArea))
         noticesSplit.dividerLocation = 280
         val noticesButtons = JPanel(FlowLayout(FlowLayout.LEFT))
@@ -3974,6 +4119,14 @@ class SessionWindow(
         val inventoryActionsAdapter = PcInventoryActionsSessionAdapter(session, outfitsAdapter, http)
         val shareAdapter = PcShareSessionAdapter(session)
         shareSessionAdapter = shareAdapter
+        val sharedThumbnailCache = PcOutfitThumbnailCache().apply { load() }
+        val sharedUploadSession = DesktopCapabilityAssetUploadSession.forViewerSession(session, http)
+        val inventoryAisAdapter = PcInventoryAisSessionAdapter(session, http, sharedThumbnailCache)
+        val sharedThumbnailTextureFetcher = app.linkpoint.core.image.TextureFetcher(
+            http = http,
+            scope = sessionScope,
+            capability = { session.capabilities.value["GetTexture"] },
+        )
 
         val inventory = InventoryPanel(
             session = session,
@@ -3993,6 +4146,9 @@ class SessionWindow(
             shareSession = shareAdapter,
             textureFetcher = sharedTextureFetcher,
             onStatus = { msg -> statusLabel.text = msg },
+            aisSession = inventoryAisAdapter,
+            uploadSession = sharedUploadSession,
+            thumbnailCache = sharedThumbnailCache,
         )
         inventoryPanel = inventory
 
@@ -4015,8 +4171,121 @@ class SessionWindow(
                 ).isVisible = true
             },
             onTeleportPick = { detail -> navCoordinator.teleportToPick(detail) },
+            sessionIdProvider = { runCatching { Uuid.parse(loginResult.sessionId) }.getOrNull() },
+            onTeleportClassified = { detail ->
+                if (detail.simName.isBlank()) {
+                    TeleportResolution.Unavailable(PcStrings.desktop("This classified has no region destination."))
+                } else {
+                    val x = (detail.posGlobal.x % 256.0).toInt().coerceIn(0, 255)
+                    val y = (detail.posGlobal.y % 256.0).toInt().coerceIn(0, 255)
+                    val z = detail.posGlobal.z.toInt().coerceIn(0, 4096)
+                    val loc = TeleportLocation(detail.simName, x, y, z)
+                    if (navCoordinator.teleportTo(loc)) {
+                        TeleportResolution.Target(loc)
+                    } else {
+                        TeleportResolution.Unavailable(PcStrings.desktop("Not connected to Second Life."))
+                    }
+                }
+            },
         )
         profilePanel = profile
+        val activeUsername = AppConfig.load().username
+        val rpTracker = RecentPeopleTracker().also { tracker ->
+            tracker.restore(RecentPeopleStore.load(gridKey, activeUsername), selfId = session.selfId)
+        }
+        recentPeopleTracker = rpTracker
+        val recentPeople = RecentPeoplePanel(
+            tracker = rpTracker,
+            onViewProfile = { id ->
+                profile.showProfile(id)
+                selectSessionPanel("profile")
+            },
+            onStartIm = { id -> openConversation(id) },
+            onPayResident = { id, label ->
+                openPaymentDialog(PcPaymentTarget.Resident(id, label))
+            },
+            onShareWithResident = { id, label ->
+                PcInventoryShareDialog(
+                    owner = frame,
+                    shareSession = shareAdapter,
+                    preselectedRecipientId = id,
+                    preselectedRecipientLabel = label,
+                    onStatus = { msg -> statusLabel.text = msg },
+                ).isVisible = true
+            },
+            onClearPersisted = {
+                RecentPeopleStore.save(gridKey, activeUsername, emptyList())
+            },
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+        recentPeoplePanel = recentPeople
+
+        val reminderScheduler = CalendarReminderScheduler(
+            initialReminders = CalendarReminderStore.load(gridKey, activeUsername),
+        )
+        calendarReminderScheduler = reminderScheduler
+        val calendar = CalendarPanel(
+            scheduler = reminderScheduler,
+            gridKey = gridKey,
+            accountScope = accountSlug(gridKey, activeUsername),
+            currentLocationSlurlProvider = {
+                val r = session.region.value
+                val name = r?.name?.trim().orEmpty()
+                if (name.isEmpty()) {
+                    null
+                } else {
+                    val pos = r?.position
+                    val x = pos?.getOrNull(0)?.toInt()?.coerceIn(0, 255) ?: 128
+                    val y = pos?.getOrNull(1)?.toInt()?.coerceIn(0, 255) ?: 128
+                    val z = pos?.getOrNull(2)?.toInt()?.coerceIn(0, 4096) ?: 25
+                    "secondlife://${java.net.URLEncoder.encode(name, Charsets.UTF_8).replace("+", "%20")}/$x/$y/$z"
+                }
+            },
+            onPersist = { reminders ->
+                CalendarReminderStore.save(gridKey, activeUsername, reminders)
+            },
+            onTeleportReminder = { reminder ->
+                if (!CalendarReminderStore.isGridScopeMatch(reminder, gridKey)) {
+                    TeleportResolution.Unavailable(
+                        PcStrings.desktop("Blocked cross-grid teleport: reminder belongs to ${reminder.gridKey}."),
+                    )
+                } else {
+                    navCoordinator.teleportToInput(reminder.slurl)
+                }
+            },
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+        calendarPanel = calendar
+        calendarReminderTimer?.stop()
+        calendarReminderTimer = javax.swing.Timer(15_000) {
+            val due = reminderScheduler.pollDue(System.currentTimeMillis(), gridKey)
+            if (due.isNotEmpty()) {
+                CalendarReminderStore.save(gridKey, activeUsername, reminderScheduler.list())
+                calendar.refreshReminders()
+                val dispatches = due.map { r ->
+                    PcAlertDispatch(
+                        event = PcAlertEvent(
+                            category = PcAlertCategory.EVENT_REMINDER,
+                            title = PcStrings.desktop("Event reminder: ${r.title}"),
+                            body = if (r.slurl.isNotBlank()) {
+                                PcStrings.desktop("Starts in ${r.leadMinutes} min — click to teleport (${r.slurl})")
+                            } else {
+                                PcStrings.desktop("Starts in ${r.leadMinutes} min")
+                            },
+                            target = PcAlertTarget.CalendarReminder(r.id, r.title, r.slurl, r.gridKey),
+                            timestampMs = System.currentTimeMillis(),
+                        ),
+                        showToast = true,
+                        playChime = alertPrefs.soundsEnabled,
+                        flashTaskbar = alertPrefs.taskbarFlashEnabled,
+                    )
+                }
+                dispatchAlertDispatches(dispatches)
+            }
+        }.apply {
+            isRepeats = true
+            start()
+        }
         val search = SearchPanel(
             session,
             { msg -> statusLabel.text = msg },
@@ -4834,6 +5103,7 @@ class SessionWindow(
         parcelMusicEnabledBox.isSelected = mediaAccount.parcelMusicEnabled
         parcelMediaEnabledBox.isSelected = mediaAccount.parcelMediaEnabled
         sharedMediaEnabledBox.isSelected = mediaAccount.sharedMediaEnabled
+        allowPortableHostMediaFallbackBox.isSelected = mediaAccount.allowPortableHostMediaFallback
         mediaApplyButton.addActionListener { applyMediaSettingsFromUi() }
         val clearWebViewButton = JButton(PcStrings.desktop("Clear this grid's WebView2 data")).apply {
             addActionListener {
@@ -4854,6 +5124,7 @@ class SessionWindow(
             addRow(parcelMusicEnabledBox)
             addRow(parcelMediaEnabledBox)
             addRow(sharedMediaEnabledBox)
+            addRow(allowPortableHostMediaFallbackBox)
             addRow(mediaAutoPlayBox)
             addRow(mediaTentativeBox)
             addNote("Parcel music/radio and video/HLS streams play via libvlc; interactive HTML Shared Media opens in a per-grid isolated WebView2 sheet (${webViewStorage.profileName(gridKey)}).")
@@ -5860,11 +6131,15 @@ class SessionWindow(
             outfitsSession = outfitsAdapter,
             appearanceSession = appearanceAdapter,
             bomSession = bomAdapter,
+            thumbnailCache = sharedThumbnailCache,
             onFindOriginal = { linkItem ->
                 selectSessionPanel("inventory")
                 inventory.findOriginalAndNavigate(linkItem)
             },
             onStatus = { msg -> statusLabel.text = msg },
+            aisSession = inventoryAisAdapter,
+            uploadSession = sharedUploadSession,
+            textureFetcher = sharedThumbnailTextureFetcher,
         )
         outfitsPanelComp = outfitsPanel
         val offlineGridPanel = PcOfflineCompanionHubPanel(
@@ -5940,6 +6215,12 @@ class SessionWindow(
                 unifiedAoPanel?.selectEngine(PcAoEngineMode.CLIENT_SIDE)
                 "animation_override"
             } else panelId
+            if (resolvedId == "profile") {
+                val self = session.selfId
+                if (self != null && profilePanel?.loadedAvatarId() == null) {
+                    profilePanel?.showProfile(self)
+                }
+            }
             val docked = dockedWindow
             if (docked != null) {
                 docked.raisePanel(resolvedId)
@@ -6021,6 +6302,8 @@ class SessionWindow(
                 "inventory" to { inventoryGated },
                 "search" to { search },
                 "profile" to { profile },
+                "recent_people" to { recentPeople },
+                "calendar" to { calendar },
                 "area_search" to { areaSearch },
                 "blacklist" to { assetBlacklist },
                 "animation_override" to { unifiedAo },
@@ -6099,6 +6382,7 @@ class SessionWindow(
                 "camera" to cameraPanel,
                 "snapshot" to snapshot,
                 "photo_tools" to photoTools,
+                "calendar" to calendar,
                 "chat" to localTab,
                 "chat.im" to imTab,
                 "chat_logs" to chatLogs,
@@ -6108,6 +6392,7 @@ class SessionWindow(
                 "friends" to friendsTab,
                 "groups" to groupsTab,
                 "profile" to profile,
+                "recent_people" to recentPeople,
                 "mute_list" to muteTab,
                 "transactions" to transactionsTab,
                 "inventory" to inventoryGated,
@@ -6883,6 +7168,67 @@ class SessionWindow(
                 }
             }
         }
+        friendContactSetsButton.addActionListener {
+            val dlg = ContactSetsDialog(
+                owner = frame,
+                initialState = contactSetsState,
+                friends = session.friends.value,
+                onSave = { updated ->
+                    contactSetsState = updated
+                    PcContactSetsStore.save(pcChatLogAccountKey(gridKey, loginResult.fullName), updated)
+                    refreshContactSetFilterChoices()
+                    rebuildFriends(session.friends.value)
+                    statusLabel.text = PcStrings.desktop("Saved Contact Sets.")
+                },
+            )
+            dlg.isVisible = true
+        }
+        friendReportAbuseButton.addActionListener {
+            val f = friendsList.selectedValue
+            if (f == null) {
+                statusLabel.text = PcStrings.desktop("Pick a friend first.")
+            } else {
+                openReportAbuseDialog(PcAbuseReportTarget(abuserId = f.id, abuserName = f.name))
+            }
+        }
+        nearbyReportAbuseButton.addActionListener {
+            val a = nearbyList.selectedValue
+            if (a == null) {
+                statusLabel.text = PcStrings.desktop("Pick a nearby resident first.")
+            } else {
+                openReportAbuseDialog(
+                    PcAbuseReportTarget(
+                        abuserId = a.id,
+                        abuserName = a.name,
+                        position = Vec3(a.x.toFloat(), a.y.toFloat(), a.z.toFloat()),
+                    ),
+                )
+            }
+        }
+        groupInspectButton.addActionListener {
+            val g = selectedGroup
+            if (g == null) {
+                statusLabel.text = PcStrings.desktop("Pick a group first.")
+            } else {
+                openGroupInspector(g)
+            }
+        }
+        groupCreateButton.addActionListener {
+            GroupInspectorDialog.showCreateGroupDialog(frame) { name, charter, showInList, fee, openEnroll, allowPub, maturePub ->
+                runSessionAction("Group creation requested: $name") {
+                    session.createGroup(
+                        name = name,
+                        charter = charter,
+                        showInList = showInList,
+                        insigniaId = Uuid.ZERO,
+                        membershipFee = fee,
+                        openEnrollment = openEnroll,
+                        allowPublish = allowPub,
+                        maturePublish = maturePub,
+                    )
+                }
+            }
+        }
         groupInfoRefreshButton.addActionListener {
             val g = selectedGroup
             if (g == null) {
@@ -7017,34 +7363,7 @@ class SessionWindow(
                 statusLabel.text = "Pick a group first."
                 return@addActionListener
             }
-            val subjectField = PcAccessibleControls.accessibleTextField("Subject")
-            val bodyArea = JTextArea(6, 40)
-            bodyArea.lineWrap = true
-            bodyArea.wrapStyleWord = true
-            val go = JOptionPane.showConfirmDialog(
-                frame,
-                arrayOf<Any>(
-                    PcAccessibleControls.accessibleLabel(PcStrings.desktop("Subject:"), subjectField),
-                    subjectField,
-                    JLabel(PcStrings.desktop("Body:")),
-                    JScrollPane(bodyArea),
-                ),
-                "New group notice", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE,
-            )
-            if (go != JOptionPane.OK_OPTION) return@addActionListener
-            val subject = subjectField.text.trim()
-            val body = bodyArea.text.trim()
-            if (subject.isEmpty()) {
-                statusLabel.text = "A notice needs a subject."
-                return@addActionListener
-            }
-            // No attachment picker in this chunk: compose sends text only;
-            // the list is re-asked so the new notice shows up once the
-            // grid has stored it.
-            runSessionAction("Notice sent") {
-                session.sendGroupNotice(g, subject, body)
-                session.requestGroupNotices(g)
-            }
+            openComposeGroupNoticeDialog(g)
         }
         noticeAcceptAttachmentButton.addActionListener { answerSelectedNoticeAttachment(true) }
         noticeDeclineAttachmentButton.addActionListener { answerSelectedNoticeAttachment(false) }
@@ -7322,6 +7641,8 @@ class SessionWindow(
         updateController.statusListener = null
         disconnectDialogGate.markUserInitiatedLogout()
         minimapTimer?.stop()
+        calendarReminderTimer?.stop()
+        calendarReminderTimer = null
         gameControlBridge?.stop()
         // O2: floating dialogs die with the frame; flush any pending
         // debounced layout save before tearing down the session window.
@@ -7366,6 +7687,13 @@ class SessionWindow(
         // re-serves them on the next pass.
         runCatching {
             val account = AppConfig.load()
+            recentPeopleTracker?.let { tracker ->
+                RecentPeopleStore.save(account.gridKey, account.username, tracker.snapshot())
+                tracker.clear()
+            }
+            calendarReminderScheduler?.let { sched ->
+                CalendarReminderStore.save(account.gridKey, account.username, sched.list())
+            }
             ChatHistoryArchiveStore.saveAll(session, loginResult.fullName, account.gridKey, account.username)
             PcOfflineLandmarkStore().saveFromSession(
                 gridKey = account.gridKey,
@@ -7821,6 +8149,16 @@ class SessionWindow(
                     pcPresenceHost?.noteChatEntries(entries)
                     // U-55: a fresh IM entry pulses the gamepad rumble.
                     gameControlBridge?.noteChatEntries(entries)
+                    // Recent People tracker: derive local chat & IM encounters with zero extra packets.
+                    if (recentPeopleTracker?.onChatSnapshot(
+                            chatEntries = entries,
+                            selfId = session.selfId,
+                            regionName = session.region.value?.name,
+                            nameResolver = { uid -> session.nameOf(uid) },
+                        ) == true
+                    ) {
+                        recentPeoplePanel?.refresh()
+                    }
                     val snapshot = session.chat.value
                     val groupIds = currentGroupIds()
                     val knownGroupIds = knownGroupIdsForAlerts(groupIds)
@@ -7896,6 +8234,16 @@ class SessionWindow(
                 SwingUtilities.invokeLater {
                     rebuildNearby(nearby)
                     minimapPanel?.updateNearby(nearby, session.selfId)
+                    if (recentPeopleTracker?.onNearbySnapshot(
+                            nearby = nearby,
+                            selfId = session.selfId,
+                            regionName = session.region.value?.name,
+                            nowMs = System.currentTimeMillis(),
+                            nameResolver = { uid -> session.nameOf(uid) },
+                        ) == true
+                    ) {
+                        recentPeoplePanel?.refresh()
+                    }
                     refreshConversationTitles()
                 }
             }
@@ -7918,13 +8266,8 @@ class SessionWindow(
         sessionScope.launch {
             session.groups.collect { groups ->
                 SwingUtilities.invokeLater {
-                    val selectedId = groupsList.selectedValue?.id
-                    groupsModel.clear()
-                    groups.forEach { groupsModel.addElement(it) }
-                    if (selectedId != null) {
-                        val idx = (0 until groupsModel.size()).firstOrNull { groupsModel.getElementAt(it).id == selectedId }
-                        if (idx != null) groupsList.selectedIndex = idx
-                    }
+                    rebuildGroupsList()
+                    refreshAllOpenGroupInspectors()
                     // Group ids arriving also settles which chat entries
                     // are group traffic — refresh both IM views.
                     lastGroupChatEntries = null
@@ -7945,10 +8288,49 @@ class SessionWindow(
         // Group notices (U-14, C2): the list reply and the full-notice
         // store both re-render the Notices view for the selected group.
         sessionScope.launch {
-            session.groupStore.noticeLists.collect { SwingUtilities.invokeLater { renderNotices() } }
+            session.groupStore.noticeLists.collect {
+                SwingUtilities.invokeLater {
+                    renderNotices()
+                    refreshAllOpenGroupInspectors()
+                }
+            }
         }
         sessionScope.launch {
-            session.groupStore.notices.collect { SwingUtilities.invokeLater { renderNotices() } }
+            session.groupStore.notices.collect { map ->
+                SwingUtilities.invokeLater {
+                    map.values.forEach { n ->
+                        groupUnreadTracker.recordNotice(n.groupId, n.groupId == selectedGroup)
+                    }
+                    renderNotices()
+                    refreshAllOpenGroupInspectors()
+                }
+            }
+        }
+        sessionScope.launch {
+            session.groupStore.sessionRosters.collect {
+                SwingUtilities.invokeLater { refreshGroupRosterSidebar() }
+            }
+        }
+        sessionScope.launch {
+            session.groupStore.profiles.collect { SwingUtilities.invokeLater { refreshAllOpenGroupInspectors() } }
+        }
+        sessionScope.launch {
+            session.groupStore.roles.collect { SwingUtilities.invokeLater { refreshAllOpenGroupInspectors() } }
+        }
+        sessionScope.launch {
+            session.groupStore.members.collect { SwingUtilities.invokeLater { refreshAllOpenGroupInspectors() } }
+        }
+        sessionScope.launch {
+            session.groupStore.roleMembers.collect { SwingUtilities.invokeLater { refreshAllOpenGroupInspectors() } }
+        }
+        sessionScope.launch {
+            session.groupStore.banLists.collect { SwingUtilities.invokeLater { refreshAllOpenGroupInspectors() } }
+        }
+        sessionScope.launch {
+            session.groupStore.parcels.collect { SwingUtilities.invokeLater { refreshAllOpenGroupInspectors() } }
+        }
+        sessionScope.launch {
+            session.groupStore.accounting.collect { SwingUtilities.invokeLater { refreshAllOpenGroupInspectors() } }
         }
         // Group Info (Phase B): profile, roles, and members flows update the Group Info sub-pane.
         sessionScope.launch {
@@ -8198,6 +8580,19 @@ class SessionWindow(
             is PcAlertTarget.Group -> openGroupConversation(target.groupId)
             is PcAlertTarget.Offer -> focusOffer(target.offerId)
             is PcAlertTarget.Friend -> focusFriend(target.friendId)
+            is PcAlertTarget.CalendarReminder -> {
+                selectSessionPanel("calendar")
+                if (!target.gridKey.equals(gridKey, ignoreCase = true)) {
+                    statusLabel.text = PcStrings.desktop("Blocked cross-grid teleport: reminder belongs to ${target.gridKey}.")
+                } else if (target.slurl.isNotBlank()) {
+                    val nav = teleportNav
+                    if (nav != null) {
+                        applyTeleportResolution(nav.teleportToInput(target.slurl), statusLabel) { msg ->
+                            statusLabel.text = msg
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -8570,8 +8965,19 @@ class SessionWindow(
 
     private fun rebuildFriends(friends: List<Friend>) {
         val selectedId = friendsList.selectedValue?.id
+        val selectedSetLabel = friendContactSetFilterCombo.selectedItem as? String
+        val activeSet = if (selectedSetLabel != null && selectedSetLabel != PcStrings.desktop("All friends")) {
+            contactSetsState.sets.firstOrNull { it.name == selectedSetLabel }
+        } else {
+            null
+        }
+        val filtered = if (activeSet != null) {
+            ContactSets.membersInSet(activeSet, friends, contactSetsState)
+        } else {
+            friends
+        }
         friendsModel.clear()
-        friends.forEach { friendsModel.addElement(it) }
+        filtered.forEach { friendsModel.addElement(it) }
         if (selectedId != null) {
             val idx = (0 until friendsModel.size()).firstOrNull { friendsModel.getElementAt(it).id == selectedId }
             if (idx != null) friendsList.selectedIndex = idx
@@ -8758,12 +9164,48 @@ class SessionWindow(
         }
     }
 
+    private fun refreshContactSetFilterChoices() {
+        val prev = friendContactSetFilterCombo.selectedItem as? String
+        friendContactSetFilterCombo.removeAllItems()
+        val allLabel = PcStrings.desktop("All friends")
+        friendContactSetFilterCombo.addItem(allLabel)
+        contactSetsState.sets.forEach { friendContactSetFilterCombo.addItem(it.name) }
+        if (prev != null) friendContactSetFilterCombo.selectedItem = prev
+    }
+
     private fun rebuildNearby(nearby: List<NearbyAvatar>) {
         val selectedId = nearbyList.selectedValue?.id
         val selfPos = selfRegionPosition()
         val sorted = sortNearbyAvatars(nearby, selfPos)
+        val friendIds = session.friends.value.mapTo(HashSet()) { it.id }
+        val radarFilter = nearbyFilterCombo.selectedItem as? PcRadarAvatarFilter ?: PcRadarAvatarFilter.ALL
+        val radarSort = nearbySortCombo.selectedItem as? PcRadarAvatarSort ?: PcRadarAvatarSort.DISTANCE_ASC
+        val byId = sorted.associateBy { it.id }
+        val radarEntries = sorted.map { a ->
+            val dist = if (selfPos != null) {
+                val dx = a.x.toFloat() - selfPos.first
+                val dy = a.y.toFloat() - selfPos.second
+                val dz = a.z.toFloat() - selfPos.third
+                kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+            } else {
+                0f
+            }
+            PcRadarEntry(
+                id = a.id,
+                name = a.name?.takeIf { it.isNotBlank() } ?: a.id.toString(),
+                distanceMeters = dist,
+                isFriend = a.id in friendIds,
+                contactSetName = ContactSets.resolve(contactSetsState, a.id, false).primarySet?.name,
+            )
+        }
+        val filtered = PcSocialSortFilter.filterAndSortRadar(
+            entries = radarEntries,
+            query = nearbySearchField.text,
+            filter = radarFilter,
+            sort = radarSort,
+        )
         nearbyModel.clear()
-        sorted.forEach { nearbyModel.addElement(it) }
+        filtered.forEach { entry -> byId[entry.id]?.let { nearbyModel.addElement(it) } }
         if (selectedId != null) {
             val idx = (0 until nearbyModel.size()).firstOrNull { nearbyModel.getElementAt(it).id == selectedId }
             if (idx != null) nearbyList.selectedIndex = idx
@@ -8859,6 +9301,18 @@ class SessionWindow(
         })
         menu.add(JMenuItem(PcStrings.desktop("Request TP")).apply {
             addActionListener { requestTeleportFrom(avatar.id, displayName) }
+        })
+        menu.addSeparator()
+        menu.add(JMenuItem(PcStrings.desktop("Report Abuse...")).apply {
+            addActionListener {
+                openReportAbuseDialog(
+                    PcAbuseReportTarget(
+                        abuserId = avatar.id,
+                        abuserName = displayName,
+                        position = Vec3(avatar.x.toFloat(), avatar.y.toFloat(), avatar.z.toFloat()),
+                    ),
+                )
+            }
         })
         menu.show(nearbyList, point.x, point.y)
     }
@@ -9649,8 +10103,11 @@ class SessionWindow(
             parcelMusicEnabled = parcelMusicEnabledBox.isSelected,
             parcelMediaEnabled = parcelMediaEnabledBox.isSelected,
             sharedMediaEnabled = sharedMediaEnabledBox.isSelected,
+            allowPortableHostMediaFallback = allowPortableHostMediaFallbackBox.isSelected,
         )
         saved.save()
+        LibVlcRuntime.resetCache()
+        WebView2Runtime.resetCache()
         mediaAutoPlayEnable = saved.mediaAutoPlayEnable
         mediaTentativeAutoPlay = saved.mediaTentativeAutoPlay
         sharedMediaEnabled = saved.sharedMediaEnabled
@@ -10738,14 +11195,290 @@ class SessionWindow(
         inviteDismissButton.isEnabled = invite != null
     }
 
+    private fun rebuildGroupsList() {
+        val selectedId = groupsList.selectedValue?.id ?: selectedGroup
+        val sortMode = groupSortCombo.selectedItem as? PcGroupListSortMode ?: PcGroupListSortMode.NAME_ASC
+        val sorted = PcSocialSortFilter.filterAndSortGroups(
+            groups = session.groups.value,
+            query = groupSearchField.text,
+            sortMode = sortMode,
+            unreadCounts = groupUnreadTracker.snapshotTotals(),
+        )
+        groupsModel.clear()
+        sorted.forEach { groupsModel.addElement(it) }
+        if (selectedId != null) {
+            val idx = (0 until groupsModel.size()).firstOrNull { groupsModel.getElementAt(it).id == selectedId }
+            if (idx != null) groupsList.selectedIndex = idx
+        }
+    }
+
+    private fun refreshGroupRosterSidebar() {
+        if (!::groupRosterSidebar.isInitialized) return
+        val g = selectedGroup
+        val roster = if (g != null) session.groupStore.sessionRosters.value[g].orEmpty().values else emptyList()
+        groupRosterSidebar.setParticipants(roster)
+    }
+
+    private fun openComposeGroupNoticeDialog(groupId: Uuid) {
+        val subjectField = PcAccessibleControls.accessibleTextField("Subject", columns = 32)
+        val bodyArea = JTextArea(6, 40).apply {
+            lineWrap = true
+            wrapStyleWord = true
+        }
+        data class AttachmentChoice(val itemId: Uuid?, val label: String) {
+            override fun toString(): String = label
+        }
+        val attachmentCombo = JComboBox<AttachmentChoice>()
+        attachmentCombo.addItem(AttachmentChoice(null, PcStrings.desktop("(None — text only)")))
+        session.inventory.value.items.values
+            .flatten()
+            .sortedBy { it.name.lowercase() }
+            .take(500)
+            .forEach { item ->
+                attachmentCombo.addItem(AttachmentChoice(item.id, "${item.name} [${item.assetType}]"))
+            }
+
+        val go = JOptionPane.showConfirmDialog(
+            frame,
+            arrayOf<Any>(
+                PcAccessibleControls.accessibleLabel(PcStrings.desktop("Subject:"), subjectField),
+                subjectField,
+                JLabel(PcStrings.desktop("Body:")),
+                JScrollPane(bodyArea),
+                PcAccessibleControls.accessibleLabel(PcStrings.desktop("Inventory attachment (optional):"), attachmentCombo),
+                attachmentCombo,
+            ),
+            PcStrings.desktop("New group notice"),
+            JOptionPane.OK_CANCEL_OPTION,
+            JOptionPane.PLAIN_MESSAGE,
+        )
+        if (go != JOptionPane.OK_OPTION) return
+        val subject = subjectField.text.trim()
+        val body = bodyArea.text.trim()
+        if (subject.isEmpty()) {
+            statusLabel.text = PcStrings.desktop("A notice needs a subject.")
+            return
+        }
+        val chosenItemId = (attachmentCombo.selectedItem as? AttachmentChoice)?.itemId
+        runSessionAction(if (chosenItemId != null) "Notice with attachment sent" else "Notice sent") {
+            session.sendGroupNotice(groupId, subject, body, chosenItemId)
+            session.requestGroupNotices(groupId)
+        }
+    }
+
+    private fun buildGroupInspectorSnapshot(groupId: Uuid): GroupInspectorSnapshot? {
+        val group = session.groups.value.firstOrNull { it.id == groupId } ?: return null
+        val store = session.groupStore
+        return GroupInspectorSnapshot(
+            group = group,
+            profile = store.profiles.value[groupId],
+            roles = store.roles.value[groupId].orEmpty(),
+            members = store.members.value[groupId].orEmpty(),
+            roleMembers = store.roleMembers.value[groupId].orEmpty(),
+            noticeEntries = store.noticeLists.value[groupId].orEmpty(),
+            noticesById = store.notices.value,
+            banList = store.banLists.value[groupId],
+            parcels = store.parcels.value[groupId],
+            accounting = store.accounting.value[groupId],
+            resolveName = { id ->
+                session.friends.value.firstOrNull { it.id == id }?.name
+                    ?: session.nearby.value.firstOrNull { it.id == id }?.name
+                    ?: id.toString()
+            },
+        )
+    }
+
+    private fun refreshAllOpenGroupInspectors() {
+        val it = openGroupInspectors.entries.iterator()
+        while (it.hasNext()) {
+            val (gid, dlg) = it.next()
+            if (!dlg.isDisplayable) {
+                it.remove()
+                continue
+            }
+            buildGroupInspectorSnapshot(gid)?.let { dlg.updateSnapshot(it) }
+        }
+    }
+
+    private fun openGroupInspector(groupId: Uuid) {
+        val existing = openGroupInspectors[groupId]
+        if (existing != null && existing.isDisplayable) {
+            existing.toFront()
+            return
+        }
+        val snap = buildGroupInspectorSnapshot(groupId) ?: return
+        val host = object : GroupInspectorHost {
+            override fun onRefreshAll(groupId: Uuid) {
+                runSessionAction("Refreshing group data") {
+                    session.requestGroupProfile(groupId)
+                    session.requestGroupRoles(groupId)
+                    session.requestGroupRoleMembers(groupId)
+                    session.requestGroupNotices(groupId)
+                    session.requestGroupParcels(groupId)
+                }
+                sessionScope.launch {
+                    runCatching { session.requestGroupMembers(groupId) }
+                    runCatching { session.fetchGroupBanList(groupId) }
+                }
+            }
+            override fun onSaveGroupInfo(
+                groupId: Uuid,
+                charter: String,
+                showInList: Boolean,
+                insigniaId: Uuid,
+                membershipFee: Int,
+                openEnrollment: Boolean,
+                allowPublish: Boolean,
+                maturePublish: Boolean,
+            ) {
+                runSessionAction("Group info updated") {
+                    session.updateGroupInfo(
+                        groupId, charter, showInList, insigniaId,
+                        membershipFee, openEnrollment, allowPublish, maturePublish,
+                    )
+                    session.requestGroupProfile(groupId)
+                }
+            }
+            override fun onActivateGroup(groupId: Uuid) {
+                runSessionAction("Group activated") { session.activateGroup(groupId) }
+            }
+            override fun onLeaveGroup(groupId: Uuid) {
+                runSessionAction("Left group") { session.leaveGroup(groupId) }
+            }
+            override fun onComposeNotice(groupId: Uuid) {
+                openComposeGroupNoticeDialog(groupId)
+            }
+            override fun onRequestNoticeDetail(groupId: Uuid, noticeId: Uuid) {
+                runSessionAction("Requesting notice body") { session.requestGroupNotice(noticeId) }
+            }
+            override fun onInviteMember(groupId: Uuid, targetAgentId: Uuid, roleId: Uuid) {
+                runSessionAction("Group invitation sent") { session.inviteToGroup(groupId, targetAgentId, roleId) }
+            }
+            override fun onApplyMemberRoleChanges(
+                groupId: Uuid,
+                memberId: Uuid,
+                addedRoleIds: List<Uuid>,
+                removedRoleIds: List<Uuid>,
+            ) {
+                val changes = addedRoleIds.map { GroupRoleChange(it, memberId, add = true) } +
+                    removedRoleIds.map { GroupRoleChange(it, memberId, add = false) }
+                runSessionAction("Member roles updated") {
+                    session.applyGroupRoleChanges(groupId, changes)
+                    session.requestGroupRoleMembers(groupId)
+                }
+            }
+            override fun onEjectMember(groupId: Uuid, memberId: Uuid) {
+                runSessionAction("Member ejected") {
+                    session.ejectGroupMembers(groupId, listOf(memberId))
+                }
+                sessionScope.launch { runCatching { session.requestGroupMembers(groupId) } }
+            }
+            override fun onSaveRole(groupId: Uuid, action: GroupRoleUpdateAction) {
+                runSessionAction("Role saved") {
+                    session.updateGroupRole(groupId, action)
+                    session.requestGroupRoles(groupId)
+                }
+            }
+            override fun onDeleteRole(groupId: Uuid, roleId: Uuid) {
+                runSessionAction("Role deleted") {
+                    session.updateGroupRole(
+                        groupId,
+                        GroupRoleUpdateAction(
+                            roleId = roleId,
+                            name = "",
+                            description = "",
+                            title = "",
+                            powers = 0L,
+                            updateType = GroupRoleUpdateType.DELETE,
+                        ),
+                    )
+                    session.requestGroupRoles(groupId)
+                }
+            }
+            override fun onRefreshBanList(groupId: Uuid) {
+                sessionScope.launch { session.fetchGroupBanList(groupId) }
+            }
+            override fun onBanResidents(groupId: Uuid, agentIds: List<Uuid>) {
+                sessionScope.launch { session.banGroupMembers(groupId, agentIds) }
+            }
+            override fun onUnbanResidents(groupId: Uuid, agentIds: List<Uuid>) {
+                sessionScope.launch { session.unbanGroupMembers(groupId, agentIds) }
+            }
+            override fun onRefreshParcels(groupId: Uuid) {
+                runSessionAction("Refreshing group parcels") { session.requestGroupParcels(groupId) }
+            }
+            override fun onTeleportToParcel(parcel: GroupParcelInfo) {
+                if (parcel.simName.isNotBlank()) {
+                    statusLabel.text = "Teleporting to ${parcel.name} (${parcel.simName})..."
+                    sessionScope.launch {
+                        runCatching { session.teleport(parcel.simName, parcel.localX, parcel.localY, parcel.localZ) }
+                    }
+                }
+            }
+            override fun onSetContribution(groupId: Uuid, amountSqm: Int) {
+                runSessionAction("Tier contribution updated") { session.setGroupContribution(groupId, amountSqm) }
+            }
+            override fun onRefreshAccounting(groupId: Uuid, intervalDays: Int, currentInterval: Int) {
+                runSessionAction("Refreshing L$ accounting") {
+                    session.requestGroupAccountSummary(groupId, intervalDays, currentInterval)
+                    session.requestGroupAccountDetails(groupId, intervalDays, currentInterval)
+                    session.requestGroupAccountTransactions(groupId, intervalDays, currentInterval)
+                }
+            }
+            override fun onReportAbuse(target: PcAbuseReportTarget) {
+                openReportAbuseDialog(target)
+            }
+        }
+        val dlg = GroupInspectorDialog(frame, snap, host)
+        openGroupInspectors[groupId] = dlg
+        dlg.isVisible = true
+        host.onRefreshAll(groupId)
+    }
+
+    private fun openReportAbuseDialog(target: PcAbuseReportTarget) {
+        val reg = session.region.value
+        val pos = selfRegionPosition()?.let { Vec3(it.first, it.second, it.third) }
+        val enriched = target.copy(
+            regionName = target.regionName ?: reg?.name,
+            position = target.position ?: pos,
+        )
+        val dlg = ReportAbuseDialog(
+            owner = frame,
+            target = enriched,
+            screenshotCapAvailable = session.hasAbuseReportScreenshotCapability(),
+            captureScreenshotJ2k = null,
+            onSubmit = { req, onComplete ->
+                sessionScope.launch {
+                    val res = runCatching { session.submitAbuseReport(req) }
+                    SwingUtilities.invokeLater { onComplete(res) }
+                }
+            },
+        )
+        dlg.isVisible = true
+    }
+
     private fun rebuildNoticesList() {
         val group = selectedGroup
-        val summaries = if (group == null) emptyList() else mergedNoticeSummaries(
+        val rawSummaries = if (group == null) emptyList() else mergedNoticeSummaries(
             group, session.groupStore.noticeLists.value, session.groupStore.notices.value,
         )
+        val needle = noticeSearchField.text.trim().lowercase()
+        val attachmentsOnly = noticeAttachmentsOnlyBox.isSelected
+        val sortMode = noticeSortCombo.selectedItem as? PcGroupNoticeSortMode ?: PcGroupNoticeSortMode.NEWEST_FIRST
+        val filtered = rawSummaries.filter { s ->
+            if (attachmentsOnly && !s.hasAttachment) return@filter false
+            if (needle.isEmpty()) return@filter true
+            s.subject.lowercase().contains(needle) || s.fromName.lowercase().contains(needle)
+        }
+        val sorted = when (sortMode) {
+            PcGroupNoticeSortMode.NEWEST_FIRST -> filtered.sortedByDescending { it.timestampSec }
+            PcGroupNoticeSortMode.OLDEST_FIRST -> filtered.sortedBy { it.timestampSec }
+            PcGroupNoticeSortMode.SUBJECT_ASC -> filtered.sortedBy { it.subject.lowercase() }
+            PcGroupNoticeSortMode.SENDER_ASC -> filtered.sortedBy { it.fromName.lowercase() }
+        }
         val selectedId = noticesList.selectedValue?.id
         noticesModel.clear()
-        summaries.forEach { noticesModel.addElement(it) }
+        sorted.forEach { noticesModel.addElement(it) }
         if (selectedId != null) {
             val idx = (0 until noticesModel.size()).firstOrNull { noticesModel.getElementAt(it).id == selectedId }
             if (idx != null) noticesList.selectedIndex = idx else selectedNoticeId = null
