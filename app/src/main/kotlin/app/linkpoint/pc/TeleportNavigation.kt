@@ -207,7 +207,7 @@ object TeleportHistoryStore {
     private const val FILE_PREFIX: String = "teleport-history-"
     private const val FILE_SUFFIX: String = ".txt"
 
-    private fun appDir(): File = File(System.getProperty("user.dir"))
+    private fun appDir(): File = AppDataPaths.dataDir()
 
     fun historyFile(gridKey: String, username: String, dir: File = appDir()): File =
         File(dir, FILE_PREFIX + languagePreferenceSlug(gridKey, username) + FILE_SUFFIX)
@@ -286,7 +286,7 @@ object TeleportFavoritesStore {
     private const val FILE_PREFIX: String = "teleport-favorites-"
     private const val FILE_SUFFIX: String = ".txt"
 
-    private fun appDir(): File = File(System.getProperty("user.dir"))
+    private fun appDir(): File = AppDataPaths.dataDir()
 
     fun favoritesFile(gridKey: String, username: String, dir: File = appDir()): File =
         File(dir, FILE_PREFIX + languagePreferenceSlug(gridKey, username) + FILE_SUFFIX)
