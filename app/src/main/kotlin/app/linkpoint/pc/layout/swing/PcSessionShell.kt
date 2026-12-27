@@ -169,27 +169,28 @@ class PcCategorizedTabs(
     }
 }
 
-/** Custom executable command item exposed inside [PcCommandPaletteDialog] (e.g. Quick Routines). */
-data class PcCommandPaletteAction(
+/** One direct executable command surfaced in the Ctrl+K Command Palette (e.g. Avatar Recovery, Quick Routines). */
+data class PcCommandPaletteCommand(
     val id: String,
     val title: String,
-    val subtitle: String,
-    val onInvoke: () -> Unit,
+    val categoryLabel: String,
+    val keywords: String = "",
+    val onInvoke: (() -> Unit)? = null,
 )
 
-/** Unified row inside [PcCommandPaletteDialog]: either a catalog panel or an executable action. */
-sealed class PcCommandPaletteItem {
-    abstract val title: String
-    abstract val subtitle: String
+/** Unified item shown in [PcCommandPaletteDialog]: either a panel launch or a direct command. */
+sealed class PcCommandPaletteEntry {
+    abstract val displayTitle: String
+    abstract val displayCategory: String
 
-    data class Panel(val entry: LpPanelCatalogEntry) : PcCommandPaletteItem() {
-        override val title: String get() = entry.title
-        override val subtitle: String get() = entry.category.displayName
+    data class Panel(val entry: LpPanelCatalogEntry) : PcCommandPaletteEntry() {
+        override val displayTitle: String get() = entry.title
+        override val displayCategory: String get() = entry.category.displayName
     }
 
-    data class Action(val action: PcCommandPaletteAction) : PcCommandPaletteItem() {
-        override val title: String get() = action.title
-        override val subtitle: String get() = action.subtitle
+    data class Command(val command: PcCommandPaletteCommand) : PcCommandPaletteEntry() {
+        override val displayTitle: String get() = command.title
+        override val displayCategory: String get() = command.categoryLabel
     }
 }
 
@@ -217,47 +218,51 @@ object PcCommandPaletteModel {
             .map { it.second }
     }
 
-    fun filterItems(
+    /** Filter and rank both mode-visible panels and direct recovery/action commands. */
+    fun filterEntries(
         query: String,
         extendedMode: Boolean,
-        extraActions: List<PcCommandPaletteAction>,
-    ): List<PcCommandPaletteItem> {
-        val panelItems = filter(query, extendedMode).map { PcCommandPaletteItem.Panel(it) }
+        commands: List<PcCommandPaletteCommand> = emptyList(),
+    ): List<PcCommandPaletteEntry> {
+        val panels = LpLayoutModel.catalogForMode(extendedMode).map { PcCommandPaletteEntry.Panel(it) }
+        val cmdEntries = commands.map { PcCommandPaletteEntry.Command(it) }
+        val all = panels + cmdEntries
         val q = query.trim().lowercase()
-        val actionItems = if (q.isEmpty()) {
-            extraActions.map { PcCommandPaletteItem.Action(it) }
-        } else {
-            extraActions.mapNotNull { action ->
-                val titleLower = action.title.lowercase()
-                val subLower = action.subtitle.lowercase()
-                val idLower = action.id.lowercase()
-                val rank = when {
-                    titleLower.startsWith(q) -> 0
-                    titleLower.contains(q) -> 1
-                    subLower.contains(q) || idLower.contains(q) -> 2
-                    else -> return@mapNotNull null
-                }
-                rank to PcCommandPaletteItem.Action(action)
-            }.sortedBy { it.first }.map { it.second }
-        }
-        return panelItems + actionItems
+        if (q.isEmpty()) return all
+        return all.mapNotNull { item ->
+            val titleLower = item.displayTitle.lowercase()
+            val catLower = item.displayCategory.lowercase()
+            val extraLower = when (item) {
+                is PcCommandPaletteEntry.Panel -> item.entry.id.lowercase()
+                is PcCommandPaletteEntry.Command -> "${item.command.id} ${item.command.keywords}".lowercase()
+            }
+            val rank = when {
+                titleLower.startsWith(q) -> 0
+                titleLower.contains(q) -> 1
+                catLower.contains(q) || extraLower.contains(q) -> 2
+                else -> return@mapNotNull null
+            }
+            rank to item
+        }.sortedWith(compareBy<Pair<Int, PcCommandPaletteEntry>> { it.first })
+            .map { it.second }
     }
 }
 
 /**
  * Modal searchable command palette (bound to Ctrl+K) that filters mode-visible
- * panels and optional executable actions (such as Quick Routines) by title/category
- * and focuses or invokes the chosen item on Enter.
+ * panels and direct commands (such as Avatar Recovery actions and Quick Routines)
+ * by title/category and focuses or executes the chosen item on Enter.
  */
 class PcCommandPaletteDialog(
     owner: Window?,
     private val extendedMode: Boolean,
-    private val extraActions: List<PcCommandPaletteAction> = emptyList(),
+    private val commands: List<PcCommandPaletteCommand> = emptyList(),
+    private val onCommand: (PcCommandPaletteCommand) -> Unit = {},
     private val onSelect: (LpPanelCatalogEntry) -> Unit,
 ) : JDialog(owner as? Frame, "Command Palette", true) {
 
     val searchField = PcAccessibleControls.accessibleTextField("Command palette search", columns = 32)
-    val listModel = DefaultListModel<PcCommandPaletteItem>()
+    val listModel = DefaultListModel<PcCommandPaletteEntry>()
     val resultList = JList(listModel)
 
     init {
@@ -267,7 +272,7 @@ class PcCommandPaletteDialog(
 
         val header = JPanel(BorderLayout(4, 4))
         val hint = PcAccessibleControls.accessibleLabel(
-            PcStrings.desktop("Jump to panel or run Quick Routine — Enter to open, Esc to close"),
+            PcStrings.desktop("Jump to panel or command — Enter to run, Esc to close"),
             searchField,
             accessibleName = "Command palette search",
         )
@@ -286,9 +291,9 @@ class PcCommandPaletteDialog(
                 cellHasFocus: Boolean,
             ): Component {
                 val c = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
-                val item = value as? PcCommandPaletteItem
-                if (item != null) {
-                    text = "${item.title}  —  ${item.subtitle}"
+                val entry = value as? PcCommandPaletteEntry
+                if (entry != null) {
+                    text = "${entry.displayTitle}  —  ${entry.displayCategory}"
                 }
                 return c
             }
@@ -296,10 +301,10 @@ class PcCommandPaletteDialog(
         content.add(JScrollPane(resultList), BorderLayout.CENTER)
 
         contentPane = content
-        preferredSize = Dimension(460, 340)
+        preferredSize = Dimension(480, 360)
 
         fun refreshResults() {
-            val matches = PcCommandPaletteModel.filterItems(searchField.text, extendedMode, extraActions)
+            val matches = PcCommandPaletteModel.filterEntries(searchField.text, extendedMode, commands)
             listModel.clear()
             for (m in matches) listModel.addElement(m)
             if (listModel.size() > 0) {
@@ -314,8 +319,15 @@ class PcCommandPaletteDialog(
             if (chosen != null) {
                 dispose()
                 when (chosen) {
-                    is PcCommandPaletteItem.Panel -> onSelect(chosen.entry)
-                    is PcCommandPaletteItem.Action -> chosen.action.onInvoke()
+                    is PcCommandPaletteEntry.Panel -> onSelect(chosen.entry)
+                    is PcCommandPaletteEntry.Command -> {
+                        val invoke = chosen.command.onInvoke
+                        if (invoke != null) {
+                            invoke()
+                        } else {
+                            onCommand(chosen.command)
+                        }
+                    }
                 }
             }
         }
@@ -398,6 +410,9 @@ data class PcSessionShellActions(
     val onExit: () -> Unit,
     val onToggleConfirmExit: (Boolean) -> Unit,
     val onSelectLayoutPack: (String) -> Unit = {},
+    val onOpenAvatarHealth: () -> Unit = { onSelectPanel("avatar_health") },
+    val onStopAndRevokePermissions: () -> Unit = {},
+    val onFullAvatarReset: () -> Unit = {},
 )
 
 /**
@@ -425,8 +440,12 @@ class PcSessionMenuBar(
                 actions.onOpenCommandPalette()
             },
         )
-        sessionMenu.add(menuItem("Payments / Balance…", KeyEvent.VK_B, null) { actions.onOpenPayments() })
-        sessionMenu.add(menuItem("Refresh Balance", KeyEvent.VK_R, null) { actions.onRefreshBalance() })
+        sessionMenu.add(menuItem(PcStrings.desktop("Payments / Balance…"), KeyEvent.VK_B, null) { actions.onOpenPayments() })
+        sessionMenu.add(menuItem(PcStrings.desktop("Refresh Balance"), KeyEvent.VK_R, null) { actions.onRefreshBalance() })
+        sessionMenu.addSeparator()
+        sessionMenu.add(menuItem(PcStrings.desktop("Avatar Health…"), KeyEvent.VK_H, null) { actions.onOpenAvatarHealth() })
+        sessionMenu.add(menuItem(PcStrings.desktop("Stop & Revoke Permissions"), KeyEvent.VK_V, null) { actions.onStopAndRevokePermissions() })
+        sessionMenu.add(menuItem(PcStrings.desktop("Full Avatar Reset"), KeyEvent.VK_F, null) { actions.onFullAvatarReset() })
         sessionMenu.addSeparator()
         confirmExitCheckItem.mnemonic = KeyEvent.VK_C
         confirmExitCheckItem.addActionListener { actions.onToggleConfirmExit(confirmExitCheckItem.isSelected) }
