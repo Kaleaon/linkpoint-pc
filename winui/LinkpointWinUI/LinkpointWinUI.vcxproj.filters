@@ -152,6 +152,18 @@
     <ClInclude Include="PortableStoragePolicy.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="NativeBaseBridge.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="StateMigrationStore.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="SessionShellController.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="FilamentViewportHost.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="App.xaml.h">
       <Filter>Header Files</Filter>
     </ClInclude>
