@@ -474,8 +474,8 @@ function Test-ReleaseZipPayload {
 Test-ReleaseZipPayload -ZipPath $zip
 Test-ReleaseZipPayload -ZipPath $portableZip -Portable
 
-$sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-$portableSha = (Get-FileHash $portableZip -Algorithm SHA256).Hash.ToLower()
+$sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+$portableSha = (Get-FileHash $portableZip -Algorithm SHA256).Hash.ToLowerInvariant()
 
 # Measure JAR, jpackage app-image, and release zip sizes and enforce the
 # versioned package_sizes_mb budgets before publication.
@@ -536,7 +536,14 @@ if ($sizeViolations.Count -gt 0) {
     throw "Package size budget gate failed: $($sizeViolations -join '; ')"
 }
 
+$checksumLines = New-Object System.Collections.Generic.List[string]
+$checksumLines.Add("$sha  $(Split-Path -Leaf $zip)")
+$checksumLines.Add("$portableSha  $(Split-Path -Leaf $portableZip)")
+$checksumsPath = Join-Path $DistDir "SHA256SUMS.txt"
+Set-Content -Path $checksumsPath -Value $checksumLines -Encoding Ascii
+
 Write-Host "PORTABLE_ZIP=$portableZip"
 Write-Host "PORTABLE_SHA256=$portableSha"
 Write-Host "ZIP=$zip"
 Write-Host "SHA256=$sha"
+Write-Host "SHA256SUMS=$checksumsPath"
