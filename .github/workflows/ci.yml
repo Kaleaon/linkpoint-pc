@@ -132,6 +132,9 @@ jobs:
       - name: Check bridge module reachability from Main.kt
         run: python3 linkpoint-pc/tools/check-module-reachability.py
 
+      - name: Check non-test Kotlin sources for direct user.dir reads
+        run: python3 linkpoint-pc/tools/check-user-dir-usage.py
+
       - name: Check WinUI policy headers are included, triaged, and gated
         shell: bash
         run: |
@@ -249,7 +252,7 @@ jobs:
         env:
           APP_VERSION: ${{ steps.app-version.outputs.version }}
         run: |
-          & linkpoint-pc\app\package-windows.ps1 -Version $env:APP_VERSION
+          & linkpoint-pc\app\package-windows.ps1 -Version $env:APP_VERSION -Arch x64
 
       - name: Audit the release zip payloads
         shell: pwsh
@@ -261,9 +264,9 @@ jobs:
           if ($unexpectedInstaller) {
             throw "Unexpected per-user installer executable produced: $($unexpectedInstaller.FullName -join ', ')"
           }
-          python linkpoint-pc\tools\audit-release-zip.py "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
+          python linkpoint-pc\tools\audit-release-zip.py "linkpoint-pc\dist\linkpoint-pc-app-$v-x64.zip"
           if ($LASTEXITCODE -ne 0) { throw "Updater zip payload audit failed ($LASTEXITCODE)" }
-          python linkpoint-pc\tools\audit-release-zip.py --portable "linkpoint-pc\dist\linkpoint-pc-portable-$v.zip"
+          python linkpoint-pc\tools\audit-release-zip.py --portable "linkpoint-pc\dist\linkpoint-pc-portable-$v-x64.zip"
           if ($LASTEXITCODE -ne 0) { throw "Portable zip payload audit failed ($LASTEXITCODE)" }
 
       - name: Upload Windows benchmark reports

@@ -84,23 +84,29 @@ object WindowsDpapiMfaProtector : PcMfaSecretProtector {
  * attached to a login request for any other grid, custom URL, or account.
  *
  * Storage policy:
- * - On Windows (`requireEncryption = true`), tokens are encrypted with
- *   Windows DPAPI (`CurrentUser`) bound to the canonical scope key and stored
- *   under `%LOCALAPPDATA%\Linkpoint\mfa-tokens.dat`. Any encryption/decryption
- *   failure fails closed (returns `""` on read, `false` on write) and never
- *   falls back to plaintext.
- * - On non-Windows systems (`requireEncryption = false`), tokens are stored in
- *   a dedicated file inside the user config directory
- *   (`$XDG_CONFIG_HOME/linkpoint/mfa-tokens.dat` or
- *   `~/.config/linkpoint/mfa-tokens.dat`) created atomically with owner-only
- *   `0600` POSIX permissions.
+ * - Stored at [AppDataPaths.file]`("mfa-tokens.dat")`, respecting portable mode
+ *   and explicit data-directory overrides.
+ * - On Windows (`requireEncryption = true`), tokens are encrypted in-process
+ *   with Windows DPAPI (`CurrentUser`) via JNA `Crypt32Util` bound to the
+ *   canonical scope key. Any encryption/decryption failure fails closed
+ *   (returns `""` on read, `false` on write) and never falls back to plaintext.
+ * - On non-Windows systems (`requireEncryption = false`), tokens are written
+ *   atomically with owner-only `0600` POSIX permissions. When not in portable
+ *   mode or an explicit override, an existing legacy
+ *   `$XDG_CONFIG_HOME/linkpoint/mfa-tokens.dat` (or
+ *   `~/.config/linkpoint/mfa-tokens.dat`) file is copied once into
+ *   [AppDataPaths.dataDir] (or read as fallback if copying fails) so existing
+ *   installs avoid an unexpected MFA prompt.
  */
 class PcMfaTokenStore(
-    private val storeFile: File,
+    private val storeFile: File? = null,
     private val requireEncryption: Boolean = isWindowsOs(),
     private val protector: PcMfaSecretProtector? = if (requireEncryption) WindowsDpapiMfaProtector else null,
 ) {
     private val lock = Any()
+
+    private val activeStoreFile: File
+        get() = storeFile ?: defaultStoreFile()
 
     /**
      * Return the stored MFA bypass token for the exact `(gridKey, loginUrl, username)`
@@ -110,7 +116,8 @@ class PcMfaTokenStore(
         val canonical = canonicalScopeKey(gridKey, loginUrl, username) ?: return ""
         val entryKey = scopeHashHex(canonical)
         val rawValue = synchronized(lock) {
-            loadProperties().getProperty(entryKey)
+            val target = activeStoreFile
+            loadProperties(target).getProperty(entryKey)
         } ?: return ""
 
         return if (requireEncryption) {
@@ -178,9 +185,10 @@ class PcMfaTokenStore(
         }
 
         return synchronized(lock) {
-            val props = loadProperties()
+            val target = activeStoreFile
+            val props = loadProperties(target)
             props.setProperty(entryKey, encodedValue)
-            writePropertiesSecurely(props)
+            writePropertiesSecurely(target, props)
         }
     }
 
@@ -189,24 +197,56 @@ class PcMfaTokenStore(
         val canonical = canonicalScopeKey(gridKey, loginUrl, username) ?: return false
         val entryKey = scopeHashHex(canonical)
         return synchronized(lock) {
-            val props = loadProperties()
+            val target = activeStoreFile
+            val props = loadProperties(target)
             if (!props.containsKey(entryKey)) return@synchronized true
             props.remove(entryKey)
-            writePropertiesSecurely(props)
+            writePropertiesSecurely(target, props)
         }
     }
 
-    private fun loadProperties(): Properties {
+    private fun loadProperties(target: File): Properties {
+        if (!target.isFile && storeFile == null && !isWindowsOs() &&
+            !AppDataPaths.isPortable() && !AppDataPaths.hasExplicitDataDir()
+        ) {
+            val legacy = legacyNonWindowsConfigFile()
+            if (legacy.isFile && !samePath(target, legacy)) {
+                val legacyProps = readPropertiesFromFile(legacy)
+                if (legacyProps.isNotEmpty()) {
+                    writePropertiesSecurely(target, legacyProps)
+                }
+                if (!target.isFile) {
+                    return legacyProps
+                }
+            }
+        }
+        return readPropertiesFromFile(target)
+    }
+
+    private fun readPropertiesFromFile(file: File): Properties {
         val props = Properties()
-        if (!storeFile.isFile) return props
+        if (!file.isFile) return props
         runCatching {
-            storeFile.inputStream().use { props.load(it) }
+            file.inputStream().use { props.load(it) }
         }
         return props
     }
 
-    private fun writePropertiesSecurely(props: Properties): Boolean {
-        val target = storeFile.absoluteFile
+    internal fun migrateLegacyConfigIfNeeded(target: File, legacyFile: File): Boolean {
+        if (target.isFile || !legacyFile.isFile || samePath(target, legacyFile)) return false
+        val legacyProps = readPropertiesFromFile(legacyFile)
+        if (legacyProps.isEmpty()) return false
+        return writePropertiesSecurely(target, legacyProps)
+    }
+
+    private fun samePath(a: File, b: File): Boolean {
+        val ca = runCatching { a.canonicalFile }.getOrElse { a.absoluteFile }
+        val cb = runCatching { b.canonicalFile }.getOrElse { b.absoluteFile }
+        return ca == cb
+    }
+
+    private fun writePropertiesSecurely(targetFile: File, props: Properties): Boolean {
+        val target = targetFile.absoluteFile
         val dir = target.parentFile ?: return false
         if (!ensureDirectory(dir)) return false
 
@@ -292,10 +332,8 @@ class PcMfaTokenStore(
 
         private val WHITESPACE_RUN = Regex("\\s+")
 
-        /** Default process-wide store backed by the user's OS config directory. */
-        val defaultStore: PcMfaTokenStore by lazy {
-            PcMfaTokenStore(storeFile = defaultStoreFile())
-        }
+        /** Default process-wide store resolving dynamically via [AppDataPaths]. */
+        val defaultStore: PcMfaTokenStore = PcMfaTokenStore()
 
         fun loadToken(gridKey: String, loginUrl: String, username: String): String =
             defaultStore.loadToken(gridKey, loginUrl, username)
@@ -309,25 +347,17 @@ class PcMfaTokenStore(
         internal fun isWindowsOs(osName: String = System.getProperty("os.name", "")): Boolean =
             osName.lowercase(Locale.US).contains("win")
 
-        internal fun defaultStoreFile(
-            osName: String = System.getProperty("os.name", ""),
+        internal fun defaultStoreFile(): File = AppDataPaths.file(TOKEN_FILE_NAME)
+
+        internal fun legacyNonWindowsConfigFile(
             env: Map<String, String> = System.getenv(),
             userHome: String = System.getProperty("user.home", "."),
         ): File {
-            val baseDir = if (isWindowsOs(osName)) {
-                val localAppData = env["LOCALAPPDATA"]?.trim().orEmpty()
-                if (localAppData.isNotEmpty()) {
-                    File(localAppData, "Linkpoint")
-                } else {
-                    File(File(userHome, "AppData${File.separator}Local"), "Linkpoint")
-                }
+            val xdgConfig = env["XDG_CONFIG_HOME"]?.trim().orEmpty()
+            val baseDir = if (xdgConfig.isNotEmpty()) {
+                File(xdgConfig, "linkpoint")
             } else {
-                val xdgConfig = env["XDG_CONFIG_HOME"]?.trim().orEmpty()
-                if (xdgConfig.isNotEmpty()) {
-                    File(xdgConfig, "linkpoint")
-                } else {
-                    File(File(userHome, ".config"), "linkpoint")
-                }
+                File(File(userHome, ".config"), "linkpoint")
             }
             return File(baseDir, TOKEN_FILE_NAME)
         }

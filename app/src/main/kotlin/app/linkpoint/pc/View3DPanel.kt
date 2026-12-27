@@ -4,10 +4,12 @@ import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.env.EnvSample
 import app.linkpoint.core.image.TextureFetcher
+import app.linkpoint.core.mute.MuteType
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.Messages
 import app.linkpoint.core.scene.CameraMode
 import app.linkpoint.core.scene.CameraState
+import app.linkpoint.core.scene.ObjectProperties
 import app.linkpoint.core.scene.SculptFetcher
 import app.linkpoint.core.scene.Vec3
 import kotlinx.coroutines.CoroutineScope
@@ -34,6 +36,7 @@ import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.MouseWheelEvent
 import java.nio.ByteBuffer
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
@@ -712,7 +715,7 @@ class View3DPanel(
     textureHttp: Http = http,
     sculptHttp: Http = http,
     meshDiskCache: PcDiskByteCache? = null,
-    private val selectionModel: PcObjectSelectionModel? = null,
+    private val selectionModel: PcObjectSelectionModel = PcObjectSelectionModel(),
     var onEditObject: ((Long) -> Unit)? = null,
     var onBuyObject: ((Long, Uuid?) -> Unit)? = null,
 ) : JPanel(BorderLayout()) {
@@ -890,6 +893,30 @@ class View3DPanel(
 
     /** Wired by Main: optional status bar message callback. */
     var onStatusMessage: ((String) -> Unit)? = null
+
+    /** Wired by Main: open the confirmed L$ payment modal for an in-world object. */
+    var onPayObject: ((localId: Long, fullId: Uuid, cachedProps: ObjectProperties?) -> Unit)? = null
+
+    /** Wired by Main: open MaterialEditorPanel pre-filled with the selected object UUID. */
+    var onEditMaterials: ((Uuid) -> Unit)? = null
+
+    /** Wired by Main: open the structured copyable Inspect Object dialog. */
+    var onInspectObject: ((PcSelectedObject) -> Unit)? = null
+
+    /** Wired by Main: blacklist an asset UUID, persist via AssetBlacklistStore, and sync panels. */
+    var onBlacklistAsset: ((Uuid) -> Unit)? = null
+
+    /** Wired by Main: notify AreaSearchPanel, AssetBlacklistPanel, and PcObjectsPanel after visibility changes. */
+    var onObjectVisibilityChanged: (() -> Unit)? = null
+
+    private val selectionChipLabel = JLabel(PcStrings.desktop("No object selected"))
+    private val clearSelectionButton = JButton(PcStrings.desktop("Clear"))
+    private val selectionStrip = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2)).apply {
+        add(selectionChipLabel)
+        add(clearSelectionButton)
+        isVisible = false
+    }
+    private var unsubscribeSelection: (() -> Unit)? = null
 
     /** Narrow RLVa gate provider (camera clamp, vision sphere, @fartouch). */
     @Volatile var rlvaGates: PcRlvaGateProvider? = null
@@ -1419,8 +1446,17 @@ class View3DPanel(
             layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
             add(toolbar)
             add(camStrip)
+            add(selectionStrip)
         }
         add(northBox, BorderLayout.NORTH)
+        clearSelectionButton.addActionListener {
+            selectionModel.clear()
+            onStatusMessage?.invoke("Cleared object selection.")
+        }
+        unsubscribeSelection = selectionModel.addObjectListener { sel ->
+            SwingUtilities.invokeLater { updateSelectionStrip(sel) }
+        }
+        updateSelectionStrip(selectionModel.selected)
         val viewportLayer = object : javax.swing.JLayeredPane() {
             override fun doLayout() {
                 val w = width.coerceAtLeast(0)
@@ -1994,7 +2030,14 @@ class View3DPanel(
                 val next = if (cameraMode == PcCameraMode.MOUSELOOK) PcCameraMode.ORBIT else PcCameraMode.MOUSELOOK
                 setPcCameraMode(next)
             }
-            PcWorldAction.RESET_CAMERA -> resetCameraRig()
+            PcWorldAction.RESET_CAMERA -> {
+                if (selectionModel.selected != null) {
+                    selectionModel.clear()
+                    onStatusMessage?.invoke("Cleared object selection.")
+                } else {
+                    resetCameraRig()
+                }
+            }
             PcWorldAction.SIT_OR_STAND -> {
                 val currentlySeated = seatedTracker.isSeated || isGroundSitting
                 if (currentlySeated) {
@@ -2060,6 +2103,44 @@ class View3DPanel(
         )
     }
 
+    /** Focus the 3D orbit camera on [worldPos] (e.g., from [PcObjectsPanel]). */
+    fun focusOnPoint(worldPos: Vec3, label: String) {
+        camera.target = worldPos
+        setPcCameraMode(PcCameraMode.FOCUS)
+        onStatusMessage?.invoke("Focused camera on $label.")
+    }
+
+    private fun updateSelectionStrip(selected: PcSelectedObject?) {
+        if (selected == null) {
+            selectionStrip.isVisible = false
+        } else {
+            val coords = String.format(
+                Locale.US,
+                "%.1f, %.1f, %.1f",
+                selected.worldPosition.x,
+                selected.worldPosition.y,
+                selected.worldPosition.z,
+            )
+            val idSuffix = selected.fullId?.toString()?.take(8)?.let { " · $it…" } ?: " · no UUID"
+            selectionChipLabel.text = "Selected: ${selected.displayName()} (#${selected.localId}$idSuffix) @ $coords · Esc to clear"
+            selectionStrip.isVisible = true
+        }
+        selectionStrip.parent?.revalidate()
+        selectionStrip.repaint()
+    }
+
+    private fun selectPickedHit(hit: PcPickHit): PcSelectedObject {
+        val props = hit.fullId?.let { session.propertiesStore[it] }
+        val selected = PcSelectedObject(
+            localId = hit.localId,
+            fullId = hit.fullId,
+            worldPosition = hit.objectCenter,
+            properties = props,
+        )
+        selectionModel.select(selected)
+        return selected
+    }
+
     private fun tryTouchWorldObject(hit: PcPickHit, label: String) {
         val maxTouch = rlvaGates?.maxTouchDistanceMeters()
         if (maxTouch != null) {
@@ -2095,60 +2176,198 @@ class View3DPanel(
     }
 
     private fun showWorldObjectContextMenu(hit: PcPickHit, x: Int, y: Int) {
-        val objName = hit.fullId?.let { session.propertiesStore[it]?.name }?.takeIf { it.isNotBlank() }
-            ?: "Object #${hit.localId}"
+        val selected = if (hit.localId in selectionModel.selectedLocalIds && selectionModel.selectedLocalIds.size >= 2) {
+            PcSelectedObject(
+                localId = hit.localId,
+                fullId = hit.fullId,
+                worldPosition = hit.objectCenter,
+                properties = hit.fullId?.let { session.propertiesStore[it] },
+            )
+        } else {
+            selectPickedHit(hit)
+        }
+        val objName = selected.displayName()
+        val fullId = hit.fullId
+        val simObj = session.scene.get(hit.localId) ?: fullId?.let { session.scene.findByFullId(it) }
+        val isDerendered = fullId?.let { session.isDerendered(it) } ?: false
+        val blacklistAssetId = simObj?.let { firstBlacklistCandidate(it) }
+        val avail = resolvePcObjectActionAvailability(
+            hasSelection = true,
+            fullId = fullId,
+            isDerendered = isDerendered,
+            hasBlacklistCandidate = blacklistAssetId != null,
+            hasWorldPosition = true,
+        )
+        val missingIdTip = avail.missingFullIdReason?.let { PcStrings.desktop(it) }
+        val missingBlacklistTip = avail.missingBlacklistAssetReason?.let { PcStrings.desktop(it) }
+
         val menu = JPopupMenu(objName)
+        menu.add(JMenuItem(objName).apply { isEnabled = false })
+        menu.addSeparator()
+
         menu.add(JMenuItem(PcStrings.desktop("Touch")).apply {
+            isEnabled = avail.canTouch
             addActionListener {
                 tryTouchWorldObject(hit, objName)
             }
         })
         menu.add(JMenuItem(PcStrings.desktop("Sit")).apply {
-            isEnabled = hit.fullId != null
+            isEnabled = avail.canSit
+            toolTipText = if (avail.canSit) null else missingIdTip
             addActionListener {
-                hit.fullId?.let { id ->
+                fullId?.let { id ->
                     runCatching { session.requestSitOnObject(id) }
                     onStatusMessage?.invoke("Requested sit on $objName.")
                 }
             }
         })
-        menu.add(JMenuItem(PcStrings.desktop("Inspect")).apply {
-            isEnabled = hit.fullId != null
+        menu.add(JMenuItem(PcStrings.desktop("Pay")).apply {
+            isEnabled = avail.canPay
+            toolTipText = if (avail.canPay) null else missingIdTip
             addActionListener {
-                hit.fullId?.let { id ->
+                fullId?.let { id ->
+                    onPayObject?.invoke(hit.localId, id, selected.properties)
+                }
+            }
+        })
+        menu.add(JMenuItem(PcStrings.desktop("Inspect")).apply {
+            isEnabled = avail.canInspect
+            toolTipText = if (avail.canInspect) null else missingIdTip
+            addActionListener {
+                val handler = onInspectObject
+                if (handler != null) {
+                    handler(selected)
+                } else if (fullId != null) {
                     scope.launch {
-                        val props = runCatching { session.requestObjectProperties(listOf(id))[id] }.getOrNull()
+                        val props = runCatching { session.requestObjectProperties(listOf(fullId))[fullId] }.getOrNull()
+                        if (props != null) selectionModel.updateProperties(fullId, props)
                         val label = props?.name?.takeIf { it.isNotBlank() } ?: objName
                         val desc = props?.description?.takeIf { it.isNotBlank() }?.let { " — $it" } ?: ""
-                        onStatusMessage?.invoke("Inspected $label (#${hit.localId})$desc")
+                        SwingUtilities.invokeLater {
+                            onStatusMessage?.invoke("Inspected $label (#${hit.localId})$desc")
+                        }
                     }
                 }
             }
         })
+        menu.addSeparator()
+
         menu.add(JMenuItem(PcStrings.desktop("Focus Camera")).apply {
+            isEnabled = avail.canFocusCamera
             addActionListener {
-                camera.target = hit.hitPoint
-                setPcCameraMode(PcCameraMode.FOCUS)
-                onStatusMessage?.invoke("Focused camera on $objName.")
+                focusOnPoint(hit.hitPoint, objName)
+            }
+        })
+        menu.add(JMenuItem(PcStrings.desktop("Teleport")).apply {
+            isEnabled = avail.canTeleport
+            addActionListener {
+                val region = session.region.value?.name
+                if (region.isNullOrBlank()) {
+                    onStatusMessage?.invoke("No region yet — teleport is unavailable.")
+                    return@addActionListener
+                }
+                val pos = hit.objectCenter
+                onStatusMessage?.invoke("Teleporting to $region (${pos.x.toInt()}, ${pos.y.toInt()}, ${pos.z.toInt()})…")
+                scope.launch {
+                    val res = runCatching { session.teleport(region, pos.x, pos.y, pos.z) }
+                    SwingUtilities.invokeLater {
+                        if (res.isSuccess) {
+                            onStatusMessage?.invoke("Teleported to $objName in $region.")
+                        } else {
+                            val err = res.exceptionOrNull()
+                            onStatusMessage?.invoke("Teleport failed: ${err?.message ?: err?.javaClass?.simpleName}")
+                        }
+                    }
+                }
+            }
+        })
+        menu.addSeparator()
+
+        if (isDerendered) {
+            menu.add(JMenuItem(PcStrings.desktop("Restore")).apply {
+                isEnabled = avail.canRestore
+                toolTipText = if (avail.canRestore) null else missingIdTip
+                addActionListener {
+                    session.underender(fullId)
+                    onObjectVisibilityChanged?.invoke()
+                    onStatusMessage?.invoke("Restored $objName.")
+                }
+            })
+        } else {
+            menu.add(JMenuItem(PcStrings.desktop("Derender")).apply {
+                isEnabled = avail.canDerender
+                toolTipText = if (avail.canDerender) null else missingIdTip
+                addActionListener {
+                    fullId?.let { id ->
+                        session.derender(id)
+                        onObjectVisibilityChanged?.invoke()
+                        onStatusMessage?.invoke("Derendered $objName for this session.")
+                    }
+                }
+            })
+        }
+        menu.add(JMenuItem(PcStrings.desktop("Blacklist Asset")).apply {
+            isEnabled = avail.canBlacklist
+            toolTipText = if (avail.canBlacklist) null else missingBlacklistTip
+            addActionListener {
+                val assetId = blacklistAssetId ?: return@addActionListener
+                val handler = onBlacklistAsset
+                if (handler != null) {
+                    handler(assetId)
+                } else {
+                    session.blacklistAsset(assetId)
+                    onObjectVisibilityChanged?.invoke()
+                }
+                onStatusMessage?.invoke("Blacklisted asset $assetId ($objName).")
+            }
+        })
+        menu.add(JMenuItem(PcStrings.desktop("Block Object")).apply {
+            isEnabled = avail.canBlock
+            toolTipText = if (avail.canBlock) null else missingIdTip
+            addActionListener {
+                fullId?.let { id ->
+                    scope.launch {
+                        val res = runCatching { session.addMute(MuteType.OBJECT, id, objName) }
+                        SwingUtilities.invokeLater {
+                            if (res.isSuccess) {
+                                onStatusMessage?.invoke("Blocked object $objName.")
+                            } else {
+                                val err = res.exceptionOrNull()
+                                onStatusMessage?.invoke("Block failed: ${err?.message ?: err?.javaClass?.simpleName}")
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        menu.addSeparator()
+
+        menu.add(JMenuItem(PcStrings.desktop("Edit Materials")).apply {
+            isEnabled = avail.canEditMaterials
+            toolTipText = if (avail.canEditMaterials) null else missingIdTip
+            addActionListener {
+                fullId?.let { id ->
+                    onEditMaterials?.invoke(id)
+                }
             }
         })
         menu.addSeparator()
         menu.add(JMenuItem(PcStrings.desktop("Edit")).apply {
             addActionListener {
-                selectionModel?.selectSingle(hit.localId)
+                selectionModel.selectSingle(hit.localId)
                 onEditObject?.invoke(hit.localId)
                 onStatusMessage?.invoke("Editing $objName (#${hit.localId}).")
             }
         })
         menu.add(JMenuItem(PcStrings.desktop("Buy…")).apply {
             addActionListener {
-                selectionModel?.selectSingle(hit.localId)
+                selectionModel.selectSingle(hit.localId)
                 onBuyObject?.invoke(hit.localId, hit.fullId)
             }
         })
         menu.add(JMenuItem(PcStrings.desktop("Duplicate")).apply {
             addActionListener {
-                val ids = selectionModel?.selectedLocalIds?.takeIf { it.isNotEmpty() } ?: listOf(hit.localId)
+                val ids = selectionModel.selectedLocalIds.takeIf { it.isNotEmpty() } ?: listOf(hit.localId)
                 scope.launch {
                     val ok = runCatching { ids.forEach { session.duplicateObject(it) } }.isSuccess
                     onStatusMessage?.invoke(
@@ -2158,9 +2377,9 @@ class View3DPanel(
             }
         })
         menu.add(JMenuItem(PcStrings.desktop("Link")).apply {
-            isEnabled = (selectionModel?.selectedLocalIds?.size ?: 0) >= 2
+            isEnabled = selectionModel.selectedLocalIds.size >= 2
             addActionListener {
-                val ids = selectionModel?.selectedLocalIds.orEmpty()
+                val ids = selectionModel.selectedLocalIds
                 if (ids.size >= 2) {
                     scope.launch {
                         val ok = runCatching { session.linkObjects(ids) }.isSuccess
@@ -2173,7 +2392,7 @@ class View3DPanel(
         })
         menu.add(JMenuItem(PcStrings.desktop("Delink")).apply {
             addActionListener {
-                val ids = selectionModel?.selectedLocalIds?.takeIf { it.isNotEmpty() } ?: listOf(hit.localId)
+                val ids = selectionModel.selectedLocalIds.takeIf { it.isNotEmpty() } ?: listOf(hit.localId)
                 scope.launch {
                     val ok = runCatching { session.delinkObjects(ids) }.isSuccess
                     onStatusMessage?.invoke(
@@ -2184,13 +2403,13 @@ class View3DPanel(
         })
         menu.add(JMenuItem(PcStrings.desktop("Delete")).apply {
             addActionListener {
-                val ids = selectionModel?.selectedLocalIds?.takeIf { it.isNotEmpty() } ?: listOf(hit.localId)
+                val ids = selectionModel.selectedLocalIds.takeIf { it.isNotEmpty() } ?: listOf(hit.localId)
                 scope.launch {
                     var count = 0
                     for (id in ids) {
                         if (runCatching { session.deleteObject(id) }.getOrDefault(false)) count++
                     }
-                    selectionModel?.clear()
+                    selectionModel.clear()
                     onStatusMessage?.invoke("Deleted $count object(s).")
                 }
             }
@@ -2565,28 +2784,28 @@ class View3DPanel(
                     leftPressWasWorld = false
                     pickAtCanvasPointAsync(clickX.toFloat(), clickY.toFloat()) { hit ->
                         if (hit != null) {
-                            if (shiftDown) {
-                                selectionModel?.toggleSelect(hit.localId)
+                            val label = if (shiftDown) {
+                                selectionModel.toggleSelect(hit.localId)
+                                hit.fullId?.let { session.propertiesStore[it]?.name }?.takeIf { it.isNotBlank() }
+                                    ?: "Object #${hit.localId}"
                             } else {
-                                selectionModel?.selectSingle(hit.localId)
+                                selectPickedHit(hit).displayName()
                             }
                             scope.launch { runCatching { session.inspectObject(hit.localId) } }
-                            val objName = hit.fullId?.let { session.propertiesStore[it]?.name }?.takeIf { it.isNotBlank() }
-                                ?: "Object #${hit.localId}"
-                            onStatusMessage?.invoke("Selected $objName (#${hit.localId}).")
+                            onStatusMessage?.invoke("Selected $label (#${hit.localId}).")
                             val fullId = hit.fullId
                             if (wasLeftMediaTap && fullId != null && hasSharedMedia?.invoke(fullId) == true) {
                                 onOpenSharedMedia?.invoke(fullId, 0)
                             }
                         } else if (!shiftDown) {
-                            selectionModel?.clear()
+                            selectionModel.clear()
                         }
                     }
                 } else if (pointerRouter.lastReleaseWasRightTap) {
                     pickAtCanvasPointAsync(clickX.toFloat(), clickY.toFloat()) { hit ->
                         if (hit != null && canvas.isShowing) {
-                            if (selectionModel != null && hit.localId !in selectionModel.selectedLocalIds) {
-                                selectionModel.selectSingle(hit.localId)
+                            if (hit.localId !in selectionModel.selectedLocalIds) {
+                                selectPickedHit(hit)
                             }
                             showWorldObjectContextMenu(hit, clickX, clickY)
                         }
@@ -2862,6 +3081,8 @@ class View3DPanel(
 
     fun stop() {
         running = false
+        unsubscribeSelection?.invoke()
+        unsubscribeSelection = null
         pickCoordinator.cancelPending()
         rlvaOverlayDispatchGate.reset()
         resetPredictivePreloaderState()
