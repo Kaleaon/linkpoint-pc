@@ -357,7 +357,7 @@ class PcEepEditorPanel(
         var row = 0
         row = addSectionHeader(grid, row, PcStrings.desktop("Day Cycle Mode & Scrubber"))
 
-        val modeGroup = ButtonGroup().apply {
+        ButtonGroup().apply {
             add(fixedModeButton)
             add(fourPhaseModeButton)
         }

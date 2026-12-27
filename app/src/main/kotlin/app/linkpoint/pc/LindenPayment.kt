@@ -20,6 +20,7 @@ import java.awt.CardLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.GridLayout
+import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.WindowAdapter
@@ -31,6 +32,7 @@ import javax.swing.BoxLayout
 import javax.swing.ButtonGroup
 import javax.swing.DefaultListModel
 import javax.swing.JButton
+import javax.swing.JComponent
 import javax.swing.JDialog
 import javax.swing.JFileChooser
 import javax.swing.JFrame
@@ -39,6 +41,7 @@ import javax.swing.JList
 import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.JToggleButton
+import javax.swing.KeyStroke
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
 import javax.swing.event.DocumentEvent
@@ -367,6 +370,7 @@ sealed class PcPaymentValidationResult {
     data object SelfTransferNotAllowed : PcPaymentValidationResult()
     data object CustomAmountHidden : PcPaymentValidationResult()
     data object ObjectNotPayable : PcPaymentValidationResult()
+    data class SpendGuardrailBlocked(val evaluation: PcSpendGuardrailEvaluation) : PcPaymentValidationResult()
 }
 
 object PcPaymentValidator {
@@ -542,13 +546,22 @@ object PcLindenPayment {
         PcPaymentValidationResult.SelfTransferNotAllowed -> "You cannot send L$ to yourself."
         PcPaymentValidationResult.CustomAmountHidden -> "This vendor only accepts its preset L$ buttons."
         PcPaymentValidationResult.ObjectNotPayable -> "This object has disabled all L$ payment options."
+        is PcPaymentValidationResult.SpendGuardrailBlocked ->
+            PcLindenSpendGuardrailEvaluator.hardBlockMessage(validation.evaluation)
     }
 
     fun canAdvanceToConfirmation(step: PcPaymentStep, validation: PcPaymentValidationResult): Boolean =
         step == PcPaymentStep.ENTRY && validation is PcPaymentValidationResult.Valid
 
-    fun canTransmitMoneyTransfer(step: PcPaymentStep, validation: PcPaymentValidationResult): Boolean =
-        step == PcPaymentStep.CONFIRM && validation is PcPaymentValidationResult.Valid
+    fun canTransmitMoneyTransfer(
+        step: PcPaymentStep,
+        validation: PcPaymentValidationResult,
+        guardrailEvaluation: PcSpendGuardrailEvaluation? = null,
+        guardrailAcknowledged: Boolean = false,
+    ): Boolean =
+        step == PcPaymentStep.CONFIRM &&
+            validation is PcPaymentValidationResult.Valid &&
+            (guardrailEvaluation?.canProceed(guardrailAcknowledged) != false)
 }
 
 /** Resolution of the system-browser Buy L$ handoff for a given grid key. */
@@ -656,6 +669,7 @@ fun submitPcPayment(
     usingCustomInput: Boolean = false,
     payPrice: PcObjectPayPrice? = null,
     noticeLog: PcPaymentNoticeLog? = null,
+    guardrailHost: PcSpendGuardrailHost? = null,
     nowMs: Long = System.currentTimeMillis(),
 ): PcPaymentSubmissionResult {
     if (session.state.value != ConnectionState.CONNECTED) {
@@ -676,6 +690,15 @@ fun submitPcPayment(
     }
     val cleanDescription = if (target.isResident) PcPaymentValidator.sanitizeDescription(description) else ""
     val resolvedName = (session.nameOf(target.targetId) ?: target.initialName).ifBlank { "—" }
+    val guardrailEval = guardrailHost?.evaluate(
+        proposedAmountLinden = validation.amount,
+        targetId = target.targetId,
+        targetName = resolvedName,
+        nowMs = nowMs,
+    )
+    if (guardrailEval != null && guardrailEval.isHardBlocked) {
+        return PcPaymentSubmissionResult.Rejected(PcPaymentValidationResult.SpendGuardrailBlocked(guardrailEval))
+    }
     // Mirror cycle 86 (PR #18): the notice carries the same owner label
     // the dialog shows — "<Name> (Group)" / "Group-owned" for a
     // group-owned object, the resolved agent name otherwise, null when
@@ -756,6 +779,8 @@ class LindenPaymentDialog(
     private val initialPayPrice: PcObjectPayPrice? = null,
     private val noticeLog: PcPaymentNoticeLog? = null,
     private val gridKey: String = "agni",
+    private val guardrailHost: PcSpendGuardrailHost? = null,
+    private val balanceProvider: () -> Int? = { session.balance.value },
     private val onStatus: (String) -> Unit = {},
 ) : JDialog(parent, if (target.isResident) "Pay L$ — Resident" else "Pay L$ — Object", true) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -773,6 +798,8 @@ class LindenPaymentDialog(
     private var selectedPreset: Int? = null
     private var submitError: String? = null
     private var buyLindenNotice: String? = null
+    private var guardrailAcknowledged: Boolean = false
+    private var suppressCustomFieldEvents: Boolean = false
 
     private val cards = JPanel(CardLayout())
     private val recipientLabel = JLabel()
@@ -781,13 +808,57 @@ class LindenPaymentDialog(
     private val statusLine = PcAccessibleControls.accessibleErrorBanner(" ")
     private val customField = PcAccessibleControls.accessibleTextField("Custom L$ amount", columns = 12)
     private val noteField = PcAccessibleControls.accessibleTextField("Note (optional)", columns = 20)
+    private var entryReviewButton: JButton? = null
+    private var confirmActionButton: JButton? = null
+    private var activeGuardrailBanner: PcSpendGuardrailBannerPanel? = null
+
+    private val guardrailListener: () -> Unit = {
+        SwingUtilities.invokeLater {
+            guardrailAcknowledged = false
+            rebuildCards()
+        }
+    }
+
+    internal val customFieldForTest get() = customField
+    internal val confirmButtonForTest: JButton? get() = confirmActionButton
+    internal val guardrailBannerForTest: PcSpendGuardrailBannerPanel? get() = activeGuardrailBanner
+    internal val guardrailAcknowledgedForTest: Boolean get() = guardrailAcknowledged
+
+    internal fun advanceToConfirmForTest() {
+        val draft = currentDraft()
+        if (PcLindenPayment.canAdvanceToConfirmation(step, draft.validation)) {
+            submitError = null
+            step = PcPaymentStep.CONFIRM
+            rebuildCards()
+        }
+    }
+
+    internal fun submitProgrammaticallyForTest(): PcPaymentSubmissionResult {
+        val draft = currentDraft()
+        val amount = draft.effectiveAmount ?: 0
+        return submitPcPayment(
+            session = session,
+            target = target,
+            amount = amount,
+            description = noteField.text ?: "",
+            usingCustomInput = draft.usingCustomInput,
+            payPrice = payPrice,
+            noticeLog = noticeLog,
+            guardrailHost = guardrailHost,
+        )
+    }
 
     init {
         defaultCloseOperation = DISPOSE_ON_CLOSE
         isResizable = true
         val scaleMult = PcUiFontScale.currentScale.multiplier
-        preferredSize = Dimension((500 * scaleMult).toInt(), (440 * scaleMult).toInt())
+        preferredSize = Dimension((580 * scaleMult).toInt(), (500 * scaleMult).toInt())
         (customField.document as PlainDocument).documentFilter = DigitsOnlyFilter()
+        customField.document.addDocumentListener(object : DocumentListener {
+            override fun insertUpdate(e: DocumentEvent) = onCustomAmountEdited()
+            override fun removeUpdate(e: DocumentEvent) = onCustomAmountEdited()
+            override fun changedUpdate(e: DocumentEvent) = onCustomAmountEdited()
+        })
         contentPane.layout = BorderLayout()
         contentPane.add(
             JScrollPane(cards).apply {
@@ -798,12 +869,19 @@ class LindenPaymentDialog(
             },
             BorderLayout.CENTER,
         )
+        rootPane.registerKeyboardAction(
+            { dispose() },
+            KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
+            JComponent.WHEN_IN_FOCUSED_WINDOW,
+        )
+        guardrailHost?.addListener(guardrailListener)
         rebuildCards()
         pack()
         PcUiFontScale.clampWindowToScreen(this)
         setLocationRelativeTo(parent)
         addWindowListener(object : WindowAdapter() {
             override fun windowClosed(e: WindowEvent) {
+                guardrailHost?.removeListener(guardrailListener)
                 scope.cancel()
             }
         })
@@ -864,6 +942,50 @@ class LindenPaymentDialog(
         }
     }
 
+    private fun onCustomAmountEdited() {
+        if (suppressCustomFieldEvents) return
+        guardrailAcknowledged = false
+        submitError = null
+        if ((customField.text ?: "").isNotEmpty()) {
+            selectedPreset = null
+        }
+        val draft = currentDraft()
+        val validAmt = (draft.validation as? PcPaymentValidationResult.Valid)?.amount
+        entryReviewButton?.let { btn ->
+            btn.text = if (validAmt != null) {
+                PcStrings.desktopFmt("Review L$ {0}", validAmt)
+            } else {
+                PcStrings.desktop("Review Payment")
+            }
+            btn.isEnabled = PcLindenPayment.canAdvanceToConfirmation(step, draft.validation)
+        }
+        val issue = submitError ?: PcLindenPayment.validationMessage(draft.validation)
+        statusLine.text = issue ?: " "
+    }
+
+    private fun currentGuardrailEvaluation(amount: Int): PcSpendGuardrailEvaluation? {
+        if (amount <= 0) return null
+        return guardrailHost?.evaluate(
+            proposedAmountLinden = amount,
+            targetId = target.targetId,
+            targetName = recipientName(),
+        )
+    }
+
+    private fun openAdjustGuardrailsDialog() {
+        val host = guardrailHost ?: return
+        PcSpendGuardrailsConfigDialog(
+            owner = this,
+            guardrailHost = host,
+            onStatus = onStatus,
+            onSaved = {
+                guardrailAcknowledged = false
+                submitError = null
+                rebuildCards()
+            },
+        ).isVisible = true
+    }
+
     private fun triggerBuyLinden() {
         val outcome = PcBuyLinden.launch(gridKey)
         buyLindenNotice = outcome.statusMessage
@@ -872,7 +994,7 @@ class LindenPaymentDialog(
     }
 
     private fun refreshBalanceLabel() {
-        val b = session.balance.value
+        val b = balanceProvider()
         balanceLabel.text = if (b == null) "Your balance: L$ —" else "Your balance: L$ $b"
     }
 
@@ -881,7 +1003,7 @@ class LindenPaymentDialog(
         return PcLindenPayment.evaluateDraft(
             selectedPreset = selectedPreset,
             customInput = custom,
-            currentBalance = session.balance.value,
+            currentBalance = balanceProvider(),
             isResident = target.isResident,
             targetId = target.targetId,
             selfId = session.selfId,
@@ -979,7 +1101,13 @@ class LindenPaymentDialog(
                         b.isSelected = selectedPreset == amt && customField.text.isEmpty()
                         b.addActionListener {
                             selectedPreset = amt
-                            customField.text = ""
+                            suppressCustomFieldEvents = true
+                            try {
+                                customField.text = ""
+                            } finally {
+                                suppressCustomFieldEvents = false
+                            }
+                            guardrailAcknowledged = false
                             submitError = null
                             rebuildCards()
                         }
@@ -990,7 +1118,12 @@ class LindenPaymentDialog(
                 }
                 if (PcLindenPayment.isCustomInputVisible(target.isResident, payPrice)) {
                     if (customField.text.isEmpty() && !target.isResident) {
-                        customField.text = PcLindenPayment.initialCustomInput(target.isResident, payPrice)
+                        suppressCustomFieldEvents = true
+                        try {
+                            customField.text = PcLindenPayment.initialCustomInput(target.isResident, payPrice)
+                        } finally {
+                            suppressCustomFieldEvents = false
+                        }
                     }
                     body.add(PcAccessibleControls.accessibleFormRow(PcStrings.shell("commerce_linden_payment_modal_custom_l_amount") + ":", customField))
                 }
@@ -1027,9 +1160,11 @@ class LindenPaymentDialog(
         // one ActionListener per rebuildCards() call, and Confirm would
         // then transmit once per listener.
         val reviewButton = JButton(if (validAmt != null) "Review L$ $validAmt" else "Review Payment")
+        entryReviewButton = reviewButton
         reviewButton.isEnabled = PcLindenPayment.canAdvanceToConfirmation(step, draft.validation)
         reviewButton.addActionListener {
             submitError = null
+            guardrailAcknowledged = false
             step = PcPaymentStep.CONFIRM
             rebuildCards()
         }
@@ -1046,15 +1181,51 @@ class LindenPaymentDialog(
         body.border = BorderFactory.createEmptyBorder(4, 10, 4, 10)
         val draft = currentDraft()
         val amount = draft.effectiveAmount ?: 0
-        body.add(JLabel(PcStrings.desktop("Please confirm the exact payment details.")))
-        body.add(JLabel(PcStrings.desktopFmt("Recipient: {0}", recipientName())))
-        ownerName()?.let { body.add(JLabel(PcStrings.shell("settings_parcel_admin_owner_uuid", it))) }
-        body.add(JLabel(PcStrings.desktopFmt("Exact amount: L$ {0}", amount)))
-        val bal = session.balance.value
-        body.add(JLabel(if (bal == null) "Balance after: L$ —" else "Balance after: L$ ${bal - amount}"))
+        fun addLeft(comp: javax.swing.JComponent) {
+            comp.alignmentX = java.awt.Component.LEFT_ALIGNMENT
+            body.add(comp)
+        }
+        addLeft(JLabel(PcStrings.desktop("Please confirm the exact payment details.")))
+        addLeft(JLabel(PcStrings.desktopFmt("Recipient: {0}", recipientName())))
+        ownerName()?.let { addLeft(JLabel(PcStrings.shell("settings_parcel_admin_owner_uuid", it))) }
+        addLeft(JLabel(PcStrings.desktopFmt("Exact amount: L$ {0}", amount)))
+        val bal = balanceProvider()
+        addLeft(JLabel(if (bal == null) "Balance after: L$ —" else "Balance after: L$ ${bal - amount}"))
         if (target.isResident) {
             val clean = PcPaymentValidator.sanitizeDescription(noteField.text ?: "")
-            if (clean.isNotEmpty()) body.add(JLabel("Note: $clean"))
+            if (clean.isNotEmpty()) addLeft(JLabel("Note: $clean"))
+        }
+        val guardrailEval = currentGuardrailEvaluation(amount)
+        activeGuardrailBanner = null
+        val confirmButton = JButton(PcStrings.shell("commerce_linden_payment_modal_confirm_pay_l", amount))
+        confirmActionButton = confirmButton
+        confirmButton.isEnabled = PcLindenPayment.canTransmitMoneyTransfer(
+            step = step,
+            validation = draft.validation,
+            guardrailEvaluation = guardrailEval,
+            guardrailAcknowledged = guardrailAcknowledged,
+        )
+        if (guardrailEval != null && guardrailEval.hasAlert) {
+            val banner = PcSpendGuardrailBannerPanel(
+                evaluation = guardrailEval,
+                acknowledged = guardrailAcknowledged,
+                onAcknowledgmentChanged = { checked ->
+                    guardrailAcknowledged = checked
+                    confirmButton.isEnabled = PcLindenPayment.canTransmitMoneyTransfer(
+                        step = step,
+                        validation = draft.validation,
+                        guardrailEvaluation = guardrailEval,
+                        guardrailAcknowledged = guardrailAcknowledged,
+                    )
+                },
+                onAdjustGuardrails = if (guardrailHost != null) {
+                    { openAdjustGuardrailsDialog() }
+                } else {
+                    null
+                },
+            )
+            activeGuardrailBanner = banner
+            addLeft(banner)
         }
         val issue = submitError ?: PcLindenPayment.validationMessage(draft.validation)
         if (issue != null) {
@@ -1078,6 +1249,7 @@ class LindenPaymentDialog(
         val back = JButton(PcStrings.base("common.back"))
         back.addActionListener {
             submitError = null
+            guardrailAcknowledged = false
             step = PcPaymentStep.ENTRY
             rebuildCards()
         }
@@ -1085,8 +1257,6 @@ class LindenPaymentDialog(
         // Fresh button per rebuild: a shared instance would accumulate
         // one ActionListener per rebuildCards() call, and Confirm would
         // then transmit once per listener.
-        val confirmButton = JButton(PcStrings.shell("commerce_linden_payment_modal_confirm_pay_l", amount))
-        confirmButton.isEnabled = PcLindenPayment.canTransmitMoneyTransfer(step, draft.validation)
         confirmButton.addActionListener {
             val result = submitPcPayment(
                 session = session,
@@ -1096,6 +1266,7 @@ class LindenPaymentDialog(
                 usingCustomInput = draft.usingCustomInput,
                 payPrice = payPrice,
                 noticeLog = noticeLog,
+                guardrailHost = guardrailHost,
             )
             when (result) {
                 is PcPaymentSubmissionResult.Sent -> {
@@ -1132,12 +1303,20 @@ class BalanceAndPaymentsDialog(
     private val noticeLog: PcPaymentNoticeLog,
     private val gridKey: String = "agni",
     private val ledgerHost: PcTransactionLedgerHost? = null,
+    private val guardrailHost: PcSpendGuardrailHost? = null,
     private val onPayTarget: (PcPaymentTarget) -> Unit,
 ) : JDialog(parent, "L$ Balance & Payments", true) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val balanceLabel = JLabel()
     private val actionStatusLabel = JLabel(" ")
     private val totalsLabel = JLabel(" ")
+    private val guardrailSummaryRow: PcSpendGuardrailSummaryRow? = guardrailHost?.let { host ->
+        PcSpendGuardrailSummaryRow(
+            ownerProvider = { this },
+            guardrailHost = host,
+            onStatus = { msg -> actionStatusLabel.text = msg },
+        )
+    }
     private val searchField = PcAccessibleControls.accessibleTextField("Search transactions", columns = 14)
     private val directionCombo = PcAccessibleControls.accessibleComboBox("Transaction direction", PcLedgerDirectionFilter.entries.toTypedArray())
     private val statusCombo = PcAccessibleControls.accessibleComboBox("Transaction status", PcLedgerStatusFilter.entries.toTypedArray())
@@ -1169,6 +1348,7 @@ class BalanceAndPaymentsDialog(
         }
         top.add(buyButton)
         topContainer.add(top)
+        guardrailSummaryRow?.let { topContainer.add(it) }
         val statusRow = JPanel(FlowLayout(FlowLayout.LEFT, 8, 0))
         statusRow.add(actionStatusLabel)
         topContainer.add(statusRow)
@@ -1259,8 +1439,14 @@ class BalanceAndPaymentsDialog(
         directionCombo.addActionListener { refreshLists() }
         statusCombo.addActionListener { refreshLists() }
 
+        rootPane.registerKeyboardAction(
+            { dispose() },
+            KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
+            JComponent.WHEN_IN_FOCUSED_WINDOW,
+        )
         addWindowListener(object : WindowAdapter() {
             override fun windowClosed(e: WindowEvent) {
+                guardrailSummaryRow?.disposeBinding()
                 scope.cancel()
             }
         })
@@ -1348,5 +1534,6 @@ class BalanceAndPaymentsDialog(
             "Showing ${filtered.size}/${allRecords.size} (+L\$${filteredTotals.earned} / -L\$${filteredTotals.spent})  |  " +
                 "Session: +L\$${sessionTotals.earned} / -L\$${sessionTotals.spent} (${sessionTotals.count})  |  " +
                 "Archive: +L\$${storedTotals.earned} / -L\$${storedTotals.spent} (${storedTotals.count})"
+        guardrailSummaryRow?.refresh()
     }
 }
