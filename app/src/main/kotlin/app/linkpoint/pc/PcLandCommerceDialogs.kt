@@ -11,6 +11,8 @@ import java.awt.GridBagLayout
 import java.awt.Insets
 import java.awt.Window
 import java.awt.event.KeyEvent
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
 import javax.swing.BorderFactory
 import javax.swing.BoxLayout
 import javax.swing.ButtonGroup
@@ -27,6 +29,7 @@ import javax.swing.JScrollPane
 import javax.swing.JTextArea
 import javax.swing.JTextField
 import javax.swing.KeyStroke
+import javax.swing.SwingUtilities
 import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
 
@@ -47,6 +50,7 @@ class PcBuyLandDialog(
     private val covenant: PcEstateCovenantInfo,
     private val gateway: PcWorldAdminGateway,
     private val onStatus: (String) -> Unit,
+    private val guardrailHost: PcSpendGuardrailHost? = null,
 ) : JDialog(owner, PcStrings.desktop("Buy Land"), ModalityType.APPLICATION_MODAL) {
 
     private val eligibleGroups = PcParcelPurchaseValidator.eligibleLandGroups(groups)
@@ -54,9 +58,26 @@ class PcBuyLandDialog(
     private val groupRadio = JRadioButton(PcStrings.desktop("Buy for group (requires land-deed power)"))
     private val groupCombo = JComboBox(eligibleGroups.map { "${it.name} (${it.id})" }.toTypedArray())
     private val acceptCovenantCheck = JCheckBox(PcStrings.desktop("I have read and accept the estate covenant"))
+    private val guardrailBannerSlot = JPanel(BorderLayout())
     private val validationLabel = JLabel("")
     private val confirmButton = JButton(PcStrings.desktop("Purchase Parcel…"))
     private val cancelButton = JButton(PcStrings.desktop("Cancel"))
+    private var guardrailAcknowledged: Boolean = false
+    private var activeGuardrailBanner: PcSpendGuardrailBannerPanel? = null
+
+    private val guardrailListener: () -> Unit = {
+        SwingUtilities.invokeLater {
+            guardrailAcknowledged = false
+            refreshValidation()
+        }
+    }
+
+    internal val confirmButtonForTest: JButton get() = confirmButton
+    internal val acceptCovenantCheckForTest: JCheckBox get() = acceptCovenantCheck
+    internal val guardrailBannerForTest: PcSpendGuardrailBannerPanel? get() = activeGuardrailBanner
+
+    internal fun submitPurchaseProgrammaticallyForTest(): Boolean =
+        executePurchase(requireConfirmPrompt = false)
 
     init {
         defaultCloseOperation = DISPOSE_ON_CLOSE
@@ -135,6 +156,7 @@ class PcBuyLandDialog(
         add(center, BorderLayout.CENTER)
 
         val footer = JPanel(BorderLayout(6, 6)).apply {
+            add(guardrailBannerSlot, BorderLayout.NORTH)
             add(validationLabel, BorderLayout.CENTER)
             val btns = JPanel(FlowLayout(FlowLayout.RIGHT, 8, 0)).apply {
                 add(cancelButton)
@@ -163,9 +185,39 @@ class PcBuyLandDialog(
             JComponent.WHEN_IN_FOCUSED_WINDOW,
         )
 
+        guardrailHost?.addListener(guardrailListener)
+        addWindowListener(object : WindowAdapter() {
+            override fun windowClosed(e: WindowEvent) {
+                guardrailHost?.removeListener(guardrailListener)
+            }
+        })
+
         refreshValidation()
         pack()
         setLocationRelativeTo(owner)
+    }
+
+    private fun currentGuardrailEvaluation(): PcSpendGuardrailEvaluation? {
+        val p = parcel ?: return null
+        if (p.salePrice <= 0) return null
+        return guardrailHost?.evaluate(
+            proposedAmountLinden = p.salePrice,
+            targetId = p.ownerId,
+            targetName = p.name.ifBlank { "Parcel #${p.localId}" },
+        )
+    }
+
+    private fun openAdjustGuardrailsDialog() {
+        val host = guardrailHost ?: return
+        PcSpendGuardrailsConfigDialog(
+            owner = this,
+            guardrailHost = host,
+            onStatus = onStatus,
+            onSaved = {
+                guardrailAcknowledged = false
+                refreshValidation()
+            },
+        ).isVisible = true
     }
 
     private fun currentValidation(): PcParcelPurchaseValidationResult {
@@ -184,32 +236,86 @@ class PcBuyLandDialog(
 
     private fun refreshValidation() {
         val result = currentValidation()
-        confirmButton.isEnabled = result is PcParcelPurchaseValidationResult.Valid
-        validationLabel.text = if (result is PcParcelPurchaseValidationResult.Valid) {
-            PcStrings.desktop("Ready to purchase.")
-        } else {
-            PcLandCommerceDefaults.purchaseValidationSummary(result)
+        val guardrailEval = currentGuardrailEvaluation()
+        guardrailBannerSlot.removeAll()
+        activeGuardrailBanner = null
+        if (guardrailEval != null && guardrailEval.hasAlert) {
+            val banner = PcSpendGuardrailBannerPanel(
+                evaluation = guardrailEval,
+                acknowledged = guardrailAcknowledged,
+                onAcknowledgmentChanged = { checked ->
+                    guardrailAcknowledged = checked
+                    confirmButton.isEnabled =
+                        result is PcParcelPurchaseValidationResult.Valid &&
+                        guardrailEval.canProceed(guardrailAcknowledged)
+                },
+                onAdjustGuardrails = if (guardrailHost != null) {
+                    { openAdjustGuardrailsDialog() }
+                } else {
+                    null
+                },
+            )
+            activeGuardrailBanner = banner
+            guardrailBannerSlot.add(banner, BorderLayout.CENTER)
+        }
+        guardrailBannerSlot.revalidate()
+        guardrailBannerSlot.repaint()
+
+        val guardrailAllows = guardrailEval?.canProceed(guardrailAcknowledged) != false
+        confirmButton.isEnabled = result is PcParcelPurchaseValidationResult.Valid && guardrailAllows
+        validationLabel.text = when {
+            result !is PcParcelPurchaseValidationResult.Valid ->
+                PcLandCommerceDefaults.purchaseValidationSummary(result)
+            guardrailEval?.isHardBlocked == true ->
+                PcStrings.desktop("Blocked by spend guardrails.")
+            guardrailEval?.requiresExplicitConfirmation == true && !guardrailAcknowledged ->
+                PcStrings.desktop("Check the spend guardrail confirmation box above to enable purchase.")
+            else ->
+                PcStrings.desktop("Ready to purchase.")
         }
     }
 
     private fun submitPurchase() {
-        val valid = currentValidation() as? PcParcelPurchaseValidationResult.Valid ?: return
-        val p = parcel ?: return
-        val choice = JOptionPane.showConfirmDialog(
-            this,
-            PcStrings.desktopFmt(
-                "Confirm purchasing \"{0}\" for L\${1}?",
-                p.name.ifBlank { "Parcel #${p.localId}" },
-                PcLandCommerceDefaults.formatWholeNumber(valid.salePrice),
-            ),
-            PcStrings.desktop("Confirm Land Purchase"),
-            JOptionPane.OK_CANCEL_OPTION,
-            JOptionPane.QUESTION_MESSAGE,
-        )
-        if (choice != JOptionPane.OK_OPTION) return
+        executePurchase(requireConfirmPrompt = true)
+    }
+
+    private fun executePurchase(requireConfirmPrompt: Boolean): Boolean {
+        val valid = currentValidation() as? PcParcelPurchaseValidationResult.Valid ?: return false
+        val p = parcel ?: return false
+        val guardrailEval = currentGuardrailEvaluation()
+        if (guardrailEval != null && guardrailEval.isHardBlocked) {
+            val msg = PcLindenSpendGuardrailEvaluator.hardBlockMessage(guardrailEval)
+            validationLabel.text = msg
+            onStatus(msg)
+            refreshValidation()
+            return false
+        }
+        if (requireConfirmPrompt) {
+            val choice = JOptionPane.showConfirmDialog(
+                this,
+                PcStrings.desktopFmt(
+                    "Confirm purchasing \"{0}\" for L\${1}?",
+                    p.name.ifBlank { "Parcel #${p.localId}" },
+                    PcLandCommerceDefaults.formatWholeNumber(valid.salePrice),
+                ),
+                PcStrings.desktop("Confirm Land Purchase"),
+                JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.QUESTION_MESSAGE,
+            )
+            if (choice != JOptionPane.OK_OPTION) return false
+        }
+        val finalGuardrailEval = currentGuardrailEvaluation()
+        if (finalGuardrailEval != null && finalGuardrailEval.isHardBlocked) {
+            val msg = PcLindenSpendGuardrailEvaluator.hardBlockMessage(finalGuardrailEval)
+            validationLabel.text = msg
+            onStatus(msg)
+            refreshValidation()
+            return false
+        }
         val res = gateway.buyParcel(p.localId, valid.forGroup, valid.groupId, valid.salePrice)
         onStatus(res.message)
         dispose()
+        return true
     }
 }
 
