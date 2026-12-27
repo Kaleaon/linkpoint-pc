@@ -60,7 +60,7 @@ class MaterialEditorPanel(
     private val objectField = PcAccessibleControls.accessibleTextField("Object UUID", columns = 36)
     private val faceSpinner = PcAccessibleControls.accessibleSpinner("Face", SpinnerNumberModel(0, 0, 44, 1))
     private val loadButton = JButton(PcStrings.desktop("Load face"))
-    private val stateLabel = JLabel(PcStrings.desktop("No face loaded — type an object UUID and face index, then Load face."))
+    private val stateLabel = JLabel(PcStrings.desktop("No face loaded — select an object in 3D or Objects, or type an object UUID and face index, then Load face."))
 
     private val baseR = PcAccessibleControls.accessibleSpinner("Base colour, Red", SpinnerNumberModel(100, 0, 100, 1))
     private val baseG = PcAccessibleControls.accessibleSpinner("Base colour, Green", SpinnerNumberModel(100, 0, 100, 1))
@@ -170,7 +170,7 @@ class MaterialEditorPanel(
 
         val notes = JLabel(
             PcStrings.desktop(
-                "<html>Synced with the active 3D / Build Studio selection (or enter an object UUID + face manually). " +
+                "<html>Synced with the active 3D / Objects / Build Studio selection (or enter an object UUID + face manually). " +
                     "Every change sends immediately (live mode, no Apply button).</html>",
             ),
         )
@@ -225,6 +225,19 @@ class MaterialEditorPanel(
 
     private fun setControlsEnabled(enabled: Boolean) {
         editControls.forEach { it.isEnabled = enabled }
+    }
+
+    /**
+     * Populate the panel with a selected object [id] and [face] (default 0)
+     * and immediately load the face from the live scene store.
+     */
+    fun selectObject(id: Uuid, face: Int = 0) {
+        val apply = {
+            objectField.text = id.toString()
+            faceSpinner.value = face.coerceIn(0, 44)
+            loadFace()
+        }
+        if (SwingUtilities.isEventDispatchThread()) apply() else SwingUtilities.invokeLater(apply)
     }
 
     /**

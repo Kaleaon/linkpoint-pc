@@ -15,7 +15,7 @@ import java.util.Locale
  * codec/XML routines ([PcLlsdBinary], [PcXmlSupport]), CPU OBB ray picking
  * ([PcWorldPicker]), cached settings reads ([AppConfig]), COLLADA mesh
  * parsing ([PcColladaGeometryParser]), bounded LRU prim/GPU cache churn
- * ([PrimMeshCache], [BoundedGpuCache]), disk cache I/O ([PcDiskByteCache]),
+ * ([BoundedGpuGeometryCache]), disk cache I/O ([PcDiskByteCache]),
  * and RLVa restriction evaluation ([PcRlvaEngine]). No network, no Swing
  * windows, and no OpenGL context required.
  */
@@ -171,7 +171,7 @@ object Benchmark {
         benchmarks += runColladaGeometryParseBenchmark(warmup, samples)
         peakHeapBytes = maxOf(peakHeapBytes, currentHeapBytes())
 
-        // 7. Bounded LRU prim/GPU cache hit, miss, and eviction churn (PrimMeshCache.kt).
+        // 7. Bounded LRU prim/GPU cache hit, miss, and eviction churn (BoundedGpuGeometryCache).
         benchmarks += runPrimMeshCacheChurnBenchmark(warmup, samples)
         peakHeapBytes = maxOf(peakHeapBytes, currentHeapBytes())
 
@@ -352,16 +352,14 @@ object Benchmark {
             var evicted = 0L
             val primCache = BoundedGpuGeometryCache<PrimParams, Int>(
                 maxEntries = 64,
-                maxEstimatedBytes = 64L * 1024L,
-                onEvictKey = { evicted += 1L },
-                estimateFaceBytes = { 256L },
-            )
+                maxEstimatedBytes = Long.MAX_VALUE,
+                onEvictKey = { evicted++ },
+            ) { 64L }
             val gpuCache = BoundedGpuGeometryCache<Pair<Int, String>, Int>(
                 maxEntries = 64,
-                maxEstimatedBytes = 64L * 1024L,
-                onEvictKey = { evicted += 1L },
-                estimateFaceBytes = { 256L },
-            )
+                maxEstimatedBytes = Long.MAX_VALUE,
+                onEvictKey = { evicted++ },
+            ) { 64L }
             var hits = 0L
             val offset = (iter * 13) % keyCount
             for (step in 0 until 128) {
