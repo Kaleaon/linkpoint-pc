@@ -388,7 +388,7 @@ class XInputGamepadPoller : GamepadPoller {
             codeSourceLocation: File? = runCatching {
                 XInputGamepadPoller::class.java.protectionDomain?.codeSource?.location?.toURI()?.let(::File)
             }.getOrNull(),
-            userDir: File? = System.getProperty("user.dir")?.takeIf { it.isNotBlank() }?.let(::File),
+            userDir: File? = AppDataPaths.installDir(),
         ): List<File> {
             val candidates = ArrayList<File>(3)
             val jarDir = codeSourceLocation?.let { if (it.isDirectory) it else it.parentFile }
