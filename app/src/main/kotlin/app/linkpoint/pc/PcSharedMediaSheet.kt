@@ -255,6 +255,9 @@ object WebView2Runtime {
         val browserExecutableFolder: String? = null,
     )
 
+    internal fun candidateSearchDirs(installDir: File = AppDataPaths.installDir()): List<File> =
+        listOf(installDir, File(installDir, "app"), File(installDir, "runtime/bin"))
+
     @Volatile private var cached: ProbeResult? = null
     @Volatile internal var probeOverrideForTest: (() -> ProbeResult)? = null
 
