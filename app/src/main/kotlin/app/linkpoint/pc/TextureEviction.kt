@@ -494,6 +494,12 @@ class GpuTextureStore(
      * that as not resident, never as width 0.
      */
     private val widths = HashMap<Uuid, Int>()
+    /**
+     * Whether the fetched texture carries an alpha channel, remembered at
+     * upload alongside [widths] so resident GPU textures never need to
+     * query the texture fetcher after decoded pixels are released.
+     */
+    private val alphas = HashMap<Uuid, Boolean>()
     private val lastUsed = HashMap<Uuid, Long>()
     private val usedThisFrame = HashSet<Uuid>()
     private var frame = 0L
@@ -543,6 +549,20 @@ class GpuTextureStore(
     }
 
     /**
+     * Whether the uploaded texture has an alpha channel, or null when the
+     * texture is not held or was recorded without alpha metadata. Marks it
+     * used this frame, like [get] and [width].
+     */
+    fun hasAlpha(id: Uuid): Boolean? {
+        alphas[id]?.let {
+            lastUsed[id] = frame
+            usedThisFrame += id
+            return it
+        }
+        return null
+    }
+
+    /**
      * Evict least-recently-used textures not used this frame until
      * admitting [incomingBytes] fits the budget. Returns the evicted
      * ids (their handles are already deleted via [onDelete]). Call
@@ -557,6 +577,7 @@ class GpuTextureStore(
             bytesUsed -= bytes.remove(victim) ?: 0L
             lastUsed.remove(victim)
             widths.remove(victim)
+            alphas.remove(victim)
         }
         return victims
     }
@@ -567,7 +588,7 @@ class GpuTextureStore(
      * entry is never a projector candidate (the bound resolve needs
      * the width for `PROJECTOR_LOD`).
      */
-    fun record(id: Uuid, glId: Int, dataBytes: Long, width: Int? = null) {
+    fun record(id: Uuid, glId: Int, dataBytes: Long, width: Int? = null, hasAlpha: Boolean? = null) {
         // Defensive: a re-admission over an existing entry replaces
         // the old bytes instead of double-counting them, and removing
         // before re-inserting moves it to the back of LinkedHashMap
@@ -577,6 +598,7 @@ class GpuTextureStore(
         ids[id] = glId
         bytes[id] = dataBytes
         if (width != null) widths[id] = width else widths.remove(id)
+        if (hasAlpha != null) alphas[id] = hasAlpha else alphas.remove(id)
         lastUsed[id] = frame
         usedThisFrame += id
         bytesUsed += dataBytes
@@ -585,7 +607,7 @@ class GpuTextureStore(
 
     /** Drop all accounting without deleting GL handles (context rebuild). */
     fun clear() {
-        ids.clear(); bytes.clear(); lastUsed.clear(); usedThisFrame.clear(); widths.clear()
+        ids.clear(); bytes.clear(); lastUsed.clear(); usedThisFrame.clear(); widths.clear(); alphas.clear()
         bytesUsed = 0L; uploadsThisFrame = 0
     }
 

@@ -210,10 +210,11 @@ No files on disk in this chunk beyond the two auto-play prefs in
 the per-account settings store (cycle-67 §0). The media state is
 session state only (impls, frame queue, registry, cooldowns,
 last-fetched versions) and dies with the session — same as the
-trunk, which persists none of it. The O-M62-2 home question
-(next-to-app vs ApplicationData) is unchanged and still undecided;
-if a later chunk persists per-object media preferences, it decides
-then, not here.
+trunk, which persists none of it. The O-M62-2 home question is closed in favor of executable-relative
+storage beside `LinkpointWinUI.exe` per
+`docs/WINUI-TRANSITION-CONTRACT.md` and `PortableStoragePolicy.h`;
+any future per-object media preferences live inside the executable
+directory.
 
 ## §6 — What is NOT in this chunk
 

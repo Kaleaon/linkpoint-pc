@@ -128,16 +128,16 @@ trigger, no timer loop.
 
 ## §5 — File location on Windows
 
-The bridge stores `bug-reports/` beside the app (the AppConfig
-pattern — the portable no-install target). The spec allows
-beside-the-app OR %LOCALAPPDATA%. The native shell settles this
-once, for the whole app, not per feature (shared with O-M61-2 /
-O-M62-2 / O-M64-4): whichever home is chosen, the queue folder
-is per-user (`%LOCALAPPDATA%\Linkpoint\bug-reports\` if the
-AppData home wins), one `<id>.json` per report, written on
-capture, reloaded at launch, pruned only after a 2xx. A report
-file is never rewritten in place and never holds a credential —
-the redactor runs before the JSON is built, not before the send.
+Both the bridge and the WinUI 3 shell store `bug-reports/` inside
+the executable directory (`<exe-dir>\bug-reports\`, resolved via
+`GetModuleFileNameW` and validated by `PortableStoragePolicy.h`).
+This closes O-M64-4 alongside O-M61-2 and O-M62-2 under the
+executable-relative storage contract in
+`docs/WINUI-TRANSITION-CONTRACT.md`: one `<id>.json` per report,
+written on capture, reloaded at launch, pruned only after a 2xx. A
+report file is never rewritten in place and never holds a
+credential — the redactor runs before the JSON is built, not
+before the send.
 
 ## §6 — What is NOT in this chunk
 
@@ -159,8 +159,9 @@ the redactor runs before the JSON is built, not before the send.
   with the C-ABI surface, not with this spec.
 - O-M64-3: native-crash cover (§2) — spec-only until the native
   shell exists; the bridge leg covers the JVM side only.
-- O-M64-4: `bug-reports/` home — beside-the-app vs
-  %LOCALAPPDATA%; settle once for the whole app.
+- O-M64-4: **Closed** — `bug-reports/` lives inside the executable
+  directory (`<exe-dir>\bug-reports\`) per
+  `docs/WINUI-TRANSITION-CONTRACT.md` and `PortableStoragePolicy.h`.
 - O-M64-5: queue viewer / per-file status UI, if Joe wants it.
 - O-M64-6: minidump + symbol-store decision (a later chunk).
 

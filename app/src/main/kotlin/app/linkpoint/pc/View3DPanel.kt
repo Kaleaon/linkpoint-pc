@@ -3,10 +3,12 @@ package app.linkpoint.pc
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.image.TextureFetcher
+import app.linkpoint.core.mute.MuteType
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.Messages
 import app.linkpoint.core.scene.CameraMode
 import app.linkpoint.core.scene.CameraState
+import app.linkpoint.core.scene.ObjectProperties
 import app.linkpoint.core.scene.SculptFetcher
 import app.linkpoint.core.scene.Vec3
 import kotlinx.coroutines.CoroutineScope
@@ -33,7 +35,11 @@ import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.MouseWheelEvent
 import java.nio.ByteBuffer
+import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.swing.BorderFactory
@@ -376,6 +382,121 @@ internal fun shouldFreeGlSurface(surfaceCreated: Boolean, displayable: Boolean):
     surfaceCreated && displayable
 
 /**
+ * Off-EDT world picking coordinator with monotonic request sequence IDs.
+ *
+ * Each submitted pick increments [latestSeq]; older in-flight picks are skipped
+ * before execution (if still queued) and discarded before EDT delivery so rapid
+ * consecutive clicks or viewport teardown never apply stale pick results.
+ */
+internal class PcAsyncPickCoordinator(
+    private val executor: Executor = defaultExecutor(),
+    private val ownsExecutor: Boolean = false,
+    private val deliverOnEdt: (Runnable) -> Unit = { SwingUtilities.invokeLater(it) },
+) {
+    private val latestSeq = AtomicLong(0L)
+    private val closed = AtomicBoolean(false)
+
+    val currentSequence: Long get() = latestSeq.get()
+
+    fun submit(
+        pickTask: () -> PcPickHit?,
+        onResult: (PcPickHit?) -> Unit,
+    ): Long {
+        val seq = latestSeq.incrementAndGet()
+        if (closed.get()) return seq
+        runCatching {
+            executor.execute {
+                if (closed.get() || latestSeq.get() != seq) return@execute
+                val hit = runCatching { pickTask() }.getOrNull()
+                if (closed.get() || latestSeq.get() != seq) return@execute
+                deliverOnEdt(
+                    Runnable {
+                        if (!closed.get() && latestSeq.get() == seq) {
+                            onResult(hit)
+                        }
+                    },
+                )
+            }
+        }
+        return seq
+    }
+
+    /** Invalidate all currently in-flight pick requests without shutting down the worker. */
+    fun cancelPending(): Long = latestSeq.incrementAndGet()
+
+    /** Permanently close this coordinator, discarding in-flight picks and shutting down any owned executor. */
+    fun close() {
+        closed.set(true)
+        latestSeq.incrementAndGet()
+        if (ownsExecutor) {
+            (executor as? ExecutorService)?.shutdownNow()
+        }
+    }
+
+    companion object {
+        fun createOwned(): PcAsyncPickCoordinator = PcAsyncPickCoordinator(
+            executor = defaultExecutor(),
+            ownsExecutor = true,
+        )
+
+        private fun defaultExecutor(): ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "linkpoint-3d-picker").apply { isDaemon = true }
+        }
+    }
+}
+
+/**
+ * Lock-free dirty-checking gate for RLVa vision-sphere overlay updates posted
+ * from the 60 FPS render loop to the Swing EDT.
+ */
+internal class PcRlvaOverlayDispatchGate {
+    @Volatile
+    private var lastState: PcRlvaVisionSphereState? = null
+
+    @Volatile
+    private var lastQuantizedDistanceCm: Int = Int.MIN_VALUE
+
+    @Volatile
+    private var lastVisible: Boolean = false
+
+    fun shouldDispatch(
+        state: PcRlvaVisionSphereState,
+        cameraDistanceMeters: Float,
+        currentlyVisible: Boolean,
+    ): Boolean {
+        val targetVisible = state.active
+        val quantizedDist = if (targetVisible) quantizeRlvaCameraDistanceCm(cameraDistanceMeters) else 0
+        val prev = lastState
+        if (prev == null) {
+            lastState = state
+            lastQuantizedDistanceCm = quantizedDist
+            lastVisible = targetVisible
+            return targetVisible || currentlyVisible
+        }
+        if (!targetVisible && !currentlyVisible && !prev.active && !lastVisible) {
+            return false
+        }
+        if (state == prev &&
+            quantizedDist == lastQuantizedDistanceCm &&
+            currentlyVisible == targetVisible &&
+            lastVisible == targetVisible
+        ) {
+            return false
+        }
+        lastState = state
+        lastQuantizedDistanceCm = quantizedDist
+        lastVisible = targetVisible
+        return true
+    }
+
+    fun reset() {
+        lastState = null
+        lastQuantizedDistanceCm = Int.MIN_VALUE
+        lastVisible = false
+    }
+}
+
+/**
  * Bounded tracking and visible-fetch gating for predictive texture preloading.
  *
  * - Caps pending predictive IDs (default 512) with LRU eviction so memory never
@@ -588,16 +709,31 @@ class View3DPanel(
      * 3D view then draws every face diffuse-only, exactly as before.
      */
     mediaPlayback: MediaPlaybackSession? = null,
+    sharedTextureFetcher: TextureFetcher? = null,
+    textureHttp: Http = http,
+    sculptHttp: Http = http,
+    meshDiskCache: PcDiskByteCache? = null,
+    private val selectionModel: PcObjectSelectionModel = PcObjectSelectionModel(),
+    var onEditObject: ((Long) -> Unit)? = null,
+    var onBuyObject: ((Long, Uuid?) -> Unit)? = null,
 ) : JPanel(BorderLayout()) {
 
-    private val textureFetcher = TextureFetcher(http, scope, { session.capabilities.value["GetTexture"] })
+    private val textureFetcher =
+        sharedTextureFetcher ?: TextureFetcher(textureHttp, scope, { session.capabilities.value["GetTexture"] })
+    private val mipPrefetcher =
+        PcMipTexturePrefetcher(textureHttp, scope, { session.capabilities.value["GetTexture"] })
     // Mesh LOD (design §6, mirror cycle 13): the bridge-side
     // MeshLodFetcher replaces the base MeshFetcher here — the base
     // snapshot predates the LOD landing and its fetcher has no per-LOD
     // peek, so the panel feeds the renderer the LOD-aware one (see
     // MeshLodFetcher.kt; it deletes when the base lands its own).
-    private val meshFetcher = MeshLodFetcher(http, scope, { session.capabilities.value["GetMesh2"] ?: session.capabilities.value["GetMesh"] })
-    private val sculptFetcher = SculptFetcher(http, scope, { session.capabilities.value["GetTexture"] })
+    private val meshFetcher = MeshLodFetcher(
+        http = http,
+        scope = scope,
+        capability = { session.capabilities.value["GetMesh2"] ?: session.capabilities.value["GetMesh"] },
+        diskCache = meshDiskCache,
+    )
+    private val sculptFetcher = SculptFetcher(sculptHttp, scope, { session.capabilities.value["GetTexture"] })
     private val sculptGeometryWorker = SculptGeometryWorker(sculptFetcher, scope)
 
     val camera = OrbitCamera()
@@ -756,23 +892,52 @@ class View3DPanel(
     /** Wired by Main: optional status bar message callback. */
     var onStatusMessage: ((String) -> Unit)? = null
 
+    /** Wired by Main: open the confirmed L$ payment modal for an in-world object. */
+    var onPayObject: ((localId: Long, fullId: Uuid, cachedProps: ObjectProperties?) -> Unit)? = null
+
+    /** Wired by Main: open MaterialEditorPanel pre-filled with the selected object UUID. */
+    var onEditMaterials: ((Uuid) -> Unit)? = null
+
+    /** Wired by Main: open the structured copyable Inspect Object dialog. */
+    var onInspectObject: ((PcSelectedObject) -> Unit)? = null
+
+    /** Wired by Main: blacklist an asset UUID, persist via AssetBlacklistStore, and sync panels. */
+    var onBlacklistAsset: ((Uuid) -> Unit)? = null
+
+    /** Wired by Main: notify AreaSearchPanel, AssetBlacklistPanel, and PcObjectsPanel after visibility changes. */
+    var onObjectVisibilityChanged: (() -> Unit)? = null
+
+    private val selectionChipLabel = JLabel(PcStrings.desktop("No object selected"))
+    private val clearSelectionButton = JButton(PcStrings.desktop("Clear"))
+    private val selectionStrip = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2)).apply {
+        add(selectionChipLabel)
+        add(clearSelectionButton)
+        isVisible = false
+    }
+    private var unsubscribeSelection: (() -> Unit)? = null
+
     /** Narrow RLVa gate provider (camera clamp, vision sphere, @fartouch). */
     @Volatile var rlvaGates: PcRlvaGateProvider? = null
 
     /** Strictly non-hit-test radial vision-sphere overlay rendered under toolbar/HUD controls. */
     val visionSphereOverlay = PcRlvaVisionSphereOverlay()
+    private val rlvaOverlayDispatchGate = PcRlvaOverlayDispatchGate()
+    private val pickCoordinator = PcAsyncPickCoordinator.createOwned()
 
     /** Sync RLVa camera distance bounds and vision-sphere overlay state immediately. */
     fun syncRlvaState() {
         val gates = rlvaGates
+        val snapshot = gates?.renderSnapshot() ?: PcRlvaRenderSnapshot.INACTIVE
         camera.applyDistanceLimits(
-            minMeters = gates?.minCameraDistanceMeters(),
-            maxMeters = gates?.maxCameraDistanceMeters(),
+            minMeters = snapshot.minCameraDistanceMeters,
+            maxMeters = snapshot.maxCameraDistanceMeters,
         )
-        val sphere = gates?.visionSphereState() ?: PcRlvaEngine.inactiveSphere()
+        val sphere = snapshot.visionSphere
         val dist = camera.distance
-        SwingUtilities.invokeLater {
-            visionSphereOverlay.updateState(sphere, dist)
+        if (rlvaOverlayDispatchGate.shouldDispatch(sphere, dist, visionSphereOverlay.isVisible)) {
+            SwingUtilities.invokeLater {
+                visionSphereOverlay.updateState(sphere, dist)
+            }
         }
     }
 
@@ -1016,6 +1181,7 @@ class View3DPanel(
         textureUploaded = { id ->
             preloadTracker.markVisibleCompleted(id)
             textureFetcher.release(id)
+            mipPrefetcher.release(id)
         },
         meshRequest = { id, lod -> meshFetcher.request(id, lod) },
         meshPeek = { id, lod -> meshFetcher.peek(id, lod) },
@@ -1277,8 +1443,17 @@ class View3DPanel(
             layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
             add(toolbar)
             add(camStrip)
+            add(selectionStrip)
         }
         add(northBox, BorderLayout.NORTH)
+        clearSelectionButton.addActionListener {
+            selectionModel.clear()
+            onStatusMessage?.invoke("Cleared object selection.")
+        }
+        unsubscribeSelection = selectionModel.addObjectListener { sel ->
+            SwingUtilities.invokeLater { updateSelectionStrip(sel) }
+        }
+        updateSelectionStrip(selectionModel.selected)
         val viewportLayer = object : javax.swing.JLayeredPane() {
             override fun doLayout() {
                 val w = width.coerceAtLeast(0)
@@ -1528,6 +1703,7 @@ class View3DPanel(
         preloadJob?.cancel()
         preloadJob = null
         preloadTracker.reset()
+        mipPrefetcher.clear()
         texturePreloader.resetMotion()
     }
 
@@ -1567,20 +1743,20 @@ class View3DPanel(
                     batterySaver = batterySaver,
                     isTextureAlreadyReadyOrQueued = { id ->
                         val u = id.toCoreUuid()
-                        textureFetcher.peek(u) != null || preloadTracker.isPendingPredictive(u)
+                        textureFetcher.peek(u) != null || mipPrefetcher.peek(u) != null || preloadTracker.isPendingPredictive(u)
                     },
-                    requestMip = { id, _ ->
+                    requestMip = { id, targetMaxDimension ->
                         if (!running || !texturePreloader.enabled || preloadGeneration.get() != generation) {
                             false
                         } else {
                             val u = id.toCoreUuid()
                             preloadTracker.tryRequestPredictive(
                                 id = u,
-                                isDecoded = { textureFetcher.peek(it) != null },
-                                isFailed = { textureFetcher.failure(it) != null },
+                                isDecoded = { textureFetcher.peek(it) != null || mipPrefetcher.peek(it) != null },
+                                isFailed = { textureFetcher.failure(it) != null || mipPrefetcher.failure(it) != null },
                                 requestFetch = { reqId ->
                                     if (running && texturePreloader.enabled && preloadGeneration.get() == generation) {
-                                        textureFetcher.request(reqId)
+                                        mipPrefetcher.requestMip(reqId, targetMaxDimension)
                                     } else {
                                         false
                                     }
@@ -1590,8 +1766,8 @@ class View3DPanel(
                     },
                     decodedMipsCount = {
                         preloadTracker.refreshDecodedCount(
-                            isDecoded = { textureFetcher.peek(it) != null },
-                            isFailed = { textureFetcher.failure(it) != null },
+                            isDecoded = { textureFetcher.peek(it) != null || mipPrefetcher.peek(it) != null },
+                            isFailed = { textureFetcher.failure(it) != null || mipPrefetcher.failure(it) != null },
                         )
                     },
                     plan = { input ->
@@ -1851,7 +2027,14 @@ class View3DPanel(
                 val next = if (cameraMode == PcCameraMode.MOUSELOOK) PcCameraMode.ORBIT else PcCameraMode.MOUSELOOK
                 setPcCameraMode(next)
             }
-            PcWorldAction.RESET_CAMERA -> resetCameraRig()
+            PcWorldAction.RESET_CAMERA -> {
+                if (selectionModel.selected != null) {
+                    selectionModel.clear()
+                    onStatusMessage?.invoke("Cleared object selection.")
+                } else {
+                    resetCameraRig()
+                }
+            }
             PcWorldAction.SIT_OR_STAND -> {
                 val currentlySeated = seatedTracker.isSeated || isGroundSitting
                 if (currentlySeated) {
@@ -1870,9 +2053,10 @@ class View3DPanel(
                 val w = canvas.width
                 val h = canvas.height
                 if (w > 0 && h > 0) {
-                    val hit = pickAtCanvasPoint(w * 0.5f, h * 0.5f)
-                    if (hit != null) {
-                        tryTouchWorldObject(hit, "object ${hit.localId}")
+                    pickAtCanvasPointAsync(w * 0.5f, h * 0.5f) { hit ->
+                        if (hit != null) {
+                            tryTouchWorldObject(hit, "object ${hit.localId}")
+                        }
                     }
                 }
             }
@@ -1885,24 +2069,73 @@ class View3DPanel(
         }
     }
 
-    private fun pickAtCanvasPoint(x: Float, y: Float): PcPickHit? {
+    private fun pickAtCanvasPointAsync(x: Float, y: Float, onResult: (PcPickHit?) -> Unit) {
         val w = canvas.width
         val h = canvas.height
-        if (w <= 0 || h <= 0) return null
+        if (w <= 0 || h <= 0) {
+            pickCoordinator.cancelPending()
+            return
+        }
         val view = camera.viewMatrix()
         val proj = renderer.currentProjectionMatrix(w, h)
-        return PcWorldPicker.pickFromScene(
-            session = session,
-            screenX = x,
-            screenY = y,
-            viewportWidth = w,
-            viewportHeight = h,
-            view = view,
-            projection = proj,
-            drawDistanceMeters = renderer.drawDistance.toFloat(),
-            hudLocalIds = renderer.currentHudLocalIds(),
-            excludeFullId = if (cameraMode == PcCameraMode.MOUSELOOK) session.selfId else null,
+        val drawDistance = renderer.drawDistance.toFloat()
+        val hudLocalIds = renderer.currentHudLocalIds()
+        val excludeFullId = if (cameraMode == PcCameraMode.MOUSELOOK) session.selfId else null
+        pickCoordinator.submit(
+            pickTask = {
+                PcWorldPicker.pickFromScene(
+                    session = session,
+                    screenX = x,
+                    screenY = y,
+                    viewportWidth = w,
+                    viewportHeight = h,
+                    view = view,
+                    projection = proj,
+                    drawDistanceMeters = drawDistance,
+                    hudLocalIds = hudLocalIds,
+                    excludeFullId = excludeFullId,
+                )
+            },
+            onResult = onResult,
         )
+    }
+
+    /** Focus the 3D orbit camera on [worldPos] (e.g., from [PcObjectsPanel]). */
+    fun focusOnPoint(worldPos: Vec3, label: String) {
+        camera.target = worldPos
+        setPcCameraMode(PcCameraMode.FOCUS)
+        onStatusMessage?.invoke("Focused camera on $label.")
+    }
+
+    private fun updateSelectionStrip(selected: PcSelectedObject?) {
+        if (selected == null) {
+            selectionStrip.isVisible = false
+        } else {
+            val coords = String.format(
+                Locale.US,
+                "%.1f, %.1f, %.1f",
+                selected.worldPosition.x,
+                selected.worldPosition.y,
+                selected.worldPosition.z,
+            )
+            val idSuffix = selected.fullId?.toString()?.take(8)?.let { " · $it…" } ?: " · no UUID"
+            selectionChipLabel.text = "Selected: ${selected.displayName()} (#${selected.localId}$idSuffix) @ $coords · Esc to clear"
+            selectionStrip.isVisible = true
+        }
+        selectionStrip.parent?.revalidate()
+        selectionStrip.repaint()
+    }
+
+    private fun selectPickedHit(hit: PcPickHit): PcSelectedObject {
+        val props = hit.fullId?.let { session.propertiesStore[it] }
+        val selected = PcSelectedObject(
+            localId = hit.localId,
+            fullId = hit.fullId,
+            worldPosition = hit.objectCenter,
+            properties = props,
+        )
+        selectionModel.select(selected)
+        return selected
     }
 
     private fun tryTouchWorldObject(hit: PcPickHit, label: String) {
@@ -1940,41 +2173,242 @@ class View3DPanel(
     }
 
     private fun showWorldObjectContextMenu(hit: PcPickHit, x: Int, y: Int) {
-        val objName = hit.fullId?.let { session.propertiesStore[it]?.name }?.takeIf { it.isNotBlank() }
-            ?: "Object #${hit.localId}"
+        val selected = if (hit.localId in selectionModel.selectedLocalIds && selectionModel.selectedLocalIds.size >= 2) {
+            PcSelectedObject(
+                localId = hit.localId,
+                fullId = hit.fullId,
+                worldPosition = hit.objectCenter,
+                properties = hit.fullId?.let { session.propertiesStore[it] },
+            )
+        } else {
+            selectPickedHit(hit)
+        }
+        val objName = selected.displayName()
+        val fullId = hit.fullId
+        val simObj = session.scene.get(hit.localId) ?: fullId?.let { session.scene.findByFullId(it) }
+        val isDerendered = fullId?.let { session.isDerendered(it) } ?: false
+        val blacklistAssetId = simObj?.let { firstBlacklistCandidate(it) }
+        val avail = resolvePcObjectActionAvailability(
+            hasSelection = true,
+            fullId = fullId,
+            isDerendered = isDerendered,
+            hasBlacklistCandidate = blacklistAssetId != null,
+            hasWorldPosition = true,
+        )
+        val missingIdTip = avail.missingFullIdReason?.let { PcStrings.desktop(it) }
+        val missingBlacklistTip = avail.missingBlacklistAssetReason?.let { PcStrings.desktop(it) }
+
         val menu = JPopupMenu(objName)
+        menu.add(JMenuItem(objName).apply { isEnabled = false })
+        menu.addSeparator()
+
         menu.add(JMenuItem(PcStrings.desktop("Touch")).apply {
+            isEnabled = avail.canTouch
             addActionListener {
                 tryTouchWorldObject(hit, objName)
             }
         })
         menu.add(JMenuItem(PcStrings.desktop("Sit")).apply {
-            isEnabled = hit.fullId != null
+            isEnabled = avail.canSit
+            toolTipText = if (avail.canSit) null else missingIdTip
             addActionListener {
-                hit.fullId?.let { id ->
+                fullId?.let { id ->
                     runCatching { session.requestSitOnObject(id) }
                     onStatusMessage?.invoke("Requested sit on $objName.")
                 }
             }
         })
-        menu.add(JMenuItem(PcStrings.desktop("Inspect")).apply {
-            isEnabled = hit.fullId != null
+        menu.add(JMenuItem(PcStrings.desktop("Pay")).apply {
+            isEnabled = avail.canPay
+            toolTipText = if (avail.canPay) null else missingIdTip
             addActionListener {
-                hit.fullId?.let { id ->
+                fullId?.let { id ->
+                    onPayObject?.invoke(hit.localId, id, selected.properties)
+                }
+            }
+        })
+        menu.add(JMenuItem(PcStrings.desktop("Inspect")).apply {
+            isEnabled = avail.canInspect
+            toolTipText = if (avail.canInspect) null else missingIdTip
+            addActionListener {
+                val handler = onInspectObject
+                if (handler != null) {
+                    handler(selected)
+                } else if (fullId != null) {
                     scope.launch {
-                        val props = runCatching { session.requestObjectProperties(listOf(id))[id] }.getOrNull()
+                        val props = runCatching { session.requestObjectProperties(listOf(fullId))[fullId] }.getOrNull()
+                        if (props != null) selectionModel.updateProperties(fullId, props)
                         val label = props?.name?.takeIf { it.isNotBlank() } ?: objName
                         val desc = props?.description?.takeIf { it.isNotBlank() }?.let { " — $it" } ?: ""
-                        onStatusMessage?.invoke("Inspected $label (#${hit.localId})$desc")
+                        SwingUtilities.invokeLater {
+                            onStatusMessage?.invoke("Inspected $label (#${hit.localId})$desc")
+                        }
                     }
                 }
             }
         })
+        menu.addSeparator()
+
         menu.add(JMenuItem(PcStrings.desktop("Focus Camera")).apply {
+            isEnabled = avail.canFocusCamera
             addActionListener {
-                camera.target = hit.hitPoint
-                setPcCameraMode(PcCameraMode.FOCUS)
-                onStatusMessage?.invoke("Focused camera on $objName.")
+                focusOnPoint(hit.hitPoint, objName)
+            }
+        })
+        menu.add(JMenuItem(PcStrings.desktop("Teleport")).apply {
+            isEnabled = avail.canTeleport
+            addActionListener {
+                val region = session.region.value?.name
+                if (region.isNullOrBlank()) {
+                    onStatusMessage?.invoke("No region yet — teleport is unavailable.")
+                    return@addActionListener
+                }
+                val pos = hit.objectCenter
+                onStatusMessage?.invoke("Teleporting to $region (${pos.x.toInt()}, ${pos.y.toInt()}, ${pos.z.toInt()})…")
+                scope.launch {
+                    val res = runCatching { session.teleport(region, pos.x, pos.y, pos.z) }
+                    SwingUtilities.invokeLater {
+                        if (res.isSuccess) {
+                            onStatusMessage?.invoke("Teleported to $objName in $region.")
+                        } else {
+                            val err = res.exceptionOrNull()
+                            onStatusMessage?.invoke("Teleport failed: ${err?.message ?: err?.javaClass?.simpleName}")
+                        }
+                    }
+                }
+            }
+        })
+        menu.addSeparator()
+
+        if (isDerendered) {
+            menu.add(JMenuItem(PcStrings.desktop("Restore")).apply {
+                isEnabled = avail.canRestore
+                toolTipText = if (avail.canRestore) null else missingIdTip
+                addActionListener {
+                    session.underender(fullId)
+                    onObjectVisibilityChanged?.invoke()
+                    onStatusMessage?.invoke("Restored $objName.")
+                }
+            })
+        } else {
+            menu.add(JMenuItem(PcStrings.desktop("Derender")).apply {
+                isEnabled = avail.canDerender
+                toolTipText = if (avail.canDerender) null else missingIdTip
+                addActionListener {
+                    fullId?.let { id ->
+                        session.derender(id)
+                        onObjectVisibilityChanged?.invoke()
+                        onStatusMessage?.invoke("Derendered $objName for this session.")
+                    }
+                }
+            })
+        }
+        menu.add(JMenuItem(PcStrings.desktop("Blacklist Asset")).apply {
+            isEnabled = avail.canBlacklist
+            toolTipText = if (avail.canBlacklist) null else missingBlacklistTip
+            addActionListener {
+                val assetId = blacklistAssetId ?: return@addActionListener
+                val handler = onBlacklistAsset
+                if (handler != null) {
+                    handler(assetId)
+                } else {
+                    session.blacklistAsset(assetId)
+                    onObjectVisibilityChanged?.invoke()
+                }
+                onStatusMessage?.invoke("Blacklisted asset $assetId ($objName).")
+            }
+        })
+        menu.add(JMenuItem(PcStrings.desktop("Block Object")).apply {
+            isEnabled = avail.canBlock
+            toolTipText = if (avail.canBlock) null else missingIdTip
+            addActionListener {
+                fullId?.let { id ->
+                    scope.launch {
+                        val res = runCatching { session.addMute(MuteType.OBJECT, id, objName) }
+                        SwingUtilities.invokeLater {
+                            if (res.isSuccess) {
+                                onStatusMessage?.invoke("Blocked object $objName.")
+                            } else {
+                                val err = res.exceptionOrNull()
+                                onStatusMessage?.invoke("Block failed: ${err?.message ?: err?.javaClass?.simpleName}")
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        menu.addSeparator()
+
+        menu.add(JMenuItem(PcStrings.desktop("Edit Materials")).apply {
+            isEnabled = avail.canEditMaterials
+            toolTipText = if (avail.canEditMaterials) null else missingIdTip
+            addActionListener {
+                fullId?.let { id ->
+                    onEditMaterials?.invoke(id)
+                }
+            }
+        })
+        menu.addSeparator()
+        menu.add(JMenuItem(PcStrings.desktop("Edit")).apply {
+            addActionListener {
+                selectionModel.selectSingle(hit.localId)
+                onEditObject?.invoke(hit.localId)
+                onStatusMessage?.invoke("Editing $objName (#${hit.localId}).")
+            }
+        })
+        menu.add(JMenuItem(PcStrings.desktop("Buy…")).apply {
+            addActionListener {
+                selectionModel.selectSingle(hit.localId)
+                onBuyObject?.invoke(hit.localId, hit.fullId)
+            }
+        })
+        menu.add(JMenuItem(PcStrings.desktop("Duplicate")).apply {
+            addActionListener {
+                val ids = selectionModel.selectedLocalIds.takeIf { it.isNotEmpty() } ?: listOf(hit.localId)
+                scope.launch {
+                    val ok = runCatching { ids.forEach { session.duplicateObject(it) } }.isSuccess
+                    onStatusMessage?.invoke(
+                        if (ok) "Duplicated ${ids.size} object(s)." else "Duplicate failed — check parcel permissions.",
+                    )
+                }
+            }
+        })
+        menu.add(JMenuItem(PcStrings.desktop("Link")).apply {
+            isEnabled = selectionModel.selectedLocalIds.size >= 2
+            addActionListener {
+                val ids = selectionModel.selectedLocalIds
+                if (ids.size >= 2) {
+                    scope.launch {
+                        val ok = runCatching { session.linkObjects(ids) }.isSuccess
+                        onStatusMessage?.invoke(
+                            if (ok) "Linked ${ids.size} objects." else "Link failed.",
+                        )
+                    }
+                }
+            }
+        })
+        menu.add(JMenuItem(PcStrings.desktop("Delink")).apply {
+            addActionListener {
+                val ids = selectionModel.selectedLocalIds.takeIf { it.isNotEmpty() } ?: listOf(hit.localId)
+                scope.launch {
+                    val ok = runCatching { session.delinkObjects(ids) }.isSuccess
+                    onStatusMessage?.invoke(
+                        if (ok) "Delinked ${ids.size} object(s)." else "Delink failed.",
+                    )
+                }
+            }
+        })
+        menu.add(JMenuItem(PcStrings.desktop("Delete")).apply {
+            addActionListener {
+                val ids = selectionModel.selectedLocalIds.takeIf { it.isNotEmpty() } ?: listOf(hit.localId)
+                scope.launch {
+                    var count = 0
+                    for (id in ids) {
+                        if (runCatching { session.deleteObject(id) }.getOrDefault(false)) count++
+                    }
+                    selectionModel.clear()
+                    onStatusMessage?.invoke("Deleted $count object(s).")
+                }
             }
         })
         val hitFullId = hit.fullId
@@ -1987,6 +2421,64 @@ class View3DPanel(
             })
         }
         menu.show(canvas, x, y)
+    }
+
+    /** Handle an inventory item dragged onto the 3D viewport and rez it at the picked 3D coordinate. */
+    private fun handleInventoryDrop(payload: PcViewportRezDragPayload, dropX: Int, dropY: Int): Boolean {
+        if (!payload.isRezzableInWorld) {
+            onStatusMessage?.invoke("Cannot rez '${payload.name}' — only objects and meshes can be dragged into the scene.")
+            return false
+        }
+        val item = session.inventory.value.items.values
+            .asSequence()
+            .flatten()
+            .firstOrNull { it.id == payload.itemId }
+            ?: app.linkpoint.core.model.InventoryItem(
+                id = payload.itemId,
+                parentId = payload.parentId,
+                name = payload.name,
+                assetId = payload.assetId ?: Uuid.ZERO,
+                assetType = payload.assetType,
+                invType = payload.invType,
+                description = "",
+            )
+        val w = canvas.width
+        val h = canvas.height
+        val fallbackPos = if (w > 0 && h > 0) {
+            val ray = PcWorldPicker.screenPointToRay(
+                dropX.toFloat(),
+                dropY.toFloat(),
+                w,
+                h,
+                camera.viewMatrix(),
+                renderer.currentProjectionMatrix(w, h),
+            )
+            ray?.let {
+                Vec3(
+                    (it.origin.x + it.direction.x * 3.5f).coerceIn(1f, 255f),
+                    (it.origin.y + it.direction.y * 3.5f).coerceIn(1f, 255f),
+                    (it.origin.z + it.direction.z * 3.5f).coerceIn(0.5f, 4095f),
+                )
+            }
+        } else {
+            null
+        }
+        val launchRez: (Vec3?) -> Unit = { rezPos ->
+            scope.launch {
+                val ok = runCatching { session.rezInventoryItem(item, rezPos) }.isSuccess
+                onStatusMessage?.invoke(
+                    if (ok) "Rezzed '${item.name}' in world." else "Could not rez '${item.name}' — check parcel permissions.",
+                )
+            }
+        }
+        if (w > 0 && h > 0) {
+            pickAtCanvasPointAsync(dropX.toFloat(), dropY.toFloat()) { hit ->
+                launchRez(hit?.hitPoint ?: fallbackPos)
+            }
+        } else {
+            launchRez(fallbackPos)
+        }
+        return true
     }
 
     /** One HUD-scale tap (mirror cycle 347, W7): ±[PcHudControls.HUD_SCALE_STEP], clamped [0.4, 1.9]. */
@@ -2201,7 +2693,8 @@ class View3DPanel(
      */
     fun applyCameraState(state: CameraState) {
         rlvaGates?.let { gates ->
-            camera.applyDistanceLimits(gates.minCameraDistanceMeters(), gates.maxCameraDistanceMeters())
+            val snapshot = gates.renderSnapshot()
+            camera.applyDistanceLimits(snapshot.minCameraDistanceMeters, snapshot.maxCameraDistanceMeters)
         }
         camera.lookFrom(state.position, state.focus)
         renderer.fovRadians = state.fovRadians
@@ -2260,10 +2753,11 @@ class View3DPanel(
                     PcPointerOwner.NONE -> return
                     PcPointerOwner.WORLD_ALT_ORBIT -> {
                         lastX = e.x; lastY = e.y
-                        val hit = pickAtCanvasPoint(e.x.toFloat(), e.y.toFloat())
-                        if (hit != null) {
-                            camera.target = hit.hitPoint
-                            setPcCameraMode(PcCameraMode.FOCUS)
+                        pickAtCanvasPointAsync(e.x.toFloat(), e.y.toFloat()) { hit ->
+                            if (hit != null) {
+                                camera.target = hit.hitPoint
+                                setPcCameraMode(PcCameraMode.FOCUS)
+                            }
                         }
                     }
                     else -> {
@@ -2276,26 +2770,85 @@ class View3DPanel(
             }
 
             override fun mouseReleased(e: MouseEvent) {
-                pointerRouter.release()
+                val prevOwner = pointerRouter.release()
                 lastX = e.x; lastY = e.y
-                if (pointerRouter.lastReleaseWasRightTap) {
-                    val hit = pickAtCanvasPoint(e.x.toFloat(), e.y.toFloat())
-                    if (hit != null) {
-                        showWorldObjectContextMenu(hit, e.x, e.y)
-                    }
-                } else if (leftPressWasWorld && e.button == MouseEvent.BUTTON1 &&
-                    abs(e.x - leftPressX) <= 6 && abs(e.y - leftPressY) <= 6
-                ) {
+                val clickX = e.x
+                val clickY = e.y
+                val shiftDown = e.isShiftDown
+                val wasLeftMediaTap = leftPressWasWorld && e.button == MouseEvent.BUTTON1 &&
+                    abs(clickX - leftPressX) <= 6 && abs(clickY - leftPressY) <= 6
+                if (pointerRouter.lastReleaseWasTap && prevOwner == PcPointerOwner.WORLD_DRAG) {
                     leftPressWasWorld = false
-                    val hit = pickAtCanvasPoint(e.x.toFloat(), e.y.toFloat())
-                    val fullId = hit?.fullId
-                    if (fullId != null && hasSharedMedia?.invoke(fullId) == true) {
-                        onOpenSharedMedia?.invoke(fullId, 0)
+                    pickAtCanvasPointAsync(clickX.toFloat(), clickY.toFloat()) { hit ->
+                        if (hit != null) {
+                            val label = if (shiftDown) {
+                                selectionModel.toggleSelect(hit.localId)
+                                hit.fullId?.let { session.propertiesStore[it]?.name }?.takeIf { it.isNotBlank() }
+                                    ?: "Object #${hit.localId}"
+                            } else {
+                                selectPickedHit(hit).displayName()
+                            }
+                            scope.launch { runCatching { session.inspectObject(hit.localId) } }
+                            onStatusMessage?.invoke("Selected $label (#${hit.localId}).")
+                            val fullId = hit.fullId
+                            if (wasLeftMediaTap && fullId != null && hasSharedMedia?.invoke(fullId) == true) {
+                                onOpenSharedMedia?.invoke(fullId, 0)
+                            }
+                        } else if (!shiftDown) {
+                            selectionModel.clear()
+                        }
+                    }
+                } else if (pointerRouter.lastReleaseWasRightTap) {
+                    pickAtCanvasPointAsync(clickX.toFloat(), clickY.toFloat()) { hit ->
+                        if (hit != null && canvas.isShowing) {
+                            if (hit.localId !in selectionModel.selectedLocalIds) {
+                                selectPickedHit(hit)
+                            }
+                            showWorldObjectContextMenu(hit, clickX, clickY)
+                        }
+                    }
+                } else if (wasLeftMediaTap) {
+                    leftPressWasWorld = false
+                    pickAtCanvasPointAsync(clickX.toFloat(), clickY.toFloat()) { hit ->
+                        val fullId = hit?.fullId
+                        if (fullId != null && hasSharedMedia?.invoke(fullId) == true) {
+                            onOpenSharedMedia?.invoke(fullId, 0)
+                        }
                     }
                 }
                 leftPressWasWorld = false
             }
         })
+        transferHandler = PcViewportDropRezHandler(::handleInventoryDrop)
+        java.awt.dnd.DropTarget(
+            canvas,
+            java.awt.dnd.DnDConstants.ACTION_COPY,
+            object : java.awt.dnd.DropTargetAdapter() {
+                override fun drop(dtde: java.awt.dnd.DropTargetDropEvent) {
+                    val t = dtde.transferable
+                    val supported = t.isDataFlavorSupported(PcViewportRezDragPayload.FLAVOR) ||
+                        t.isDataFlavorSupported(java.awt.datatransfer.DataFlavor.stringFlavor)
+                    if (!supported) {
+                        dtde.rejectDrop()
+                        return
+                    }
+                    dtde.acceptDrop(java.awt.dnd.DnDConstants.ACTION_COPY)
+                    val payload = runCatching {
+                        when {
+                            t.isDataFlavorSupported(PcViewportRezDragPayload.FLAVOR) ->
+                                t.getTransferData(PcViewportRezDragPayload.FLAVOR) as? PcViewportRezDragPayload
+                            else ->
+                                (t.getTransferData(java.awt.datatransfer.DataFlavor.stringFlavor) as? String)
+                                    ?.let(PcViewportRezDragPayload::decode)
+                        }
+                    }.getOrNull()
+                    val pt = dtde.location
+                    val ok = payload != null && handleInventoryDrop(payload, pt.x, pt.y)
+                    dtde.dropComplete(ok)
+                }
+            },
+            true,
+        )
         canvas.addMouseMotionListener(object : MouseAdapter() {
             override fun mouseDragged(e: MouseEvent) {
                 val delta = pointerRouter.dragDelta(e.x, e.y)
@@ -2321,7 +2874,8 @@ class View3DPanel(
         })
         canvas.addMouseWheelListener { e: MouseWheelEvent ->
             rlvaGates?.let { gates ->
-                camera.applyDistanceLimits(gates.minCameraDistanceMeters(), gates.maxCameraDistanceMeters())
+                val snapshot = gates.renderSnapshot()
+                camera.applyDistanceLimits(snapshot.minCameraDistanceMeters, snapshot.maxCameraDistanceMeters)
             }
             camera.zoomBy(if (e.wheelRotation > 0) 1.12f else 1f / 1.12f)
             syncRlvaState()
@@ -2388,10 +2942,11 @@ class View3DPanel(
                     if (!centredOnAvatar) centreOnAvatar()
                     applyUnifiedInput(dt)
                     rlvaGates?.let { gates ->
-                        camera.applyDistanceLimits(gates.minCameraDistanceMeters(), gates.maxCameraDistanceMeters())
-                        val sphere = gates.visionSphereState()
+                        val snapshot = gates.renderSnapshot()
+                        camera.applyDistanceLimits(snapshot.minCameraDistanceMeters, snapshot.maxCameraDistanceMeters)
+                        val sphere = snapshot.visionSphere
                         val dist = camera.distance
-                        if (sphere.active || visionSphereOverlay.isVisible) {
+                        if (rlvaOverlayDispatchGate.shouldDispatch(sphere, dist, visionSphereOverlay.isVisible)) {
                             SwingUtilities.invokeLater { visionSphereOverlay.updateState(sphere, dist) }
                         }
                     }
@@ -2516,8 +3071,17 @@ class View3DPanel(
     /** True when the 3D canvas is running and currently showing on screen. */
     fun isViewportShowing(): Boolean = running && canvas.isDisplayable && canvas.isShowing
 
+    override fun removeNotify() {
+        pickCoordinator.cancelPending()
+        super.removeNotify()
+    }
+
     fun stop() {
         running = false
+        unsubscribeSelection?.invoke()
+        unsubscribeSelection = null
+        pickCoordinator.cancelPending()
+        rlvaOverlayDispatchGate.reset()
         resetPredictivePreloaderState()
         lastPreloadRegionHandle = null
         worldInput.worldActive = false
@@ -2542,8 +3106,9 @@ class View3DPanel(
                 runCatching { thread.join(1_000) }
             }
         }
-        // Release session mesh and sculpt CPU caches after the render loop
-        // exits (leaving AWT canvas disposal solely to removeNotify below).
+        // Release session mesh, sculpt, and predictive mip CPU caches after
+        // the render loop exits (leaving AWT canvas disposal solely to removeNotify below).
+        mipPrefetcher.clear()
         meshFetcher.clear()
         sculptGeometryWorker.clear()
         sculptFetcher.clear()
