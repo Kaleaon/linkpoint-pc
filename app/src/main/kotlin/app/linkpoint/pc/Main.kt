@@ -2703,6 +2703,11 @@ class SessionWindow(
     // Search / Profile / Area search tabs (U-25 / U-26 / U-51 shell wiring).
     private var searchPanel: SearchPanel? = null
     private var profilePanel: ProfilePanel? = null
+    private var recentPeopleTracker: RecentPeopleTracker? = null
+    private var recentPeoplePanel: RecentPeoplePanel? = null
+    private var calendarReminderScheduler: CalendarReminderScheduler? = null
+    private var calendarPanel: CalendarPanel? = null
+    private var calendarReminderTimer: javax.swing.Timer? = null
     private var areaSearchPanel: AreaSearchPanel? = null
     private var teleportNav: TeleportNavigationCoordinator? = null
     private var teleportPanel: PcTeleportPanel? = null
@@ -4015,8 +4020,121 @@ class SessionWindow(
                 ).isVisible = true
             },
             onTeleportPick = { detail -> navCoordinator.teleportToPick(detail) },
+            sessionIdProvider = { runCatching { Uuid.parse(loginResult.sessionId) }.getOrNull() },
+            onTeleportClassified = { detail ->
+                if (detail.simName.isBlank()) {
+                    TeleportResolution.Unavailable(PcStrings.desktop("This classified has no region destination."))
+                } else {
+                    val x = (detail.posGlobal.x % 256.0).toInt().coerceIn(0, 255)
+                    val y = (detail.posGlobal.y % 256.0).toInt().coerceIn(0, 255)
+                    val z = detail.posGlobal.z.toInt().coerceIn(0, 4096)
+                    val loc = TeleportLocation(detail.simName, x, y, z)
+                    if (navCoordinator.teleportTo(loc)) {
+                        TeleportResolution.Target(loc)
+                    } else {
+                        TeleportResolution.Unavailable(PcStrings.desktop("Not connected to Second Life."))
+                    }
+                }
+            },
         )
         profilePanel = profile
+        val activeUsername = AppConfig.load().username
+        val rpTracker = RecentPeopleTracker().also { tracker ->
+            tracker.restore(RecentPeopleStore.load(gridKey, activeUsername), selfId = session.selfId)
+        }
+        recentPeopleTracker = rpTracker
+        val recentPeople = RecentPeoplePanel(
+            tracker = rpTracker,
+            onViewProfile = { id ->
+                profile.showProfile(id)
+                selectSessionPanel("profile")
+            },
+            onStartIm = { id -> openConversation(id) },
+            onPayResident = { id, label ->
+                openPaymentDialog(PcPaymentTarget.Resident(id, label))
+            },
+            onShareWithResident = { id, label ->
+                PcInventoryShareDialog(
+                    owner = frame,
+                    shareSession = shareAdapter,
+                    preselectedRecipientId = id,
+                    preselectedRecipientLabel = label,
+                    onStatus = { msg -> statusLabel.text = msg },
+                ).isVisible = true
+            },
+            onClearPersisted = {
+                RecentPeopleStore.save(gridKey, activeUsername, emptyList())
+            },
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+        recentPeoplePanel = recentPeople
+
+        val reminderScheduler = CalendarReminderScheduler(
+            initialReminders = CalendarReminderStore.load(gridKey, activeUsername),
+        )
+        calendarReminderScheduler = reminderScheduler
+        val calendar = CalendarPanel(
+            scheduler = reminderScheduler,
+            gridKey = gridKey,
+            accountScope = accountSlug(gridKey, activeUsername),
+            currentLocationSlurlProvider = {
+                val r = session.region.value
+                val name = r?.name?.trim().orEmpty()
+                if (name.isEmpty()) {
+                    null
+                } else {
+                    val pos = r?.position
+                    val x = pos?.getOrNull(0)?.toInt()?.coerceIn(0, 255) ?: 128
+                    val y = pos?.getOrNull(1)?.toInt()?.coerceIn(0, 255) ?: 128
+                    val z = pos?.getOrNull(2)?.toInt()?.coerceIn(0, 4096) ?: 25
+                    "secondlife://${java.net.URLEncoder.encode(name, Charsets.UTF_8).replace("+", "%20")}/$x/$y/$z"
+                }
+            },
+            onPersist = { reminders ->
+                CalendarReminderStore.save(gridKey, activeUsername, reminders)
+            },
+            onTeleportReminder = { reminder ->
+                if (!CalendarReminderStore.isGridScopeMatch(reminder, gridKey)) {
+                    TeleportResolution.Unavailable(
+                        PcStrings.desktop("Blocked cross-grid teleport: reminder belongs to ${reminder.gridKey}."),
+                    )
+                } else {
+                    navCoordinator.teleportToInput(reminder.slurl)
+                }
+            },
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+        calendarPanel = calendar
+        calendarReminderTimer?.stop()
+        calendarReminderTimer = javax.swing.Timer(15_000) {
+            val due = reminderScheduler.pollDue(System.currentTimeMillis(), gridKey)
+            if (due.isNotEmpty()) {
+                CalendarReminderStore.save(gridKey, activeUsername, reminderScheduler.list())
+                calendar.refreshReminders()
+                val dispatches = due.map { r ->
+                    PcAlertDispatch(
+                        event = PcAlertEvent(
+                            category = PcAlertCategory.EVENT_REMINDER,
+                            title = PcStrings.desktop("Event reminder: ${r.title}"),
+                            body = if (r.slurl.isNotBlank()) {
+                                PcStrings.desktop("Starts in ${r.leadMinutes} min — click to teleport (${r.slurl})")
+                            } else {
+                                PcStrings.desktop("Starts in ${r.leadMinutes} min")
+                            },
+                            target = PcAlertTarget.CalendarReminder(r.id, r.title, r.slurl, r.gridKey),
+                            timestampMs = System.currentTimeMillis(),
+                        ),
+                        showToast = true,
+                        playChime = alertPrefs.soundsEnabled,
+                        flashTaskbar = alertPrefs.taskbarFlashEnabled,
+                    )
+                }
+                dispatchAlertDispatches(dispatches)
+            }
+        }.apply {
+            isRepeats = true
+            start()
+        }
         val search = SearchPanel(
             session,
             { msg -> statusLabel.text = msg },
@@ -5940,6 +6058,12 @@ class SessionWindow(
                 unifiedAoPanel?.selectEngine(PcAoEngineMode.CLIENT_SIDE)
                 "animation_override"
             } else panelId
+            if (resolvedId == "profile") {
+                val self = session.selfId
+                if (self != null && profilePanel?.loadedAvatarId() == null) {
+                    profilePanel?.showProfile(self)
+                }
+            }
             val docked = dockedWindow
             if (docked != null) {
                 docked.raisePanel(resolvedId)
@@ -6021,6 +6145,8 @@ class SessionWindow(
                 "inventory" to { inventoryGated },
                 "search" to { search },
                 "profile" to { profile },
+                "recent_people" to { recentPeople },
+                "calendar" to { calendar },
                 "area_search" to { areaSearch },
                 "blacklist" to { assetBlacklist },
                 "animation_override" to { unifiedAo },
@@ -6099,6 +6225,7 @@ class SessionWindow(
                 "camera" to cameraPanel,
                 "snapshot" to snapshot,
                 "photo_tools" to photoTools,
+                "calendar" to calendar,
                 "chat" to localTab,
                 "chat.im" to imTab,
                 "chat_logs" to chatLogs,
@@ -6108,6 +6235,7 @@ class SessionWindow(
                 "friends" to friendsTab,
                 "groups" to groupsTab,
                 "profile" to profile,
+                "recent_people" to recentPeople,
                 "mute_list" to muteTab,
                 "transactions" to transactionsTab,
                 "inventory" to inventoryGated,
@@ -7322,6 +7450,8 @@ class SessionWindow(
         updateController.statusListener = null
         disconnectDialogGate.markUserInitiatedLogout()
         minimapTimer?.stop()
+        calendarReminderTimer?.stop()
+        calendarReminderTimer = null
         gameControlBridge?.stop()
         // O2: floating dialogs die with the frame; flush any pending
         // debounced layout save before tearing down the session window.
@@ -7366,6 +7496,13 @@ class SessionWindow(
         // re-serves them on the next pass.
         runCatching {
             val account = AppConfig.load()
+            recentPeopleTracker?.let { tracker ->
+                RecentPeopleStore.save(account.gridKey, account.username, tracker.snapshot())
+                tracker.clear()
+            }
+            calendarReminderScheduler?.let { sched ->
+                CalendarReminderStore.save(account.gridKey, account.username, sched.list())
+            }
             ChatHistoryArchiveStore.saveAll(session, loginResult.fullName, account.gridKey, account.username)
             PcOfflineLandmarkStore().saveFromSession(
                 gridKey = account.gridKey,
@@ -7821,6 +7958,16 @@ class SessionWindow(
                     pcPresenceHost?.noteChatEntries(entries)
                     // U-55: a fresh IM entry pulses the gamepad rumble.
                     gameControlBridge?.noteChatEntries(entries)
+                    // Recent People tracker: derive local chat & IM encounters with zero extra packets.
+                    if (recentPeopleTracker?.onChatSnapshot(
+                            chatEntries = entries,
+                            selfId = session.selfId,
+                            regionName = session.region.value?.name,
+                            nameResolver = { uid -> session.nameOf(uid) },
+                        ) == true
+                    ) {
+                        recentPeoplePanel?.refresh()
+                    }
                     val snapshot = session.chat.value
                     val groupIds = currentGroupIds()
                     val knownGroupIds = knownGroupIdsForAlerts(groupIds)
@@ -7896,6 +8043,16 @@ class SessionWindow(
                 SwingUtilities.invokeLater {
                     rebuildNearby(nearby)
                     minimapPanel?.updateNearby(nearby, session.selfId)
+                    if (recentPeopleTracker?.onNearbySnapshot(
+                            nearby = nearby,
+                            selfId = session.selfId,
+                            regionName = session.region.value?.name,
+                            nowMs = System.currentTimeMillis(),
+                            nameResolver = { uid -> session.nameOf(uid) },
+                        ) == true
+                    ) {
+                        recentPeoplePanel?.refresh()
+                    }
                     refreshConversationTitles()
                 }
             }
@@ -8198,6 +8355,19 @@ class SessionWindow(
             is PcAlertTarget.Group -> openGroupConversation(target.groupId)
             is PcAlertTarget.Offer -> focusOffer(target.offerId)
             is PcAlertTarget.Friend -> focusFriend(target.friendId)
+            is PcAlertTarget.CalendarReminder -> {
+                selectSessionPanel("calendar")
+                if (!target.gridKey.equals(gridKey, ignoreCase = true)) {
+                    statusLabel.text = PcStrings.desktop("Blocked cross-grid teleport: reminder belongs to ${target.gridKey}.")
+                } else if (target.slurl.isNotBlank()) {
+                    val nav = teleportNav
+                    if (nav != null) {
+                        applyTeleportResolution(nav.teleportToInput(target.slurl), statusLabel) { msg ->
+                            statusLabel.text = msg
+                        }
+                    }
+                }
+            }
         }
     }
 
