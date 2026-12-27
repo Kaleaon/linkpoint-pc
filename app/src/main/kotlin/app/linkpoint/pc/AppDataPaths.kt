@@ -62,6 +62,9 @@ object AppDataPaths {
     private var overrideDataDir: File? = null
 
     @Volatile
+    private var overrideInstallDir: File? = null
+
+    @Volatile
     private var configuredResolution: Resolution? = null
 
     /** Parse startup CLI flags (`--os-profile`, `--portable`) and cache startup resolution. Never throws. */
@@ -73,10 +76,68 @@ object AppDataPaths {
         }
     }
 
-    /** The application install root (binaries, updater scripts, rollback backup). */
-    fun installDir(): File = runCatching {
-        File(System.getProperty("user.dir")?.takeIf { it.isNotBlank() } ?: ".")
+    /**
+     * Pure install-root resolver for production and deterministic tests.
+     *
+     * Priority order:
+     * 1. Explicit test override ([overrideDir])
+     * 2. `jpackage.app-path` system property
+     * 3. `ProcessHandle.current().info().command()` when it points to `LinkpointPC.exe`
+     * 4. `ProtectionDomain.codeSource.location`
+     * 5. `user.dir` final fallback
+     *
+     * Resolved directories pointing to an `app/` subdirectory (such as jpackage's
+     * `app/linkpoint-pc.jar`) are normalized to their parent install root. Never throws.
+     */
+    fun resolveInstallDir(
+        overrideDir: File? = overrideInstallDir,
+        jpackageAppPath: String? = runCatching { System.getProperty("jpackage.app-path") }.getOrNull(),
+        processCommand: String? = runCatching { ProcessHandle.current().info().command().orElse(null) }.getOrNull(),
+        codeSourceLocation: File? = runCatching {
+            AppDataPaths::class.java.protectionDomain?.codeSource?.location?.toURI()?.let(::File)
+        }.getOrNull(),
+        userDir: String? = runCatching { System.getProperty("user.dir") }.getOrNull(),
+    ): File = runCatching {
+        if (overrideDir != null) return overrideDir
+        resolveFromJpackagePath(jpackageAppPath)?.let { return it }
+        resolveFromProcessCommand(processCommand)?.let { return it }
+        resolveFromCodeSource(codeSourceLocation)?.let { return it }
+        val fallback = userDir?.trim()?.takeIf { it.isNotEmpty() } ?: "."
+        File(fallback)
     }.getOrElse { File(".") }
+
+    /** The application install root (binaries, updater scripts, rollback backup). Never throws. */
+    fun installDir(): File = resolveInstallDir()
+
+    private fun resolveFromJpackagePath(rawPath: String?): File? {
+        val trimmed = rawPath?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val file = File(trimmed)
+        val dir = if (file.isDirectory) file else file.parentFile ?: return null
+        return normalizeInstallRoot(dir)
+    }
+
+    private fun resolveFromProcessCommand(rawCommand: String?): File? {
+        val trimmed = rawCommand?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val leafName = trimmed.substringAfterLast('/').substringAfterLast('\\')
+        if (!leafName.equals("LinkpointPC.exe", ignoreCase = true)) return null
+        val parent = File(trimmed).parentFile ?: return null
+        return normalizeInstallRoot(parent)
+    }
+
+    private fun resolveFromCodeSource(location: File?): File? {
+        if (location == null) return null
+        val dir = if (location.isDirectory) location else location.parentFile ?: return null
+        return normalizeInstallRoot(dir)
+    }
+
+    private fun normalizeInstallRoot(dir: File): File {
+        val parent = dir.parentFile
+        return if (dir.name.equals("app", ignoreCase = true) && parent != null) {
+            parent
+        } else {
+            dir
+        }
+    }
 
     /** True when explicit OS-profile storage was requested via CLI, system property, or environment. */
     fun isOsProfileRequested(
@@ -271,6 +332,17 @@ object AppDataPaths {
         }
     }
 
+    /** Temporarily override [installDir] for tests, restoring the previous value afterwards. */
+    fun <T> withInstallDirOverride(dir: File?, block: () -> T): T {
+        val prevDir = overrideInstallDir
+        overrideInstallDir = dir
+        return try {
+            block()
+        } finally {
+            overrideInstallDir = prevDir
+        }
+    }
+
     private fun isTruthy(raw: String?): Boolean {
         val v = raw?.trim()?.lowercase() ?: return false
         return v == "1" || v == "true" || v == "yes" || v == "on"
@@ -308,6 +380,7 @@ object AppDataPaths {
  */
 object AppDataMigration {
     const val MIGRATION_MARKER_NAME: String = ".linkpoint-migrated-v1"
+    const val MIGRATION_V2_MARKER_NAME: String = ".linkpoint-migrated-v2"
 
     enum class Status {
         SKIPPED_SAME_DIR,
@@ -340,6 +413,11 @@ object AppDataMigration {
         "mfa-tokens.dat",
     )
 
+    private val V2_PREFIXED_USER_STATE_FILES: List<Pair<String, String>> = listOf(
+        "teleport-history-" to ".txt",
+        "teleport-favorites-" to ".txt",
+    )
+
     private val PREFIXED_USER_STATE_FILES: List<Pair<String, String>> = listOf(
         "controller-" to ".xml",
         "accessibility-" to ".txt",
@@ -361,6 +439,11 @@ object AppDataMigration {
         "gestures-active-" to ".txt",
         "gesture-" to ".gesture",
         "shape-" to ".wearable",
+    ) + V2_PREFIXED_USER_STATE_FILES
+
+    private val V2_EXACT_USER_STATE_DIRS: Set<String> = setOf(
+        "offline_cache",
+        "notifications",
     )
 
     private val EXACT_USER_STATE_DIRS: Set<String> = setOf(
@@ -368,7 +451,7 @@ object AppDataMigration {
         "chat_logs",
         "transaction_logs",
         "cache",
-    )
+    ) + V2_EXACT_USER_STATE_DIRS
 
     private val PREFIXED_USER_STATE_DIRS: List<String> = listOf(
         "chat-history-",
@@ -392,7 +475,20 @@ object AppDataMigration {
         "portable.txt",
         "linkpoint-portable.marker",
         MIGRATION_MARKER_NAME,
+        MIGRATION_V2_MARKER_NAME,
     )
+
+    /** True if [name] at the legacy install root belongs to the incremental v2 migration pass. */
+    fun isV2LegacyUserStateEntry(name: String, isDirectory: Boolean): Boolean {
+        val lower = name.lowercase()
+        if (lower in EXCLUDED_ROOT_NAMES) return false
+        if (isDirectory) {
+            return lower in V2_EXACT_USER_STATE_DIRS
+        }
+        return V2_PREFIXED_USER_STATE_FILES.any { (prefix, suffix) ->
+            lower.startsWith(prefix) && lower.endsWith(suffix)
+        }
+    }
 
     /** True if [name] is one of Linkpoint PC's persistent user-state stores. */
     fun isLegacyUserStateEntry(
@@ -445,11 +541,20 @@ object AppDataMigration {
         }
 
         val markerFile = File(targetDir, MIGRATION_MARKER_NAME)
-        if (markerFile.isFile) {
+        val v2MarkerFile = File(targetDir, MIGRATION_V2_MARKER_NAME)
+        val v1Done = markerFile.isFile
+        val v2Done = v2MarkerFile.isFile
+        if (v1Done && v2Done) {
             return Result(Status.ALREADY_MIGRATED)
         }
 
-        val legacyEntries = listUserStateEntries(legacyDir)
+        val legacyEntries = if (v1Done) {
+            runCatching { legacyDir.listFiles()?.toList() }.getOrNull().orEmpty()
+                .filter { entry -> isV2LegacyUserStateEntry(entry.name, entry.isDirectory) }
+                .sortedBy { it.name }
+        } else {
+            listUserStateEntries(legacyDir)
+        }
         var migrated = 0
         var skippedExisting = 0
         var failed = 0
@@ -461,7 +566,7 @@ object AppDataMigration {
             migrated += stats.migratedCount
             skippedExisting += stats.skippedExistingCount
             failed += stats.failedCount
-        } else if (osProfileDir != null && osProfileDir.isDirectory) {
+        } else if (!v1Done && osProfileDir != null && osProfileDir.isDirectory) {
             val osCanonical = runCatching { osProfileDir.canonicalFile }.getOrElse { osProfileDir.absoluteFile }
             if (osCanonical != targetCanonical && osCanonical != legacyCanonical && !hasUserStateEntries(targetDir)) {
                 val osEntries = listUserStateEntries(osProfileDir)
@@ -485,22 +590,42 @@ object AppDataMigration {
             )
         }
 
-        val markerText = buildString {
-            appendLine("# linkpoint-data-migration v2")
-            appendLine("source_kind=$sourceKind")
-            appendLine("migrated=$migrated")
-            appendLine("skipped_existing=$skippedExisting")
+        if (!v1Done) {
+            val markerText = buildString {
+                appendLine("# linkpoint-data-migration v1")
+                appendLine("source_kind=$sourceKind")
+                appendLine("migrated=$migrated")
+                appendLine("skipped_existing=$skippedExisting")
+            }
+            if (!AtomicFiles.writeText(markerFile, markerText)) {
+                return Result(
+                    status = Status.PARTIAL_FAILURE,
+                    migratedCount = migrated,
+                    skippedExistingCount = skippedExisting,
+                    failedCount = 1,
+                    sourceKind = sourceKind,
+                )
+            }
         }
-        val markerWritten = AtomicFiles.writeText(markerFile, markerText)
-        if (!markerWritten) {
-            return Result(
-                status = Status.PARTIAL_FAILURE,
-                migratedCount = migrated,
-                skippedExistingCount = skippedExisting,
-                failedCount = 1,
-                sourceKind = sourceKind,
-            )
+
+        if (!v2Done) {
+            val v2MarkerText = buildString {
+                appendLine("# linkpoint-data-migration v2")
+                appendLine("source_kind=$sourceKind")
+                appendLine("migrated=$migrated")
+                appendLine("skipped_existing=$skippedExisting")
+            }
+            if (!AtomicFiles.writeText(v2MarkerFile, v2MarkerText)) {
+                return Result(
+                    status = Status.PARTIAL_FAILURE,
+                    migratedCount = migrated,
+                    skippedExistingCount = skippedExisting,
+                    failedCount = 1,
+                    sourceKind = sourceKind,
+                )
+            }
         }
+
         Result(
             status = Status.MIGRATED,
             migratedCount = migrated,

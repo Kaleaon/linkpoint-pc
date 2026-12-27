@@ -29,7 +29,7 @@ DEFAULT_WORKFLOWS_DIR = ROOT / ".github" / "workflows"
 # legitimately require persisted git credentials for pushing commits.
 ALLOWLIST_PERSIST_CREDENTIALS: frozenset[tuple[str, str, str]] = frozenset(
     {
-        ("build-release.yml", "build", "Check out linkpoint-pc"),
+        ("build-release.yml", "publish", "Check out linkpoint-pc (main)"),
     }
 )
 
