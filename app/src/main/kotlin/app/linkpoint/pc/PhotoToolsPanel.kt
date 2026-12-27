@@ -218,6 +218,8 @@ class PhotoToolsPanel(
     private val gridKey: String,
     private val username: String,
     private val canSetEnvironment: () -> Boolean = { true },
+    private val onOpenMyEnvironments: () -> Unit = {},
+    private val onOpenEepStudio: () -> Unit = {},
     private val onStatus: (String) -> Unit = {},
 ) : JPanel(BorderLayout()) {
 
@@ -249,11 +251,45 @@ class PhotoToolsPanel(
     private val cascade0Field = PcAccessibleControls.accessibleTextField("Cascade splits, Cascade 1", columns = 6)
     private val cascade1Field = PcAccessibleControls.accessibleTextField("Cascade splits, Cascade 2", columns = 6)
     private val cascade2Field = PcAccessibleControls.accessibleTextField("Cascade splits, Cascade 3", columns = 6)
+    private val myEnvironmentsButton = JButton(PcStrings.desktop("My Environments")).apply {
+        name = "photo_tools_my_environments"
+    }
+    private val eepStudioButton = JButton(PcStrings.desktop("EEP Studio")).apply {
+        name = "photo_tools_eep_studio"
+    }
+    private val envLockedLabel = PcTheme.styleSecondaryLabel(
+        JLabel(PcStrings.desktop(PcRlvaUiGates.ENV_LOCKED_MESSAGE)),
+    ).apply {
+        name = "photo_tools_rlva_env_locked"
+        isVisible = false
+    }
     private val applyButton = JButton(PcStrings.desktop("Apply + save"))
     private val refreshButton = JButton(PcStrings.shell("commerce_linden_payment_modal_refresh"))
     private val statusLabel = JLabel(PcStrings.desktop("Live in 3D view & snapshots (OpenGL 3.0+): Depth of Field, Lens Flare, Vignette, Black & White. Stored only (not rendered in bridge): Motion Blur, Shadow Distance / cascade splits."))
 
     init {
+        val envBar = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("Environment:")))
+            add(myEnvironmentsButton)
+            add(eepStudioButton)
+            add(envLockedLabel)
+        }
+        add(envBar, BorderLayout.NORTH)
+        myEnvironmentsButton.addActionListener {
+            if (!canSetEnvironment()) {
+                onStatus(PcRlvaUiGates.ENV_LOCKED_MESSAGE)
+            } else {
+                onOpenMyEnvironments()
+            }
+        }
+        eepStudioButton.addActionListener {
+            if (!canSetEnvironment()) {
+                onStatus(PcRlvaUiGates.ENV_LOCKED_MESSAGE)
+            } else {
+                onOpenEepStudio()
+            }
+        }
+
         val body = JPanel(FlowLayout(FlowLayout.LEFT))
         body.add(dofBox)
         body.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Focus distance m:"), focusField))
@@ -451,6 +487,12 @@ class PhotoToolsPanel(
             setText(cascade0Field, splits?.getOrNull(0))
             setText(cascade1Field, splits?.getOrNull(1))
             setText(cascade2Field, splits?.getOrNull(2))
+            val envAllowed = canSetEnvironment()
+            myEnvironmentsButton.isEnabled = envAllowed
+            eepStudioButton.isEnabled = envAllowed
+            envLockedLabel.isVisible = !envAllowed
+            myEnvironmentsButton.toolTipText = if (!envAllowed) PcRlvaUiGates.ENV_LOCKED_MESSAGE else null
+            eepStudioButton.toolTipText = if (!envAllowed) PcRlvaUiGates.ENV_LOCKED_MESSAGE else null
         }
     }
 }

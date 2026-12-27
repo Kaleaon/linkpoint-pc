@@ -15,18 +15,17 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import javax.swing.BorderFactory
 import javax.swing.DefaultListCellRenderer
 import javax.swing.DefaultListModel
 import javax.swing.JButton
-import javax.swing.JComboBox
 import javax.swing.JFileChooser
 import javax.swing.JLabel
 import javax.swing.JList
 import javax.swing.JOptionPane
 import javax.swing.JPanel
 import javax.swing.JScrollPane
-import javax.swing.JSpinner
 import javax.swing.JSplitPane
 import javax.swing.JTextArea
 import javax.swing.ListSelectionModel
@@ -382,7 +381,7 @@ class CalendarPanel(
         // Default date/time to next upcoming hour in SLT.
         val nextHour = LocalDateTime.now(CalendarTimeZoneMode.SLT.zoneId()).plusHours(1).withMinute(0).withSecond(0)
         dateField.text = nextHour.toLocalDate().toString()
-        timeField.text = String.format("%02d:%02d", nextHour.hour, nextHour.minute)
+        timeField.text = String.format(Locale.ROOT, "%02d:%02d", nextHour.hour, nextHour.minute)
 
         val form = JPanel(GridBagLayout())
         form.border = BorderFactory.createTitledBorder(PcStrings.desktop("Manual Event Invite & Reminder"))
