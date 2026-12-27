@@ -10123,7 +10123,7 @@ object SelfTest {
                         requestProfile = {
                             recordOverlap()
                             try {
-                                kotlinx.coroutines.delay(100)
+                                kotlinx.coroutines.delay(150)
                                 profFull
                             } finally {
                                 active.decrementAndGet()
@@ -10132,7 +10132,7 @@ object SelfTest {
                         requestPicks = {
                             recordOverlap()
                             try {
-                                kotlinx.coroutines.delay(100)
+                                kotlinx.coroutines.delay(150)
                                 listOf(pick)
                             } finally {
                                 active.decrementAndGet()
@@ -10141,7 +10141,7 @@ object SelfTest {
                         requestNotes = {
                             recordOverlap()
                             try {
-                                kotlinx.coroutines.delay(100)
+                                kotlinx.coroutines.delay(150)
                                 "met at the fair"
                             } finally {
                                 active.decrementAndGet()
@@ -11317,6 +11317,7 @@ object SelfTest {
                 !LANGUAGE_HONEST_LINE.contains("stays in English"))
         runI18nCatalogAndLiveBindingChecks()
         runGridSearchAndPlacesHubChecks()
+        runAvatarHealthChecks()
         runPcAisClipboardLinksThumbnailsChecks()
         runAssetCacheWiringSelftests()
         runRenderOptimizationChecks()
@@ -19753,9 +19754,9 @@ object SelfTest {
             .endMap().bytes()
         return header + high + low
     }
-    fun lodHttp(asset: ByteArray, gets: IntArray, status: Int = 200): Http = object : Http {
+    fun lodHttp(asset: ByteArray, gets: java.util.concurrent.atomic.AtomicInteger, status: Int = 200): Http = object : Http {
         override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
-            if (url.contains("mesh_id=")) { synchronized(gets) { gets[0]++ }; return HttpResponse(status, asset) }
+            if (url.contains("mesh_id=")) { gets.incrementAndGet(); return HttpResponse(status, asset) }
             return HttpResponse(404, ByteArray(0))
         }
         override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
@@ -19763,31 +19764,31 @@ object SelfTest {
     }
     val lodId = Uuid(0L, 42L)
     run {
-        val gets = intArrayOf(0)
+        val gets = java.util.concurrent.atomic.AtomicInteger(0)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             val f = MeshLodFetcher(lodHttp(lodTwoLodAsset(), gets), scope, { "http://sim.test/GetMesh2" })
             val d = kotlinx.coroutines.runBlocking { f.request(lodId)!!.await().getOrThrow() }
             check("lod fetcher: request decodes highest by default, one download",
                 d.lod == "high_lod" && d.faces.single().indices.size / 3 == 2 &&
-                    f.peek(lodId) === d && gets[0] == 1)
+                    f.peek(lodId) === d && gets.get() == 1)
             val immediateLow = f.peek(lodId, "lowest_lod")
             check("lod fetcher: peek on uncached LOD of downloaded asset returns null without blocking",
-                immediateLow == null && gets[0] == 1)
+                immediateLow == null && gets.get() == 1)
             val low = kotlinx.coroutines.runBlocking { f.request(lodId, "lowest_lod")!!.await().getOrThrow() }
             check("lod fetcher: request decodes the requested LOD asynchronously from the same download",
                 low.lod == "lowest_lod" &&
                     low.faces.single().indices.size / 3 == 1 &&
-                    f.peek(lodId, "lowest_lod") === low && gets[0] == 1)
+                    f.peek(lodId, "lowest_lod") === low && gets.get() == 1)
             val fallback = kotlinx.coroutines.runBlocking { f.request(lodId, "medium_lod")!!.await().getOrThrow() }
             check("lod fetcher: a missing LOD falls back to the highest available",
-                fallback.lod == "high_lod" && f.peek(lodId, "medium_lod") === fallback && gets[0] == 1)
+                fallback.lod == "high_lod" && f.peek(lodId, "medium_lod") === fallback && gets.get() == 1)
         } finally { scope.cancel() }
     }
     run {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            val f = MeshLodFetcher(lodHttp(lodTwoLodAsset(), intArrayOf(0)), scope, { "http://sim.test/GetMesh2" })
+            val f = MeshLodFetcher(lodHttp(lodTwoLodAsset(), java.util.concurrent.atomic.AtomicInteger(0)), scope, { "http://sim.test/GetMesh2" })
             check("lod fetcher: peek before any request is null",
                 f.peek(lodId) == null && f.peek(lodId, "lowest_lod") == null)
         } finally { scope.cancel() }
@@ -19795,7 +19796,7 @@ object SelfTest {
     run {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            val f = MeshLodFetcher(lodHttp(ByteArray(0), intArrayOf(0), 404), scope, { "http://sim.test/GetMesh2" })
+            val f = MeshLodFetcher(lodHttp(ByteArray(0), java.util.concurrent.atomic.AtomicInteger(0), 404), scope, { "http://sim.test/GetMesh2" })
             val failed = kotlinx.coroutines.runBlocking { f.request(lodId)!!.await().isFailure }
             check("lod fetcher: failed download reports failure",
                 failed && f.peek(lodId) == null && f.failure(lodId) != null)
@@ -19807,7 +19808,7 @@ object SelfTest {
         val transitions = 1000
         val asset = lodTwoLodAsset()
         val ids = Array(transitions) { i -> Uuid(1L, i.toLong() + 1L) }
-        val gets = intArrayOf(0)
+        val gets = java.util.concurrent.atomic.AtomicInteger(0)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             val f = MeshLodFetcher(lodHttp(asset, gets), scope, { "http://sim.test/GetMesh2" })
@@ -19845,7 +19846,7 @@ object SelfTest {
                 syncDecoded == transitions &&
                     asyncImmediateHits == 0 &&
                     asyncDecoded == transitions &&
-                    gets[0] == transitions)
+                    gets.get() == transitions)
         } finally { scope.cancel() }
     }
     runBoundedGeometryCacheChecks()
@@ -20356,9 +20357,9 @@ object SelfTest {
     }
 
     /** A recording stub Http for the bug-report checks: answers [status] to every POST and keeps the bodies. */
-    private class StubBugReportHttp(var status: Int = 200) : Http {
-        val posts = ArrayList<Pair<String, ByteArray>>()
-        var throwOnPost: Boolean = false
+    private class StubBugReportHttp(@Volatile var status: Int = 200) : Http {
+        val posts: MutableList<Pair<String, ByteArray>> = java.util.concurrent.CopyOnWriteArrayList()
+        @Volatile var throwOnPost: Boolean = false
 
         override suspend fun get(
             url: String, headers: Map<String, String>, timeoutMs: Int,
@@ -25435,7 +25436,7 @@ object SelfTest {
                     "3010", "3020", "3030", "3040",
                     "4020", "4030", "5010", "5020", "5030", "5040",
                 )
-                model.REGISTRY.size == 42 &&
+                model.REGISTRY.size == 43 &&
                     model.REGISTRY.filter { it.code != null }
                         .map { it.code!! }.sorted() == codes.sorted() &&
                     model.REGISTRY.filter { it.bridgeExtra }.all { it.code == null } &&
@@ -26657,6 +26658,7 @@ object SelfTest {
                 val tmp = java.nio.file.Files.createTempFile("linkpoint-layout-debounce-", ".properties").toFile()
                 val saveCount = java.util.concurrent.atomic.AtomicInteger(0)
                 val saver = PcDockedLayoutSaver(
+                    debounceMs = 60_000L,
                     save = { st ->
                         saveCount.incrementAndGet()
                         PcDockedSessionWindow.saveLayoutState(st, tmp)
@@ -26939,11 +26941,11 @@ object SelfTest {
                 noticesPanelLines(listOf("Group A — Hello")).let {
                     it.first() == "NOTICES · 2040" && it.any { s -> s.contains("Hello") }
                 })
-        o4("registry resolution: asset_upload/chat_logs/ao_client/quick_prefs/snapshot/body_shape/animation_explorer/gestures/recent_people/calendar are registered (42 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
+        o4("registry resolution: asset_upload/chat_logs/ao_client/quick_prefs/snapshot/body_shape/animation_explorer/gestures/avatar_health/recent_people/calendar are registered (43 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
             run {
                 val m = app.linkpoint.pc.layout.LpLayoutModel
-                m.REGISTRY.size == 42 && m.def("asset_upload") != null &&
-                    listOf("chat_logs", "ao_client", "quick_prefs", "snapshot", "body_shape", "animation_explorer", "gestures", "recent_people", "calendar").all { id ->
+                m.REGISTRY.size == 43 && m.def("asset_upload") != null &&
+                    listOf("chat_logs", "ao_client", "quick_prefs", "snapshot", "body_shape", "animation_explorer", "gestures", "avatar_health", "recent_people", "calendar").all { id ->
                         val d = m.def(id)
                         d != null && d.bridgeExtra && d.code == null &&
                             d.defaultSlot == app.linkpoint.pc.layout.LpDockSlot.FLOATING &&
@@ -32263,10 +32265,11 @@ object SelfTest {
             "parcel", "outfits", "offline_grid", "grid_console",
         )
         sc("shared panel catalog completeness, AO placement under Avatar, and viewer-mode gating",
-            allCatalog.size == 43 &&
+            allCatalog.size == 44 &&
                 allCatalog.map { it.id }.distinct().size == allCatalog.size &&
                 LpLayoutModel.catalogEntry("animation_override")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("ao_client")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                LpLayoutModel.catalogEntry("avatar_health")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("body_shape")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("animation_explorer")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("gestures")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
@@ -32275,10 +32278,10 @@ object SelfTest {
                 LpLayoutModel.catalogEntry("chat_logs")?.category == app.linkpoint.pc.layout.LpPanelCategory.COMMUNICATION &&
                 LpLayoutModel.catalogEntry("snapshot")?.category == app.linkpoint.pc.layout.LpPanelCategory.WORLD &&
                 o4Ids.all { LpLayoutModel.catalogEntry(it) != null } &&
-                extCatalog.size == 43 &&
-                listOf("chat.im", "friends", "groups", "snapshot", "recent_people", "calendar").all { id -> simplifiedCatalog.any { it.id == id } } &&
+                extCatalog.size == 44 &&
+                listOf("chat.im", "friends", "groups", "snapshot", "avatar_health", "recent_people", "calendar").all { id -> simplifiedCatalog.any { it.id == id } } &&
                 simplifiedCatalog.none { it.id in SIMPLIFIED_HIDDEN_PANEL_IDS } &&
-                simplifiedCatalog.size == 43 - SIMPLIFIED_HIDDEN_PANEL_IDS.size)
+                simplifiedCatalog.size == 44 - SIMPLIFIED_HIDDEN_PANEL_IDS.size)
 
         // S-2: PcCategorizedTabs enforces SCROLL_TAB_LAYOUT on outer tabs and all 6 sub-panes,
         // and selects panels/categories cleanly.
@@ -32301,7 +32304,7 @@ object SelfTest {
                     }
                 val selectedAo = catTabs.selectPanel("ao_client") &&
                     outer.getTitleAt(outer.selectedIndex) == "Avatar"
-                outerScroll && sixCats && allSubScroll && selectedTp && selectedAo && catTabs.panelCount() == 43
+                outerScroll && sixCats && allSubScroll && selectedTp && selectedAo && catTabs.panelCount() == 44
             })
 
         // S-3: Docked window supports Chat Logs (open/dock/float/close), SCROLL_TAB_LAYOUT on
@@ -38620,6 +38623,284 @@ object SelfTest {
         check("places: Set Home button disables and coordinator refuses setHome when disconnected",
             !placesPanel.setHomeButtonForTest.isEnabled && !navCoord.setHome())
         placesPanel.stop()
+    }
+
+    /**
+     * Dockable Avatar Health panel, coordinator workflows, LLSD script resource
+     * parsing, offline degradation, and menu / command palette / Outfits shortcuts.
+     */
+    private fun runAvatarHealthChecks() {
+        // 1. Panel registration under AVATAR for both Basic and Extended modes, docked & floating
+        val def = app.linkpoint.pc.layout.LpLayoutModel.def("avatar_health")
+        val catEntry = app.linkpoint.pc.layout.LpLayoutModel.catalogEntry("avatar_health")
+        check(
+            "avatar_health: registered under AVATAR in Basic and Extended modes with docked & floating slots",
+            def != null &&
+                def.canFloat &&
+                app.linkpoint.pc.layout.LpDockSlot.LEFT in def.allowedSlots &&
+                app.linkpoint.pc.layout.LpDockSlot.RIGHT in def.allowedSlots &&
+                app.linkpoint.pc.layout.LpDockSlot.FLOATING in def.allowedSlots &&
+                catEntry != null &&
+                catEntry.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                catEntry.isVisibleInMode(extendedMode = false) &&
+                catEntry.isVisibleInMode(extendedMode = true) &&
+                PcMoreHubRouting.tabTitleFor("avatar_health") == "Avatar Health",
+        )
+
+        // 2. AttachmentResources LLSD parser (valid payload + empty/malformed fallback)
+        val sampleId = Uuid.parse("11111111-2222-3333-4444-555555555555")!!
+        val validXml = """
+            <llsd><map>
+              <key>attachments</key>
+              <array>
+                <map>
+                  <key>location</key><string>Chest</string>
+                  <key>objects</key>
+                  <array>
+                    <map>
+                      <key>id</key><uuid>$sampleId</uuid>
+                      <key>name</key><string>Mesh Jacket</string>
+                      <key>scripts</key><integer>3</integer>
+                      <key>resources</key>
+                      <map>
+                        <key>memory</key><integer>196608</integer>
+                        <key>urls</key><integer>2</integer>
+                      </map>
+                    </map>
+                  </array>
+                </map>
+              </array>
+            </map></llsd>
+        """.trimIndent()
+        val parsed = parseAttachmentResourcesLlsd(validXml)
+        val parsedOk = parsed is PcAttachmentResourcesState.Loaded &&
+            parsed.rows.size == 1 &&
+            parsed.rows[0].name == "Mesh Jacket" &&
+            parsed.rows[0].attachPointLabel == "Chest" &&
+            parsed.rows[0].scriptCount == 3 &&
+            parsed.rows[0].memoryKb == 192 &&
+            parsed.rows[0].urlCount == 2 &&
+            parsed.totalScripts == 3 &&
+            parsed.totalMemoryKb == 192 &&
+            parsed.totalUrls == 2
+        check("avatar_health: parseAttachmentResourcesLlsd parses scripts, memory KB, and URLs", parsedOk)
+        check(
+            "avatar_health: parseAttachmentResourcesLlsd degrades cleanly on blank or malformed XML",
+            parseAttachmentResourcesLlsd("") is PcAttachmentResourcesState.Unavailable &&
+                parseAttachmentResourcesLlsd("<not-valid") is PcAttachmentResourcesState.Unavailable,
+        )
+
+        // 3. Coordinator workflows, Full Avatar Reset sequencing, detach, and logging
+        val callLog = ArrayList<String>()
+        val loggedMessages = ArrayList<String>()
+        val att1 = PcSelfAttachmentRow(
+            objectId = sampleId,
+            itemId = Uuid.parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+            objectLocalId = 42L,
+            name = "Heavy Wings",
+            attachPointLabel = "Spine",
+            complexityWeight = 62_000,
+        )
+        val att2 = PcSelfAttachmentRow(
+            objectId = Uuid.parse("22222222-3333-4444-5555-666666666666")!!,
+            itemId = null,
+            objectLocalId = 77L,
+            name = "HUD Radar",
+            attachPointLabel = "Top Right",
+            complexityWeight = 4_500,
+            isHud = true,
+        )
+        val mutableAttachments = mutableListOf(att1, att2)
+        var animCount = 3
+        var controlCount = 2
+        val fakeGateway = object : PcAvatarHealthGateway {
+            override fun snapshot(): PcAvatarHealthSnapshot = PcAvatarHealthSnapshot(
+                isConnected = true,
+                activeAnimationCount = animCount,
+                animatingObjectCount = if (animCount > 0) 2 else 0,
+                capturedControlCount = controlCount,
+                grantedScriptObjectCount = if (controlCount > 0) 2 else 0,
+                selfComplexity = mutableAttachments.sumOf { it.complexityWeight.toLong() },
+                complexityCeiling = 50_000,
+                attachments = mutableAttachments.toList(),
+                scriptResources = parsed,
+            )
+
+            override fun stopAnimations(): PcAvatarHealthActionResult {
+                callLog += "stop_animations"
+                animCount = 0
+                return PcAvatarHealthActionResult("stop_animations", true, summary = "Stopped animations.")
+            }
+
+            override fun stopAndRevokePermissions(): PcAvatarHealthActionResult {
+                callLog += "stop_and_revoke"
+                animCount = 0
+                controlCount = 0
+                return PcAvatarHealthActionResult("stop_and_revoke", true, summary = "Stopped & revoked.")
+            }
+
+            override fun releaseControls(): PcAvatarHealthActionResult {
+                callLog += "release_controls"
+                controlCount = 0
+                return PcAvatarHealthActionResult("release_controls", true, summary = "Released controls.")
+            }
+
+            override fun resetSkeletonAndUndeform(): PcAvatarHealthActionResult {
+                callLog += "reset_skeleton"
+                return PcAvatarHealthActionResult("reset_skeleton", true, summary = "Skeleton reset.")
+            }
+
+            override suspend fun refreshAttachments(): PcAvatarHealthActionResult {
+                callLog += "refresh_attachments"
+                return PcAvatarHealthActionResult("refresh_attachments", true, summary = "Attachments refreshed.")
+            }
+
+            override fun forceAppearanceRebake(): PcAvatarHealthActionResult {
+                callLog += "force_rebake"
+                return PcAvatarHealthActionResult("force_rebake", true, summary = "Rebake triggered.")
+            }
+
+            override fun detachAttachment(row: PcSelfAttachmentRow): PcAvatarHealthActionResult {
+                callLog += "detach:${row.name}"
+                mutableAttachments.removeAll { it.objectId == row.objectId }
+                return PcAvatarHealthActionResult("detach_attachment", true, summary = "Detached ${row.name}.")
+            }
+
+            override suspend fun fetchAttachmentResources(): PcAttachmentResourcesState {
+                callLog += "fetch_resources"
+                return parsed
+            }
+        }
+        val coordinator = PcAvatarHealthCoordinator(fakeGateway) { msg -> loggedMessages += msg }
+        val snapBefore = coordinator.snapshot()
+        check(
+            "avatar_health: snapshot computes over-ceiling badge and attachment count",
+            snapBefore.isOverCeiling &&
+                snapBefore.selfComplexity == 66_500L &&
+                snapBefore.complexityBadgeText().contains("Over limit") &&
+                snapBefore.attachments.size == 2,
+        )
+
+        val fullResetRes = kotlinx.coroutines.runBlocking { coordinator.fullAvatarReset() }
+        check(
+            "avatar_health: fullAvatarReset runs stop_and_revoke -> reset_skeleton -> refresh_attachments -> force_rebake in sequence",
+            fullResetRes.succeeded &&
+                callLog == listOf("stop_and_revoke", "reset_skeleton", "refresh_attachments", "force_rebake") &&
+                coordinator.snapshot().activeAnimationCount == 0 &&
+                coordinator.snapshot().capturedControlCount == 0 &&
+                loggedMessages.any { it.contains("full_avatar_reset") },
+        )
+
+        val detachRes = coordinator.detachAttachment(att1)
+        check(
+            "avatar_health: detachAttachment removes attachment and updates complexity immediately",
+            detachRes.succeeded &&
+                coordinator.snapshot().attachments.size == 1 &&
+                coordinator.snapshot().selfComplexity == 4_500L &&
+                !coordinator.snapshot().isOverCeiling,
+        )
+
+        // 4. Offline degradation safety: SessionAvatarHealthGateway never crashes when disconnected
+        val offlineSession = ViewerSession(
+            http = PcBoundedHttp(),
+            scope = CoroutineScope(Dispatchers.Default),
+        )
+        val offlineGateway = SessionAvatarHealthGateway(
+            session = offlineSession,
+            scope = CoroutineScope(Dispatchers.Default),
+            fallbackCeilingProvider = { 80_000 },
+        )
+        val offlineCoord = PcAvatarHealthCoordinator(offlineGateway) {}
+        val offlineSnap = offlineCoord.snapshot()
+        val offlineSkel = offlineCoord.resetSkeletonAndUndeform()
+        val offlineRefresh = kotlinx.coroutines.runBlocking { offlineCoord.refreshAttachments() }
+        val offlineRes = kotlinx.coroutines.runBlocking { offlineCoord.refreshScriptResources() }
+        check(
+            "avatar_health: offline skeleton reset succeeds and missing caps degrade cleanly without crashing",
+            !offlineSnap.isConnected &&
+                offlineSkel.succeeded &&
+                !offlineRefresh.succeeded &&
+                offlineRefresh.degraded &&
+                offlineRes is PcAttachmentResourcesState.Unavailable,
+        )
+
+        // 5. Swing panel construction, sortable tables, navigation callbacks, and menu / command palette shortcuts
+        var openedAnimExplorer = false
+        var openedExperiences = false
+        var lastStatus = ""
+        val panel = PcAvatarHealthPanel(
+            coordinator = coordinator,
+            onOpenAnimationExplorer = { openedAnimExplorer = true },
+            onOpenExperiences = { openedExperiences = true },
+            onStatus = { lastStatus = it },
+        )
+        try {
+            panel.openAnimationExplorerButton.doClick()
+            panel.openExperiencesButton.doClick()
+            panel.stopAnimationsButton.doClick()
+            check(
+                "avatar_health: PcAvatarHealthPanel builds sortable tables, wires navigation, and updates status banner",
+                panel.complexityTable.autoCreateRowSorter &&
+                    panel.scriptResourcesTable.autoCreateRowSorter &&
+                    panel.complexityTable.rowCount == 1 &&
+                    panel.scriptResourcesTable.rowCount == 1 &&
+                    openedAnimExplorer &&
+                    openedExperiences &&
+                    lastStatus.isNotBlank() &&
+                    panel.statusBanner.text == lastStatus,
+            )
+        } finally {
+            panel.stop()
+        }
+
+        // 6. Command Palette direct recovery commands & Session menu shortcuts
+        val paletteCmds = listOf(
+            app.linkpoint.pc.layout.swing.PcCommandPaletteCommand(
+                id = "avatar_health.full_reset",
+                title = "Avatar Health: Full Avatar Reset",
+                categoryLabel = "Avatar Recovery",
+                keywords = "reset undeform rebake",
+            ),
+            app.linkpoint.pc.layout.swing.PcCommandPaletteCommand(
+                id = "avatar_health.stop_revoke",
+                title = "Avatar Health: Stop & Revoke Permissions",
+                categoryLabel = "Avatar Recovery",
+                keywords = "stop revoke controls",
+            ),
+        )
+        val matches = app.linkpoint.pc.layout.swing.PcCommandPaletteModel.filterEntries("avatar health", false, paletteCmds)
+        var menuOpenedHealth = false
+        var menuStopRevoke = false
+        var menuFullReset = false
+        val menuActions = app.linkpoint.pc.layout.swing.PcSessionShellActions(
+            onOpenCommandPalette = {}, onSelectPanel = {}, onSelectCategory = {},
+            onToggleZen = {}, onOpenPayments = {}, onRefreshBalance = {},
+            onTeleportHome = {}, onOpenDirector = {}, onOpenDiagnostics = {},
+            onSendBugReport = {}, onCheckUpdates = {}, onShowAbout = {},
+            onLogout = {}, onExit = {}, onToggleConfirmExit = {},
+            onOpenAvatarHealth = { menuOpenedHealth = true },
+            onStopAndRevokePermissions = { menuStopRevoke = true },
+            onFullAvatarReset = { menuFullReset = true },
+        )
+        val mb = app.linkpoint.pc.layout.swing.PcSessionMenuBar(
+            initialExtendedMode = false,
+            dockedMode = true,
+            initialConfirmExit = true,
+            actions = menuActions,
+        )
+        val sessionMenu = mb.menuBar.getMenu(0)
+        val sessionItems = (0 until sessionMenu.itemCount).mapNotNull { sessionMenu.getItem(it) }
+        sessionItems.firstOrNull { it.text.contains("Avatar Health") }?.doClick()
+        sessionItems.firstOrNull { it.text.contains("Stop & Revoke") }?.doClick()
+        sessionItems.firstOrNull { it.text.contains("Full Avatar Reset") }?.doClick()
+        check(
+            "avatar_health: Command Palette and Session menu expose Avatar Health and direct recovery commands",
+            matches.any { it is app.linkpoint.pc.layout.swing.PcCommandPaletteEntry.Panel && it.entry.id == "avatar_health" } &&
+                matches.any { it is app.linkpoint.pc.layout.swing.PcCommandPaletteEntry.Command && it.command.id == "avatar_health.full_reset" } &&
+                menuOpenedHealth &&
+                menuStopRevoke &&
+                menuFullReset,
+        )
     }
 
     /**
