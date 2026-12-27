@@ -873,6 +873,15 @@ class AreaSearchPanel(
         }
     }
 
+    /** Re-render current search hits after external derender/restore/blacklist changes, EDT-safe. */
+    fun refreshDisplay() {
+        if (SwingUtilities.isEventDispatchThread()) {
+            renderHits()
+        } else {
+            SwingUtilities.invokeLater { renderHits() }
+        }
+    }
+
     private fun renderHits() {
         val selectedId = selectedHit()?.obj?.fullId
         resultModel.clear()
