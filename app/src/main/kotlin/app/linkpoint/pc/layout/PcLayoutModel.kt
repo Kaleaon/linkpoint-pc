@@ -276,6 +276,7 @@ object LpLayoutModel {
         extraDef("body_shape", "BODY SHAPE STUDIO"),
         extraDef("animation_explorer", "ANIMATION EXPLORER"),
         extraDef("gestures", "GESTURES"),
+        extraDef("avatar_health", "AVATAR HEALTH"),
         extraDef("recent_people", "RECENT PEOPLE"),
         extraDef("calendar", "CALENDAR"),
     )
@@ -322,6 +323,7 @@ object LpLayoutModel {
         // Avatar
         LpPanelCatalogEntry("inventory", "Inventory", LpPanelCategory.AVATAR),
         LpPanelCatalogEntry("outfits", "Outfits", LpPanelCategory.AVATAR),
+        LpPanelCatalogEntry("avatar_health", "Avatar Health", LpPanelCategory.AVATAR),
         LpPanelCatalogEntry("body_shape", "Body Shape Studio", LpPanelCategory.AVATAR),
         LpPanelCatalogEntry("animation_explorer", "Animation Explorer", LpPanelCategory.AVATAR),
         LpPanelCatalogEntry("gestures", "Gestures", LpPanelCategory.AVATAR),
