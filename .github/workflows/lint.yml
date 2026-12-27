@@ -1,7 +1,7 @@
-# Dedicated static analysis and formatting workflow across all six languages
-# in linkpoint-pc (Kotlin, C/C++, Python, Bash, PowerShell, and GitHub Actions
-# YAML). Runs on ubuntu-latest in parallel with ci.yml and winui-ci.yml so
-# syntax errors, style drift, and strict C++ warning regressions fail fast on
+# Dedicated static analysis and formatting workflow across all seven languages
+# in linkpoint-pc (Kotlin, Java, C/C++, Python, Bash, PowerShell, and YAML).
+# Runs on ubuntu-latest in parallel with ci.yml and winui-ci.yml so syntax
+# errors, style drift, and strict C++/Java warning regressions fail fast on
 # every pull request before merging into main.
 name: lint
 
@@ -36,17 +36,19 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out repository
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 21
-        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Cache Kotlin linter binaries
         id: kotlin-linters-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/kotlin-linters
           key: kotlin-linters-ktlint-${{ env.KTLINT_VERSION }}-detekt-${{ env.DETEKT_VERSION }}
@@ -85,13 +87,77 @@ jobs:
             --config detekt.yml \
             --input app/src/main/kotlin
 
+  java-lint:
+    name: Java (javac -Xlint:all -Werror)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Cache LWJGL API JARs for diagnostics lint
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/java-lint-deps
+          key: java-lint-lwjgl-${{ hashFiles('app/deps.sha256') }}
+
+      - name: Fetch and verify pinned LWJGL API JARs
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEPS_DIR="${RUNNER_TEMP}/java-lint-deps"
+          mkdir -p "${DEPS_DIR}"
+          JARS=(
+            "lwjgl-3.3.6.jar"
+            "lwjgl-opengl-3.3.6.jar"
+            "lwjgl-jawt-3.3.6.jar"
+            "lwjgl3-awt-0.2.1.jar"
+          )
+          for jar in "${JARS[@]}"; do
+            read -r expected_sha _ rel_path < <(
+              awk -v target="${jar}" '$1 !~ /^#/ && $2 == target { print tolower($1), $2, $3; exit }' app/deps.sha256
+            )
+            if [ -z "${expected_sha:-}" ] || [ -z "${rel_path:-}" ]; then
+              echo "ERROR: ${jar} entry not found in app/deps.sha256" >&2
+              exit 1
+            fi
+            dest="${DEPS_DIR}/${jar}"
+            if [ ! -f "${dest}" ]; then
+              curl -fsSL -o "${dest}" "https://repo1.maven.org/maven2/${rel_path}"
+            fi
+            echo "${expected_sha}  ${dest}" | sha256sum -c -
+          done
+
+      - name: Lint LinkpointDiagnostics.java with javac -Xlint:all -Werror
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEPS_DIR="${RUNNER_TEMP}/java-lint-deps"
+          OUT_DIR="$(mktemp -d "${RUNNER_TEMP}/java-lint-out.XXXXXX")"
+          trap 'rm -rf "${OUT_DIR}"' EXIT
+          CP="${DEPS_DIR}/lwjgl-3.3.6.jar:${DEPS_DIR}/lwjgl-opengl-3.3.6.jar:${DEPS_DIR}/lwjgl-jawt-3.3.6.jar:${DEPS_DIR}/lwjgl3-awt-0.2.1.jar"
+          javac -version
+          javac -Xlint:all -Werror -cp "${CP}" -d "${OUT_DIR}" \
+            diagnostics/src/main/java/app/linkpoint/diag/LinkpointDiagnostics.java
+          echo "javac -Xlint:all -Werror passed cleanly for LinkpointDiagnostics.java."
+
   cpp-lint:
     name: C/C++ (clang-format + clang++ warning sweep)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Check out repository
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Ensure clang-format and clang++ are available
         shell: bash
@@ -132,11 +198,13 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out repository
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Cache ruff binary
         id: ruff-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ruff
           key: ruff-${{ runner.os }}-${{ runner.arch }}-${{ env.RUFF_VERSION }}
@@ -173,18 +241,20 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out repository
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Run shellcheck on app/build.sh
+      - name: Run shellcheck on app/build.sh and .githooks/pre-commit
         shell: bash
         run: |
           set -euo pipefail
           shellcheck --version
-          shellcheck app/build.sh
+          shellcheck app/build.sh .githooks/pre-commit
 
       - name: Cache actionlint binary
         id: actionlint-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/actionlint
           key: actionlint-${{ env.ACTIONLINT_VERSION }}
@@ -217,7 +287,7 @@ jobs:
 
       - name: Cache yamllint virtual environment
         id: yamllint-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/yamllint-venv
           key: yamllint-${{ runner.os }}-${{ runner.arch }}-py${{ steps.yamllint-python.outputs.version }}-${{ hashFiles('.github/lint-requirements/yamllint.txt') }}
@@ -232,15 +302,15 @@ jobs:
           "${RUNNER_TEMP}/yamllint-venv/bin/pip" install --quiet --require-hashes --no-deps -r .github/lint-requirements/yamllint.txt
           "${RUNNER_TEMP}/yamllint-venv/bin/yamllint" --version
 
-      - name: Run yamllint on .github/workflows/*.yml
+      - name: Run yamllint on workflow and root YAML configs
         shell: bash
         run: |
           set -euo pipefail
-          "${RUNNER_TEMP}/yamllint-venv/bin/yamllint" -c .yamllint.yml .github/workflows/*.yml
+          "${RUNNER_TEMP}/yamllint-venv/bin/yamllint" -c .yamllint.yml .github/workflows/*.yml detekt.yml .yamllint.yml
 
       - name: Cache PSScriptAnalyzer module
         id: psscriptanalyzer-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ps-modules
           key: psscriptanalyzer-${{ runner.os }}-${{ env.PSSCRIPTANALYZER_VERSION }}
@@ -262,11 +332,13 @@ jobs:
           if ($module.Version -ne [version]$env:PSSCRIPTANALYZER_VERSION) {
             throw "Expected PSScriptAnalyzer $env:PSSCRIPTANALYZER_VERSION, got $($module.Version)."
           }
-          $scripts = @(
-            'app/build-windows.ps1',
-            'app/package-windows.ps1',
-            'tools/verify-windows-bridge.ps1'
-          )
+          $scripts = @(git ls-files '*.ps1' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+          if ($LASTEXITCODE -ne 0) {
+            throw "git ls-files '*.ps1' failed ($LASTEXITCODE)."
+          }
+          if ($scripts.Count -eq 0) {
+            throw "No tracked PowerShell scripts (*.ps1) found."
+          }
           $results = @()
           foreach ($script in $scripts) {
             $results += Invoke-ScriptAnalyzer -Path $script -Settings PSScriptAnalyzerSettings.psd1

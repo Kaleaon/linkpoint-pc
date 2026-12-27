@@ -168,6 +168,7 @@
     <ClInclude Include="HttpResponseCapPolicy.h" />
     <ClInclude Include="RlvaPolicy.h" />
     <ClInclude Include="LocalizationCatalogPolicy.h" />
+    <ClInclude Include="PortableStoragePolicy.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>

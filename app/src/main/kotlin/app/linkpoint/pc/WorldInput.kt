@@ -1310,17 +1310,18 @@ object PcWorldSurfaceA11y {
         viewWidth: Int,
         viewHeight: Int,
         nameOf: (app.linkpoint.base.Uuid) -> String? = { null },
+        transforms: Map<Long, Pair<Vec3, app.linkpoint.core.scene.Quat>>? = null,
     ): List<PcHudA11yNode> {
         if (viewWidth <= 0 || viewHeight <= 0 || members.isEmpty()) return emptyList()
         val root = members.firstOrNull { it.localId == rootLocalId } ?: return emptyList()
-        val transforms = Hud.linksetTransforms(members)
+        val resolvedTransforms = transforms ?: Hud.linksetTransforms(members)
         val aspect = (viewWidth.toFloat() / viewHeight.coerceAtLeast(1)).coerceAtLeast(0.1f)
         val rootLabel = root.fullId?.let { nameOf(it) }?.trim()?.takeIf { it.isNotEmpty() }
             ?: AttachmentPoint.fromId(Hud.decodeAttachPoint(root.state))?.let { "HUD ${it.name}" }
             ?: "HUD"
         val out = ArrayList<PcHudA11yNode>(members.size)
         for ((idx, obj) in members.withIndex()) {
-            val (pos, rot) = transforms[obj.localId] ?: continue
+            val (pos, rot) = resolvedTransforms[obj.localId] ?: continue
             var minPx = Float.MAX_VALUE
             var maxPx = -Float.MAX_VALUE
             var minPy = Float.MAX_VALUE
@@ -1397,6 +1398,7 @@ object PcWorldSurfaceA11y {
                 viewWidth = viewWidth,
                 viewHeight = viewHeight,
                 nameOf = nameOf,
+                transforms = layer.transforms,
             )
             val priorityBoost = orderIndex * 20f
             for (node in layerNodes) {
@@ -1471,6 +1473,8 @@ object PcWorldSurfaceA11y {
             touchY = centerY,
             facesFor = facesFor,
             targetLocalId = localId,
+            transforms = ownerLayer.transforms,
+            primAabbs = ownerLayer.primAabbs,
         )
         return resolveHudActivation(localId, ownerLayer.members, pick)
     }
@@ -1645,8 +1649,10 @@ data class PcSceneA11yNode(
 /**
  * The shell's per-account controls settings file, next to the app
  * (the AccessibilityStore / Omnifilter precedent: a file next to the
- * app, NOT a registry or `%LOCALAPPDATA%` path — that path is the
- * WinUI shell's pin). The file carries the `v=1` config text under
+ * app; the WinUI 3 shell pins the executable-relative `Controls\`
+ * subdirectory beside `LinkpointWinUI.exe` per
+ * `docs/WINUI-TRANSITION-CONTRACT.md` and `PortableStoragePolicy.h`).
+ * The file carries the `v=1` config text under
  * the `# linkpoint-controls-settings v1` header; a missing or
  * unreadable file fails safe to [PcInputConfig.DEFAULT], and a bad
  * file never throws — [PcInputConfig.parse] ignores bad lines.

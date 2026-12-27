@@ -159,10 +159,10 @@ bridge tracker is the reference implementation):
 No files on disk in this chunk. The media state is session state
 only (tracked objects, pending cache, cooldowns, last-fetched
 versions) and dies with the session — same as the trunk, which
-persists none of it. If a later chunk persists per-object media
-preferences, the home follows the cycle-62 precedent (O-M62-2,
-unresolved: next-to-app vs ApplicationData) and is decided then,
-not here.
+persists none of it. If a later chunk persists per-object media preferences, the home
+follows the resolved cycle-62 decision (O-M62-2 closed:
+executable-relative storage beside `LinkpointWinUI.exe` per
+`docs/WINUI-TRANSITION-CONTRACT.md` and `PortableStoragePolicy.h`).
 
 ## §6 — What is NOT in this chunk
 

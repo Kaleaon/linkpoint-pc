@@ -184,6 +184,13 @@ object PcRenderMemoryBudget {
     const val REFERENCE_HIGH_VRAM_BUDGET_MB: Int = 512
     const val HIGH_END_HEAP_THRESHOLD_BYTES: Long = 512L * 1024L * 1024L
 
+    /**
+     * Default prim geometry cache entry limit: exceeds
+     * [PcRenderOptimization.MAX_DRAWN_OBJECTS] (2,500) plus HUD attachments
+     * and avatar/tree marker shapes.
+     */
+    const val DEFAULT_PRIM_CACHE_CAPACITY: Int = 3072
+
     const val BYTES_PER_KIB: Long = 1024L
     const val BYTES_PER_MIB: Long = 1024L * 1024L
 
@@ -266,7 +273,7 @@ object PcRenderMemoryBudget {
     ): GeometryCacheBudget {
         val vramMb = effectiveVramBudgetMb(requestedVramMb, memoryProfile)
         val scale = vramMb.toFloat() / REFERENCE_HIGH_VRAM_BUDGET_MB.toFloat()
-        val primEntries = (PrimMeshCache.DEFAULT_CAPACITY * scale).toInt().coerceIn(512, PrimMeshCache.DEFAULT_CAPACITY * 2)
+        val primEntries = (DEFAULT_PRIM_CACHE_CAPACITY * scale).toInt().coerceIn(512, DEFAULT_PRIM_CACHE_CAPACITY * 2)
         val primBytes = (48L * BYTES_PER_MIB * scale).toLong().coerceIn(12L * BYTES_PER_MIB, 96L * BYTES_PER_MIB)
         val meshEntries = (1024 * scale).toInt().coerceIn(192, 2048)
         val meshBytes = (128L * BYTES_PER_MIB * scale).toLong().coerceIn(24L * BYTES_PER_MIB, 256L * BYTES_PER_MIB)
@@ -487,6 +494,12 @@ class GpuTextureStore(
      * that as not resident, never as width 0.
      */
     private val widths = HashMap<Uuid, Int>()
+    /**
+     * Whether the fetched texture carries an alpha channel, remembered at
+     * upload alongside [widths] so resident GPU textures never need to
+     * query the texture fetcher after decoded pixels are released.
+     */
+    private val alphas = HashMap<Uuid, Boolean>()
     private val lastUsed = HashMap<Uuid, Long>()
     private val usedThisFrame = HashSet<Uuid>()
     private var frame = 0L
@@ -536,6 +549,20 @@ class GpuTextureStore(
     }
 
     /**
+     * Whether the uploaded texture has an alpha channel, or null when the
+     * texture is not held or was recorded without alpha metadata. Marks it
+     * used this frame, like [get] and [width].
+     */
+    fun hasAlpha(id: Uuid): Boolean? {
+        alphas[id]?.let {
+            lastUsed[id] = frame
+            usedThisFrame += id
+            return it
+        }
+        return null
+    }
+
+    /**
      * Evict least-recently-used textures not used this frame until
      * admitting [incomingBytes] fits the budget. Returns the evicted
      * ids (their handles are already deleted via [onDelete]). Call
@@ -550,6 +577,7 @@ class GpuTextureStore(
             bytesUsed -= bytes.remove(victim) ?: 0L
             lastUsed.remove(victim)
             widths.remove(victim)
+            alphas.remove(victim)
         }
         return victims
     }
@@ -560,7 +588,7 @@ class GpuTextureStore(
      * entry is never a projector candidate (the bound resolve needs
      * the width for `PROJECTOR_LOD`).
      */
-    fun record(id: Uuid, glId: Int, dataBytes: Long, width: Int? = null) {
+    fun record(id: Uuid, glId: Int, dataBytes: Long, width: Int? = null, hasAlpha: Boolean? = null) {
         // Defensive: a re-admission over an existing entry replaces
         // the old bytes instead of double-counting them, and removing
         // before re-inserting moves it to the back of LinkedHashMap
@@ -570,6 +598,7 @@ class GpuTextureStore(
         ids[id] = glId
         bytes[id] = dataBytes
         if (width != null) widths[id] = width else widths.remove(id)
+        if (hasAlpha != null) alphas[id] = hasAlpha else alphas.remove(id)
         lastUsed[id] = frame
         usedThisFrame += id
         bytesUsed += dataBytes
@@ -578,7 +607,7 @@ class GpuTextureStore(
 
     /** Drop all accounting without deleting GL handles (context rebuild). */
     fun clear() {
-        ids.clear(); bytes.clear(); lastUsed.clear(); usedThisFrame.clear(); widths.clear()
+        ids.clear(); bytes.clear(); lastUsed.clear(); usedThisFrame.clear(); widths.clear(); alphas.clear()
         bytesUsed = 0L; uploadsThisFrame = 0
     }
 

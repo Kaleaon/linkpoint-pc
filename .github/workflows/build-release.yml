@@ -27,14 +27,11 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: build-release
   cancel-in-progress: false
-
-env:
-  LINKPOINT_BASE_SHA: f9daa79233e24170bab1e42f5ded162a552152f5
 
 jobs:
   build:
@@ -50,6 +47,7 @@ jobs:
             runner: windows-11-arm
     outputs:
       version: ${{ steps.ver.outputs.version }}
+      signing_enabled: ${{ steps.signing.outputs.enabled }}
     steps:
       - name: Resolve version
         id: ver
@@ -67,19 +65,13 @@ jobs:
           Write-Host "Building Linkpoint PC $v ($env:TARGET_ARCH)"
 
       - name: Check out linkpoint-pc
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: linkpoint-pc
-
-      - name: Check out linkpoint-base (the shared core the app compiles against)
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          repository: Kaleaon/linkpoint-base
-          ref: ${{ env.LINKPOINT_BASE_SHA }}
-          path: linkpoint-base
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -91,55 +83,17 @@ jobs:
           python linkpoint-pc\tools\check-release-consistency.py --pre-release --expected-version $env:RELEASE_VERSION
           if ($LASTEXITCODE -ne 0) { throw "Pre-release consistency check failed ($LASTEXITCODE)" }
 
+      - name: Set up Kotlin toolchain and linkpoint-base
+        uses: ./linkpoint-pc/.github/actions/setup-kotlin-toolchain
+
       - name: Check the generated .resw catalogue against the core inventory
         shell: pwsh
         run: |
           python linkpoint-pc\winui\generate_resw.py --check-only --base-seed linkpoint-base
           if ($LASTEXITCODE -ne 0) { throw "Generated .resw catalog check failed ($LASTEXITCODE)" }
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: Cache the Kotlin compiler
-        id: kotlinc-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ runner.temp }}/kotlinc
-          key: ${{ runner.os }}-kotlin-compiler-2.4.21-sha256-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
-
-      - name: Install Kotlin compiler 2.4.21
-        if: steps.kotlinc-cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          $manifest = "linkpoint-pc\app\deps.sha256"
-          $entry = Get-Content $manifest | Where-Object { $_ -match '^\s*[0-9a-fA-F]{64}\s+kotlin-compiler-2\.4\.21\.zip\s+' } | Select-Object -First 1
-          if (-not $entry) { throw "kotlin-compiler-2.4.21.zip entry not found in $manifest" }
-          $parts = $entry.Trim() -split '\s+'
-          $expectedSha = $parts[0].ToLowerInvariant()
-          $url = $parts[2]
-          $zip = Join-Path $env:RUNNER_TEMP "kotlin.zip"
-          Invoke-WebRequest $url -OutFile $zip
-          $actualSha = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualSha -ne $expectedSha) {
-            Remove-Item -Force -ErrorAction SilentlyContinue $zip
-            throw "SHA-256 mismatch for kotlin-compiler-2.4.21.zip: expected $expectedSha, got $actualSha"
-          }
-          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP -Force
-          Remove-Item -Force -ErrorAction SilentlyContinue $zip
-
-      - name: Cache Maven dependencies
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: linkpoint-pc/app/.deps
-          key: ${{ runner.os }}-${{ matrix.arch }}-maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ matrix.arch }}-maven-deps-
-
       - name: Set up ${{ matrix.arch }} MSVC toolchain
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
           arch: ${{ matrix.arch }}
 
@@ -177,7 +131,7 @@ jobs:
             throw "WINDOWS_SIGN_CERT_BASE64 secret is not configured. Configure WINDOWS_SIGN_CERT_BASE64 and WINDOWS_SIGN_CERT_PASSWORD repository secrets for signed releases (or pass allow_unsigned=true on manual workflow_dispatch)."
           }
 
-      - name: Package and sign the .exe, per-user installer, and release zip (${{ matrix.arch }})
+      - name: Package and sign the .exe, portable zip, and updater zip (${{ matrix.arch }})
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ steps.ver.outputs.version }}
@@ -211,8 +165,11 @@ jobs:
             "linkpoint-pc\dist\LinkpointPC\LinkpointPC.exe",
             "linkpoint-pc\dist\LinkpointPC\app\linkpoint-xinput.dll"
           )
-          $installer = "linkpoint-pc\dist\LinkpointPC-$($env:RELEASE_VERSION)-$($env:TARGET_ARCH).exe"
-          if (Test-Path $installer) { $targets += $installer }
+          $nativeDlls = Get-ChildItem "linkpoint-pc\dist\LinkpointPC\app\natives" -Filter "*.dll" -ErrorAction SilentlyContinue | Sort-Object Name
+          if (-not $nativeDlls -or $nativeDlls.Count -eq 0) {
+            throw "No extracted native DLLs found under linkpoint-pc\dist\LinkpointPC\app\natives"
+          }
+          foreach ($dll in $nativeDlls) { $targets += $dll.FullName }
           foreach ($t in $targets) {
             $sig = Get-AuthenticodeSignature -FilePath $t
             if ($sig.Status -ne "Valid") {
@@ -234,7 +191,7 @@ jobs:
             Write-Host "Removed temporary signing certificate."
           }
 
-      - name: Audit the release zip payload (${{ matrix.arch }})
+      - name: Audit the release zip payloads (${{ matrix.arch }})
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ steps.ver.outputs.version }}
@@ -242,8 +199,14 @@ jobs:
         run: |
           $v = $env:RELEASE_VERSION
           $arch = $env:TARGET_ARCH
+          $unexpectedInstaller = Get-ChildItem "linkpoint-pc\dist" -Filter "LinkpointPC-*.exe" -ErrorAction SilentlyContinue
+          if ($unexpectedInstaller) {
+            throw "Unexpected per-user installer executable produced: $($unexpectedInstaller.FullName -join ', ')"
+          }
           python linkpoint-pc\tools\audit-release-zip.py "linkpoint-pc\dist\linkpoint-pc-app-$v-$arch.zip"
-          if ($LASTEXITCODE -ne 0) { throw "Release zip payload audit failed ($LASTEXITCODE)" }
+          if ($LASTEXITCODE -ne 0) { throw "Updater zip payload audit failed ($LASTEXITCODE)" }
+          python linkpoint-pc\tools\audit-release-zip.py --portable "linkpoint-pc\dist\linkpoint-pc-portable-$v-$arch.zip"
+          if ($LASTEXITCODE -ne 0) { throw "Portable zip payload audit failed ($LASTEXITCODE)" }
 
       - name: Enforce release benchmark and package-size budgets (${{ matrix.arch }})
         shell: pwsh
@@ -252,6 +215,7 @@ jobs:
         run: |
           python linkpoint-pc\tools\evaluate-benchmarks.py `
             --budgets linkpoint-pc\benchmarks\budgets.json `
+            --platform windows `
             --report "$env:GITHUB_WORKSPACE\release-benchmark-reports\jvm-benchmark-release-$($env:TARGET_ARCH).json" `
             --report "$env:GITHUB_WORKSPACE\release-benchmark-reports\package-sizes-release-$($env:TARGET_ARCH).json" `
             --github-summary `
@@ -260,41 +224,79 @@ jobs:
 
       - name: Upload release benchmark reports (${{ matrix.arch }})
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-benchmarks-windows-${{ matrix.arch }}
           path: release-benchmark-reports/
           if-no-files-found: ignore
 
-      - name: Upload release artifacts (${{ matrix.arch }})
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - name: Upload unsigned test build artifact (${{ matrix.arch }})
+        if: steps.signing.outputs.enabled != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-assets-${{ matrix.arch }}
+          name: linkpoint-pc-unsigned-${{ steps.ver.outputs.version }}-${{ matrix.arch }}
           path: |
-            linkpoint-pc/dist/linkpoint-pc-app-*.zip
-            linkpoint-pc/dist/LinkpointPC-*.exe
+            linkpoint-pc/dist/linkpoint-pc-portable-${{ steps.ver.outputs.version }}-${{ matrix.arch }}.zip
+            linkpoint-pc/dist/linkpoint-pc-app-${{ steps.ver.outputs.version }}-${{ matrix.arch }}.zip
+          if-no-files-found: warn
+
+      - name: Notice unsigned build publication skipped (${{ matrix.arch }})
+        if: steps.signing.outputs.enabled != 'true'
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          Write-Host "::notice::Unsigned build ($($env:RELEASE_VERSION)-$($env:TARGET_ARCH)): skipped GitHub Release publication and update.json update. Download the 'linkpoint-pc-unsigned-$($env:RELEASE_VERSION)-$($env:TARGET_ARCH)' workflow artifact to inspect the test build."
+
+      - name: Upload release assets artifact (${{ matrix.arch }})
+        if: steps.signing.outputs.enabled == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets-${{ steps.ver.outputs.version }}-${{ matrix.arch }}
+          path: |
+            linkpoint-pc/dist/linkpoint-pc-portable-${{ steps.ver.outputs.version }}-${{ matrix.arch }}.zip
+            linkpoint-pc/dist/linkpoint-pc-app-${{ steps.ver.outputs.version }}-${{ matrix.arch }}.zip
+          if-no-files-found: error
+          retention-days: 7
 
   publish:
     needs: build
+    if: needs.build.outputs.signing_enabled == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - name: Check out linkpoint-pc (main)
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: main
-          path: linkpoint-pc
-
-      - name: Download x64 release artifacts
+      - name: Download x64 release assets artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: release-assets-x64
+          name: release-assets-${{ needs.build.outputs.version }}-x64
           path: release-assets
 
-      - name: Download arm64 release artifacts
+      - name: Download arm64 release assets artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: release-assets-arm64
+          name: release-assets-${{ needs.build.outputs.version }}-arm64
           path: release-assets
+
+      - name: Verify release zips exist
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          for zip in \
+            "release-assets/linkpoint-pc-portable-${RELEASE_VERSION}-x64.zip" \
+            "release-assets/linkpoint-pc-app-${RELEASE_VERSION}-x64.zip" \
+            "release-assets/linkpoint-pc-portable-${RELEASE_VERSION}-arm64.zip" \
+            "release-assets/linkpoint-pc-app-${RELEASE_VERSION}-arm64.zip"; do
+            if [ ! -f "$zip" ]; then
+              echo "ERROR: expected release zip not found: $zip" >&2
+              ls -la release-assets >&2 || true
+              exit 1
+            fi
+            echo "Verified release zip: $zip"
+          done
 
       - name: Publish the GitHub Release (x64 + arm64)
         shell: bash
@@ -304,28 +306,33 @@ jobs:
           GITHUB_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          v="$RELEASE_VERSION"
-          x64_zip="release-assets/linkpoint-pc-app-$v-x64.zip"
-          arm64_zip="release-assets/linkpoint-pc-app-$v-arm64.zip"
-          if [ ! -f "$x64_zip" ]; then echo "ERROR: missing $x64_zip" >&2; exit 1; fi
-          if [ ! -f "$arm64_zip" ]; then echo "ERROR: missing $arm64_zip" >&2; exit 1; fi
-          # Create as a draft and upload the x64 zip deterministically first before
-          # arm64/installers, then publish, so legacy v6.0.6 x64 clients (which pick
-          # the first .zip asset) never race against concurrent uploads or get arm64.
-          gh release create "v$v" \
+          v="${RELEASE_VERSION}"
+          x64_zip="release-assets/linkpoint-pc-app-${v}-x64.zip"
+          x64_portable_zip="release-assets/linkpoint-pc-portable-${v}-x64.zip"
+          arm64_zip="release-assets/linkpoint-pc-app-${v}-arm64.zip"
+          arm64_portable_zip="release-assets/linkpoint-pc-portable-${v}-arm64.zip"
+          notes="Built on GitHub Actions (Windows x64 + Windows ARM64). First install (recommended): download linkpoint-pc-portable-${v}-x64.zip (or linkpoint-pc-portable-${v}-arm64.zip for ARM64), extract it to any folder or drive, and run LinkpointPC.exe. The portable archive includes portable.txt so all settings, caches, and logs stay inside the extracted folder with zero Windows Installer registration; move or back up the installation anytime by moving or copying that folder. Existing installations can upgrade in place using Check for Updates (served via update.json from linkpoint-pc-app-${v}-<arch>.zip)."
+          # Create as a draft and upload the x64 updater zip deterministically first
+          # before portable/arm64 zips, then publish, so legacy v6.0.6 x64 clients
+          # (which pick the first .zip asset) never race against concurrent uploads
+          # or receive a portable/arm64 archive.
+          gh release create "v${v}" \
             --draft \
-            --repo "$GITHUB_REPO" \
-            --title "Linkpoint PC $v" \
-            --notes "Built on GitHub Actions (Windows x64 + Windows ARM64). First install: download the LinkpointPC-$v-x64.exe or LinkpointPC-$v-arm64.exe installer for your CPU and run it (per-user install, no admin needed). Manual path: download the matching x64 or arm64 zip, unzip, run LinkpointPC.exe. Installed copies can also use Check for Updates." \
+            --repo "${GITHUB_REPO}" \
+            --title "Linkpoint PC ${v}" \
+            --notes "$notes" \
             --target main
-          gh release upload "v$v" "$x64_zip" --repo "$GITHUB_REPO"
-          gh release upload "v$v" "$arm64_zip" --repo "$GITHUB_REPO"
-          for inst in "release-assets/LinkpointPC-$v-x64.exe" "release-assets/LinkpointPC-$v-arm64.exe"; do
-            if [ -f "$inst" ]; then
-              gh release upload "v$v" "$inst" --repo "$GITHUB_REPO"
-            fi
-          done
-          gh release edit "v$v" --draft=false --repo "$GITHUB_REPO"
+          gh release upload "v${v}" "$x64_zip" --repo "${GITHUB_REPO}"
+          gh release upload "v${v}" "$x64_portable_zip" --repo "${GITHUB_REPO}"
+          gh release upload "v${v}" "$arm64_zip" --repo "${GITHUB_REPO}"
+          gh release upload "v${v}" "$arm64_portable_zip" --repo "${GITHUB_REPO}"
+          gh release edit "v${v}" --draft=false --repo "${GITHUB_REPO}"
+
+      - name: Check out linkpoint-pc (main)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: linkpoint-pc
 
       - name: Rewrite update.json for the new multi-architecture release
         shell: bash
@@ -334,14 +341,14 @@ jobs:
           GITHUB_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          v="$RELEASE_VERSION"
-          repo="$GITHUB_REPO"
-          x64_zip="release-assets/linkpoint-pc-app-$v-x64.zip"
-          arm64_zip="release-assets/linkpoint-pc-app-$v-arm64.zip"
+          v="${RELEASE_VERSION}"
+          repo="${GITHUB_REPO}"
+          x64_zip="release-assets/linkpoint-pc-app-${v}-x64.zip"
+          arm64_zip="release-assets/linkpoint-pc-app-${v}-arm64.zip"
           x64_sha="$(sha256sum "$x64_zip" | awk '{print tolower($1)}')"
           arm64_sha="$(sha256sum "$arm64_zip" | awk '{print tolower($1)}')"
-          x64_url="https://github.com/$repo/releases/download/v$v/linkpoint-pc-app-$v-x64.zip"
-          arm64_url="https://github.com/$repo/releases/download/v$v/linkpoint-pc-app-$v-arm64.zip"
+          x64_url="https://github.com/${repo}/releases/download/v${v}/linkpoint-pc-app-${v}-x64.zip"
+          arm64_url="https://github.com/${repo}/releases/download/v${v}/linkpoint-pc-app-${v}-arm64.zip"
           python3 - "$v" "$x64_url" "$x64_sha" "$arm64_url" "$arm64_sha" "linkpoint-pc/update.json" <<'PY'
           import json
           import sys
@@ -363,12 +370,13 @@ jobs:
                   },
               },
           }
-          Path(out_path).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          Path(out_path).write_text(json.dumps(manifest, indent=2) + "\n", encoding="ascii")
           PY
 
       - name: Verify release consistency after rewriting update.json
         shell: bash
         run: |
+          set -euo pipefail
           python3 linkpoint-pc/tools/check-release-consistency.py
 
       - name: Commit and push update.json to main
@@ -377,51 +385,53 @@ jobs:
           RELEASE_VERSION: ${{ needs.build.outputs.version }}
         run: |
           set -euo pipefail
-          v="$RELEASE_VERSION"
-          tmp_manifest="$(mktemp)"
-          trap 'rm -f "$tmp_manifest"' EXIT
-          cp linkpoint-pc/update.json "$tmp_manifest"
+          v="${RELEASE_VERSION}"
+          manifest_backup="$(mktemp)"
+          trap 'rm -f "$manifest_backup"' EXIT
+          cp linkpoint-pc/update.json "$manifest_backup"
+
           cd linkpoint-pc
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
           max_attempts=3
           pushed=false
-          for attempt in $(seq 1 "$max_attempts"); do
-            echo "Syncing update.json onto origin/main (attempt $attempt/$max_attempts)..."
+          for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+            echo "Syncing update.json onto origin/main (attempt ${attempt}/${max_attempts})..."
             if ! git fetch --depth=1 origin main; then
-              echo "::warning::git fetch origin main failed on attempt $attempt/$max_attempts."
+              echo "WARNING: git fetch origin main failed on attempt ${attempt}/${max_attempts}." >&2
               if [ "$attempt" -lt "$max_attempts" ]; then
-                sleep "$((2 * attempt))"
+                sleep $((2 * attempt))
               fi
               continue
             fi
 
             git checkout -f -B release-update-manifest FETCH_HEAD
-            cp "$tmp_manifest" update.json
+            cp "$manifest_backup" update.json
 
-            if [ -z "$(git status --porcelain -- update.json)" ]; then
-              echo "update.json on origin/main already matches release $v; skipping commit and push."
+            status_lines="$(git status --porcelain -- update.json)"
+            if [ -z "$status_lines" ]; then
+              echo "update.json on origin/main already matches release ${v}; skipping commit and push."
               pushed=true
               break
             fi
 
             git add -- update.json
-            git commit -m "update.json: serve $v (x64 + arm64)" -- update.json
+            git commit -m "update.json: serve ${v} (x64 + arm64)" -- update.json
 
             if git push origin HEAD:main; then
-              echo "Pushed update.json for $v to origin/main on attempt $attempt/$max_attempts."
+              echo "Pushed update.json for ${v} to origin/main on attempt ${attempt}/${max_attempts}."
               pushed=true
               break
             fi
 
-            echo "::warning::git push origin HEAD:main failed on attempt $attempt/$max_attempts."
+            echo "WARNING: git push origin HEAD:main failed on attempt ${attempt}/${max_attempts}." >&2
             if [ "$attempt" -lt "$max_attempts" ]; then
-              sleep "$((2 * attempt))"
+              sleep $((2 * attempt))
             fi
           done
 
           if [ "$pushed" != "true" ]; then
-            echo "ERROR: Failed to push update.json for release $v to origin/main after $max_attempts attempts." >&2
+            echo "ERROR: Failed to push update.json for release ${v} to origin/main after ${max_attempts} attempts." >&2
             exit 1
           fi
