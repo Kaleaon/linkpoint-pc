@@ -171,7 +171,7 @@ object Benchmark {
         benchmarks += runColladaGeometryParseBenchmark(warmup, samples)
         peakHeapBytes = maxOf(peakHeapBytes, currentHeapBytes())
 
-        // 7. Bounded LRU prim/GPU cache hit, miss, and eviction churn (TextureEviction.kt).
+        // 7. Bounded LRU prim/GPU cache hit, miss, and eviction churn (BoundedGpuGeometryCache).
         benchmarks += runPrimMeshCacheChurnBenchmark(warmup, samples)
         peakHeapBytes = maxOf(peakHeapBytes, currentHeapBytes())
 
@@ -348,36 +348,32 @@ object Benchmark {
             )
         }
         val gpuKeys = Array(keyCount) { idx -> Pair(idx, "lod_${idx % 4}") }
-        val primFaces = Array(keyCount) { idx -> listOf(idx + 1) }
-        val gpuFaces = Array(keyCount) { idx -> listOf((idx + 1) * 3) }
-        return runMicrobenchmark("prim_mesh_cache_churn_ms", 40, warmup, samples) { iter ->
+        return runMicrobenchmark("prim_mesh_cache_churn_ms", 80, warmup, samples) { iter ->
             var evicted = 0L
             val primCache = BoundedGpuGeometryCache<PrimParams, Int>(
                 maxEntries = 64,
                 maxEstimatedBytes = Long.MAX_VALUE,
                 onEvictKey = { evicted++ },
-                estimateFaceBytes = { 64L },
-            )
+            ) { 64L }
             val gpuCache = BoundedGpuGeometryCache<Pair<Int, String>, Int>(
                 maxEntries = 64,
                 maxEstimatedBytes = Long.MAX_VALUE,
                 onEvictKey = { evicted++ },
-                estimateFaceBytes = { 64L },
-            )
+            ) { 64L }
             var hits = 0L
             val offset = (iter * 13) % keyCount
             for (step in 0 until 128) {
                 val idx = (offset + step) % keyCount
-                hits += (primCache.getOrPut(primKeys[idx]) { primFaces[idx] }?.firstOrNull() ?: 0).toLong()
-                hits += (gpuCache.getOrPut(gpuKeys[idx]) { gpuFaces[idx] }?.firstOrNull() ?: 0).toLong()
+                hits += (primCache.getOrPut(primKeys[idx]) { listOf(idx + 1) }?.firstOrNull() ?: 0).toLong()
+                hits += (gpuCache.getOrPut(gpuKeys[idx]) { listOf((idx + 1) * 3) }?.firstOrNull() ?: 0).toLong()
             }
             for (step in 0 until 128) {
                 val hotIdx = (offset + 64 + (step and 63)) % keyCount
                 hits += (primCache[primKeys[hotIdx]]?.firstOrNull() ?: 0).toLong()
                 hits += (gpuCache[gpuKeys[hotIdx]]?.firstOrNull() ?: 0).toLong()
             }
-            primCache.clearWithoutDelete()
-            gpuCache.clearWithoutDelete()
+            primCache.destroyAll { evicted += it.toLong() }
+            gpuCache.destroyAll { evicted += it.toLong() }
             hits xor evicted
         }
     }

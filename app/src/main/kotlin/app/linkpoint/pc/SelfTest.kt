@@ -488,6 +488,63 @@ object SelfTest {
                 val failReadStore = PcMfaTokenStore(storeFile = encFile, requireEncryption = true, protector = failingProtector)
                 check("encrypted mfa store fails closed on load when protector fails",
                     failReadStore.loadToken("agni", Grid.AGNI.loginUrl, "Alice Resident").isEmpty())
+
+                // WindowsDpapiMfaProtector fails closed on non-Windows hosts without spawning external processes.
+                if (!PcMfaTokenStore.isWindowsOs()) {
+                    check("WindowsDpapiMfaProtector fails closed on non-Windows hosts",
+                        WindowsDpapiMfaProtector.protect("tok".toByteArray(), "scope".toByteArray()) == null &&
+                            WindowsDpapiMfaProtector.unprotect("tok".toByteArray(), "scope".toByteArray()) == null)
+                }
+
+                // Dynamic AppDataPaths routing: defaultStore follows AppDataPaths.withDataDirOverride and portable mode.
+                val overrideDirA = java.io.File(mfaDir, "override-a").also { it.mkdirs() }
+                val overrideDirB = java.io.File(mfaDir, "override-b").also { it.mkdirs() }
+                val routedA = AppDataPaths.withDataDirOverride(overrideDirA) {
+                    val expectedFile = java.io.File(overrideDirA, "mfa-tokens.dat")
+                    val pathMatches = PcMfaTokenStore.defaultStoreFile() == expectedFile
+                    val savedAndLoaded = if (!PcMfaTokenStore.isWindowsOs()) {
+                        PcMfaTokenStore.saveToken("agni", Grid.AGNI.loginUrl, "Alice Resident", "tok-dir-a") &&
+                            expectedFile.isFile &&
+                            PcMfaTokenStore.loadToken("agni", Grid.AGNI.loginUrl, "Alice Resident") == "tok-dir-a"
+                    } else {
+                        true
+                    }
+                    pathMatches && savedAndLoaded
+                }
+                val routedB = AppDataPaths.withDataDirOverride(overrideDirB) {
+                    val expectedFile = java.io.File(overrideDirB, "mfa-tokens.dat")
+                    val pathMatches = PcMfaTokenStore.defaultStoreFile() == expectedFile
+                    val isolated = PcMfaTokenStore.loadToken("agni", Grid.AGNI.loginUrl, "Alice Resident").isEmpty()
+                    pathMatches && isolated
+                }
+                val portableDir = java.io.File(mfaDir, "portable-root").also { it.mkdirs() }
+                java.io.File(portableDir, "portable.txt").writeText("portable\n")
+                val portableResolved = AppDataPaths.resolveDataDir(
+                    installDir = portableDir,
+                    osName = "Linux",
+                    env = mapOf("XDG_DATA_HOME" to java.io.File(mfaDir, "ignored-xdg").path),
+                    props = emptyMap(),
+                    cliPortable = false,
+                )
+                val portableRouted = AppDataPaths.withDataDirOverride(portableResolved) {
+                    PcMfaTokenStore.defaultStoreFile() ==
+                        java.io.File(java.io.File(portableDir, AppDataPaths.DATA_SUBDIR_NAME), "mfa-tokens.dat")
+                }
+                check("mfa defaultStore routes dynamically through AppDataPaths overrides and portable mode",
+                    routedA && routedB && portableRouted)
+
+                // Non-Windows legacy config migration copies once without deleting the legacy file.
+                val legacyCfgFile = java.io.File(mfaDir, "legacy-config/linkpoint/mfa-tokens.dat")
+                val migratedTarget = java.io.File(mfaDir, "new-appdata/mfa-tokens.dat")
+                val legacyWriter = PcMfaTokenStore(storeFile = legacyCfgFile, requireEncryption = false, protector = null)
+                val migratedStore = PcMfaTokenStore(storeFile = migratedTarget, requireEncryption = false, protector = null)
+                val legacyMigrated = legacyWriter.saveToken("agni", Grid.AGNI.loginUrl, "Alice Resident", "legacy-mfa-tok") &&
+                    migratedStore.migrateLegacyConfigIfNeeded(migratedTarget, legacyCfgFile) &&
+                    migratedTarget.isFile &&
+                    legacyCfgFile.isFile &&
+                    migratedStore.loadToken("agni", Grid.AGNI.loginUrl, "Alice Resident") == "legacy-mfa-tok" &&
+                    !migratedStore.migrateLegacyConfigIfNeeded(migratedTarget, legacyCfgFile)
+                check("mfa store migrates legacy non-Windows config file once and keeps legacy intact", legacyMigrated)
             } finally {
                 mfaDir.deleteRecursively()
             }
@@ -2602,6 +2659,7 @@ object SelfTest {
         runPass2Checks()
         runO6Pass2Checks()
         runAppDataMigrationChecks()
+        runNativeLibraryBootstrapChecks()
         runO3LoginScreenChecks()
         runModernizationChecks()
         runO4NewPanelsChecks()
@@ -8666,9 +8724,12 @@ object SelfTest {
                             throw IllegalStateException("DPAPI profile reset")
                     }
                     val failStore = PcCredentialStore(credFile, failingCipher)
-                    check("credstore: decryption exception returns Corrupted and removes entry",
+                    check("credstore: decryption exception returns UnreadableOnHost and preserves entry for roaming",
                         failStore.save("osgrid", "Bob", "pass123".toCharArray()) &&
-                            failStore.load("osgrid", "Bob") == PcCredentialStore.LoadResult.Corrupted &&
+                            failStore.load("osgrid", "Bob") == PcCredentialStore.LoadResult.UnreadableOnHost &&
+                            failStore.hasCredential("osgrid", "Bob") &&
+                            failStore.isUnreadableOnHost("osgrid", "Bob") &&
+                            failStore.delete("osgrid", "Bob") &&
                             !failStore.hasCredential("osgrid", "Bob"))
                     // Non-Windows / unavailable fallback never throws and is a safe no-op.
                     val unavailableStore = PcCredentialStore(credFile, UnavailableCredentialCipher)
@@ -11194,9 +11255,11 @@ object SelfTest {
                 "Visible labels update immediately when you click Apply." &&
                 !LANGUAGE_HONEST_LINE.contains("stays in English"))
         runI18nCatalogAndLiveBindingChecks()
+        runAssetCacheWiringSelftests()
         runRenderOptimizationChecks()
         runSettingsBackupServiceChecks()
         runJnaDpapiAndRegistryChecks()
+        runHttpRedirectAndMeshRetryChecks()
 
         // Unified localization catalog + PcStrings resolver + Swing coverage guardrail.
         run {
@@ -16766,6 +16829,7 @@ object SelfTest {
             a11yNodes.size == 2 &&
                 childActivation is PcHudActivation.Touch &&
                 childActivation.pick.localId == 503L)
+        runHudPickingOptimizationChecks()
 
         // ---- §7: toggle ----
         check("hud: 'Show HUD Attachments' defaults ON in a fresh AppConfig",
@@ -27252,7 +27316,8 @@ object SelfTest {
                     val slug = languagePreferenceSlug("agni", "Alice Resident")
                     val userFiles = listOf(
                         "linkpoint-pc.properties" to "deviceId=dev-1234\nusername=Alice Resident\n",
-                        "linkpoint-pc.credentials" to "# creds\nagni|alice=ENC\n",
+                        "linkpoint-pc.credentials" to "# creds\nagni|alice resident=ZW5jcnlwdGVk\n",
+                        "mfa-tokens.dat" to "# mfa\nkey=file:dG9r\n",
                         "linkpoint-layout.properties" to "pack=polished\n",
                         "linkpoint-pc.log" to "line1\n",
                         "linkpoint-pc.log.1" to "rotated\n",
@@ -27302,7 +27367,9 @@ object SelfTest {
                         "LinkpointPC.bat",
                         "README.txt",
                         "app/linkpoint-pc.jar",
+                        "app/natives/lwjgl.dll",
                         "runtime/bin/java.exe",
+                        "tmp/natives/webrtc-java.dll",
                         "apply-update.bat",
                         "update-apply.log",
                         "update-rollback/LinkpointPC.exe",
@@ -27513,7 +27580,343 @@ object SelfTest {
                 } finally { tmp.deleteRecursively() }
             })
 
-        mig("all 8 appdata-migration vectors ran", migRun == 8)
+        // 9. AppDataPaths.resolveInstallDir strict priority order, app/ normalization, and withInstallDirOverride.
+        mig("AppDataPaths: resolveInstallDir enforces priority order, normalizes app/ layout, and supports withInstallDirOverride",
+            run {
+                val tmp = java.io.File.createTempFile("adm-installdir-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val overrideRoot = java.io.File(tmp, "override-root").also { it.mkdirs() }
+                    val jpkgRoot = java.io.File(tmp, "jpkg-root").also { it.mkdirs() }
+                    val procRoot = java.io.File(tmp, "proc-root").also { it.mkdirs() }
+                    val csDirectRoot = java.io.File(tmp, "cs-direct-root").also { it.mkdirs() }
+                    val csAppRoot = java.io.File(tmp, "cs-app-root").also { it.mkdirs() }
+                    val fallbackRoot = java.io.File(tmp, "fallback-root").also { it.mkdirs() }
+
+                    val fromOverride = AppDataPaths.resolveInstallDir(
+                        overrideDir = overrideRoot,
+                        jpackageAppPath = java.io.File(jpkgRoot, "LinkpointPC.exe").path,
+                        processCommand = java.io.File(procRoot, "LinkpointPC.exe").path,
+                        codeSourceLocation = java.io.File(csDirectRoot, "linkpoint-pc.jar"),
+                        userDir = fallbackRoot.path,
+                    )
+                    val fromJpkg = AppDataPaths.resolveInstallDir(
+                        overrideDir = null,
+                        jpackageAppPath = java.io.File(jpkgRoot, "LinkpointPC.exe").path,
+                        processCommand = java.io.File(procRoot, "LinkpointPC.exe").path,
+                        codeSourceLocation = java.io.File(csDirectRoot, "linkpoint-pc.jar"),
+                        userDir = fallbackRoot.path,
+                    )
+                    val fromJpkgAppSubdir = AppDataPaths.resolveInstallDir(
+                        overrideDir = null,
+                        jpackageAppPath = java.io.File(java.io.File(jpkgRoot, "app"), "LinkpointPC.exe").path,
+                        processCommand = null,
+                        codeSourceLocation = null,
+                        userDir = fallbackRoot.path,
+                    )
+                    val fromProcess = AppDataPaths.resolveInstallDir(
+                        overrideDir = null,
+                        jpackageAppPath = "   ",
+                        processCommand = java.io.File(procRoot, "LinkpointPC.exe").path,
+                        codeSourceLocation = java.io.File(csDirectRoot, "linkpoint-pc.jar"),
+                        userDir = fallbackRoot.path,
+                    )
+                    val ignoredJavaProcess = AppDataPaths.resolveInstallDir(
+                        overrideDir = null,
+                        jpackageAppPath = null,
+                        processCommand = "/usr/bin/java",
+                        codeSourceLocation = java.io.File(csDirectRoot, "linkpoint-pc.jar"),
+                        userDir = fallbackRoot.path,
+                    )
+                    val fromCodeSourceAppLayout = AppDataPaths.resolveInstallDir(
+                        overrideDir = null,
+                        jpackageAppPath = null,
+                        processCommand = "/usr/bin/javaw",
+                        codeSourceLocation = java.io.File(java.io.File(csAppRoot, "app"), "linkpoint-pc.jar"),
+                        userDir = fallbackRoot.path,
+                    )
+                    val fromFallback = AppDataPaths.resolveInstallDir(
+                        overrideDir = null,
+                        jpackageAppPath = null,
+                        processCommand = null,
+                        codeSourceLocation = null,
+                        userDir = fallbackRoot.path,
+                    )
+                    val withOverride = AppDataPaths.withInstallDirOverride(overrideRoot) {
+                        AppDataPaths.installDir()
+                    }
+                    val restoredAfterOverride = AppDataPaths.installDir() != overrideRoot
+
+                    fromOverride == overrideRoot &&
+                        fromJpkg == jpkgRoot &&
+                        fromJpkgAppSubdir == jpkgRoot &&
+                        fromProcess == procRoot &&
+                        ignoredJavaProcess == csDirectRoot &&
+                        fromCodeSourceAppLayout == csAppRoot &&
+                        fromFallback == fallbackRoot &&
+                        withOverride == overrideRoot &&
+                        restoredAfterOverride
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 10. Non-install working directory preserves portable marker detection, IPC lockfile, protocol exe fallback, and native probes.
+        mig("AppDataPaths: installDir/dataDir overrides keep portable detection, IPC lockfile, protocol registrar, and VLC/WebView2/XInput probes independent of user.dir",
+            run {
+                val tmp = java.io.File.createTempFile("adm-cwd-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val installRoot = java.io.File(tmp, "install-root").also { it.mkdirs() }
+                    val dataRoot = java.io.File(tmp, "data-root").also { it.mkdirs() }
+                    java.io.File(installRoot, "linkpoint-portable.marker").writeText("portable\n")
+
+                    AppDataPaths.withInstallDirOverride(installRoot) {
+                        val portableDetected = AppDataPaths.isPortable(
+                            env = emptyMap(),
+                            props = emptyMap(),
+                            cliPortable = false,
+                        )
+                        val exePath = PcProtocolRegistrar.resolveExecutablePath(processCommand = "/usr/bin/java")
+                        val vlcDirs = LibVlcRuntime.candidateInstallDirs()
+                        val wv2Dirs = WebView2Runtime.candidateSearchDirs()
+                        val xinputDlls = XInputGamepadPoller.candidateDllFiles(codeSourceLocation = null)
+
+                        val lockOk = AppDataPaths.withDataDirOverride(dataRoot) {
+                            PcIpcLockInfo.defaultLockFile().canonicalFile ==
+                                java.io.File(dataRoot, PcIpcLockInfo.LOCK_FILE_NAME).canonicalFile
+                        }
+
+                        portableDetected &&
+                            java.io.File(exePath).canonicalFile == java.io.File(installRoot, "LinkpointPC.exe").canonicalFile &&
+                            vlcDirs.contains(java.io.File(installRoot, "vlc")) &&
+                            vlcDirs.contains(java.io.File(installRoot, "app/vlc")) &&
+                            wv2Dirs == listOf(installRoot, java.io.File(installRoot, "app"), java.io.File(installRoot, "runtime/bin")) &&
+                            xinputDlls.any { it.canonicalFile == java.io.File(java.io.File(installRoot, "app"), XInputGamepadPoller.NATIVE_DLL_NAME).canonicalFile } &&
+                            xinputDlls.any { it.canonicalFile == java.io.File(installRoot, XInputGamepadPoller.NATIVE_DLL_NAME).canonicalFile } &&
+                            lockOk
+                    }
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 11. All six previously bypassing feature stores resolve inside AppDataPaths.dataDir() and share chat_logs.
+        mig("AppDataPaths: teleport, offline companion, and notification stores resolve inside AppDataPaths.dataDir()",
+            run {
+                val dataRoot = java.io.File.createTempFile("adm-stores-v2-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    AppDataPaths.withDataDirOverride(dataRoot) {
+                        val rootPath = dataRoot.canonicalFile.toPath()
+                        val lmStore = PcOfflineLandmarkStore()
+                        val outfitStore = PcOfflineOutfitStore()
+                        val notifStore = PcNotificationStore()
+                        val paths = listOf(
+                            TeleportHistoryStore.historyFile("agni", "Alice Resident"),
+                            TeleportFavoritesStore.favoritesFile("agni", "Alice Resident"),
+                            lmStore.fileFor("agni", "Alice Resident"),
+                            outfitStore.fileFor("agni", "Alice Resident"),
+                            notifStore.fileForAgent("agent-123"),
+                        )
+                        val allInsideDataDir = paths.all { f -> f.canonicalFile.toPath().startsWith(rootPath) }
+
+                        // Verify PcOfflineCompanionRepository reads the same chat_logs directory as PcChatLogHost.
+                        val sharedChatStore = PcChatLogStore(AppDataPaths.file("chat_logs"))
+                        sharedChatStore.append(
+                            "agni_Alice Resident",
+                            PcChatLogRecord(1000L, "local", "Local", "Alice", "Hello from AppDataPaths", false),
+                        )
+                        val repo = PcOfflineCompanionRepository()
+                        val snap = repo.loadSnapshot(PcOfflineAccountKey("agni", "Second Life", "Alice Resident"))
+                        val chatShared = snap.chatLogs.singleOrNull()?.message == "Hello from AppDataPaths"
+                        allInsideDataDir && chatShared
+                    }
+                } finally { dataRoot.deleteRecursively() }
+            })
+
+        // 12. Incremental v2 migration on an already v1-migrated profile copies teleport, offline_cache, and notifications without overwriting existing targets.
+        mig("AppDataMigration: v2 incremental pass migrates teleport, offline_cache, and notifications from v1-migrated profiles without overwriting targets",
+            run {
+                val tmp = java.io.File.createTempFile("adm-v2-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val legacy = java.io.File(tmp, "install").also { it.mkdirs() }
+                    val target = java.io.File(tmp, "appdata").also { it.mkdirs() }
+                    // Simulate a profile already migrated under v1.
+                    java.io.File(target, AppDataMigration.MIGRATION_MARKER_NAME).writeText("# linkpoint-data-migration v1\n")
+                    // Legacy v1 file that should NOT be re-copied during v2 incremental pass.
+                    java.io.File(legacy, "linkpoint-camera-presets.txt").writeText("preset=legacy\n")
+                    // Legacy v2 files and directories.
+                    val slug = languagePreferenceSlug("agni", "Alice Resident")
+                    val legacyHist = java.io.File(legacy, "teleport-history-$slug.txt").also { it.writeText("legacy-hist\n") }
+                    val legacyFav = java.io.File(legacy, "teleport-favorites-$slug.txt").also { it.writeText("legacy-fav\n") }
+                    val legacyLm = java.io.File(legacy, "offline_cache/agni_Alice/landmarks.json").also {
+                        it.parentFile?.mkdirs()
+                        it.writeText("[{\"id\":\"1\"}]\n")
+                    }
+                    val legacyNotif = java.io.File(legacy, "notifications/notifications_agent.json").also {
+                        it.parentFile?.mkdirs()
+                        it.writeText("{\"legacy\":true}\n")
+                    }
+                    // Pre-existing newer target notification file must NOT be overwritten.
+                    val existingNotif = java.io.File(target, "notifications/notifications_agent.json").also {
+                        it.parentFile?.mkdirs()
+                        it.writeText("{\"newer\":true}\n")
+                    }
+
+                    val first = AppDataMigration.migrateIfNeeded(legacy, target)
+                    val second = AppDataMigration.migrateIfNeeded(legacy, target)
+
+                    first.status == AppDataMigration.Status.MIGRATED &&
+                        first.migratedCount == 3 &&
+                        first.skippedExistingCount == 1 &&
+                        first.failedCount == 0 &&
+                        java.io.File(target, AppDataMigration.MIGRATION_V2_MARKER_NAME).isFile &&
+                        java.io.File(target, "teleport-history-$slug.txt").readText() == "legacy-hist\n" &&
+                        java.io.File(target, "teleport-favorites-$slug.txt").readText() == "legacy-fav\n" &&
+                        java.io.File(target, "offline_cache/agni_Alice/landmarks.json").readText() == "[{\"id\":\"1\"}]\n" &&
+                        existingNotif.readText() == "{\"newer\":true}\n" &&
+                        !java.io.File(target, "linkpoint-camera-presets.txt").exists() &&
+                        legacyHist.isFile && legacyFav.isFile && legacyLm.isFile && legacyNotif.isFile &&
+                        second.status == AppDataMigration.Status.ALREADY_MIGRATED
+                } finally { tmp.deleteRecursively() }
+            })
+
+        mig("all 12 appdata-migration vectors ran", migRun == 12)
+    }
+
+    private fun runNativeLibraryBootstrapChecks() {
+        // 1. Creates app-local tmp/natives and pins all six properties when unset or OS-default temp.
+        check(
+            "NativeLibraryBootstrap: creates app-local tmp/natives and pins missing/default properties",
+            run {
+                val root = File.createTempFile("nlb-pin-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val osTemp = File(root, "os-temp").also { it.mkdirs() }
+                    val props = LinkedHashMap<String, String>()
+                    props[NativeLibraryBootstrap.PROP_JAVA_IO_TMPDIR] = osTemp.path
+                    val result = NativeLibraryBootstrap.initialize(
+                        installDir = root,
+                        currentVersion = LINKPOINT_PC_VERSION,
+                        getProperty = { props[it] },
+                        setProperty = { k, v -> props[k] = v },
+                        env = mapOf("TEMP" to osTemp.path),
+                    )
+                    val expectedNatives = File(File(root, "app"), "natives").absolutePath
+                    val expectedTmp = File(File(root, "tmp"), "natives").absolutePath
+                    val expectedLibPath =
+                        "$expectedNatives${File.pathSeparator}${File(root, "app").absolutePath}${File.pathSeparator}${root.absolutePath}"
+                    result.tempDirReady &&
+                        File(expectedTmp).isDirectory &&
+                        props[NativeLibraryBootstrap.PROP_JAVA_IO_TMPDIR] == expectedTmp &&
+                        props[NativeLibraryBootstrap.PROP_LWJGL_EXTRACT_PATH] == expectedTmp &&
+                        props[NativeLibraryBootstrap.PROP_JNA_TMPDIR] == expectedTmp &&
+                        props[NativeLibraryBootstrap.PROP_LWJGL_LIBRARY_PATH] == expectedNatives &&
+                        props[NativeLibraryBootstrap.PROP_JNA_BOOT_LIBRARY_PATH] == expectedNatives &&
+                        props[NativeLibraryBootstrap.PROP_JAVA_LIBRARY_PATH] == expectedLibPath
+                } finally {
+                    root.deleteRecursively()
+                }
+            },
+        )
+
+        // 2. Preserves explicit launcher overrides without overwriting any property or pruning outside installDir.
+        check(
+            "NativeLibraryBootstrap: preserves explicit launcher overrides without overwriting",
+            run {
+                val root = File.createTempFile("nlb-override-", "").also { it.delete(); it.mkdirs() }
+                val externalTmp = File.createTempFile("nlb-ext-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val externalOldVer = File(externalTmp, "6.0.4").also { it.mkdirs() }
+                    val customNatives = File(root, "custom-natives").path
+                    val customLibPath = "$customNatives${File.pathSeparator}${root.path}"
+                    val props = linkedMapOf(
+                        NativeLibraryBootstrap.PROP_JAVA_IO_TMPDIR to externalTmp.path,
+                        NativeLibraryBootstrap.PROP_LWJGL_EXTRACT_PATH to externalTmp.path,
+                        NativeLibraryBootstrap.PROP_JNA_TMPDIR to externalTmp.path,
+                        NativeLibraryBootstrap.PROP_LWJGL_LIBRARY_PATH to customNatives,
+                        NativeLibraryBootstrap.PROP_JNA_BOOT_LIBRARY_PATH to customNatives,
+                        NativeLibraryBootstrap.PROP_JAVA_LIBRARY_PATH to customLibPath,
+                    )
+                    val result = NativeLibraryBootstrap.initialize(
+                        installDir = root,
+                        currentVersion = LINKPOINT_PC_VERSION,
+                        getProperty = { props[it] },
+                        setProperty = { k, v -> props[k] = v },
+                        env = mapOf("TEMP" to "/var/tmp/unrelated"),
+                    )
+                    result.tempDirReady &&
+                        result.pinnedProperties.isEmpty() &&
+                        result.prunedStaleCount == 0 &&
+                        externalOldVer.isDirectory &&
+                        props[NativeLibraryBootstrap.PROP_JAVA_IO_TMPDIR] == externalTmp.path &&
+                        props[NativeLibraryBootstrap.PROP_LWJGL_LIBRARY_PATH] == customNatives &&
+                        props[NativeLibraryBootstrap.PROP_JNA_BOOT_LIBRARY_PATH] == customNatives &&
+                        props[NativeLibraryBootstrap.PROP_JAVA_LIBRARY_PATH] == customLibPath
+                } finally {
+                    root.deleteRecursively()
+                    externalTmp.deleteRecursively()
+                }
+            },
+        )
+
+        // 3. Removes stale version folders and stale extracted native files from older app versions.
+        check(
+            "NativeLibraryBootstrap: prunes stale version folders and old-version native files while keeping current version",
+            run {
+                val root = File.createTempFile("nlb-prune-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val tmpNatives = File(File(root, "tmp"), "natives").also { it.mkdirs() }
+                    val staleDir1 = File(tmpNatives, "6.0.5").also { it.mkdirs() }
+                    File(staleDir1, "webrtc-java.dll").writeText("old")
+                    val staleDir2 = File(tmpNatives, "v6.0.4").also { it.mkdirs() }
+                    File(staleDir2, "old.dll").writeText("old")
+                    val currentDir = File(tmpNatives, LINKPOINT_PC_VERSION).also { it.mkdirs() }
+                    File(currentDir, "keep.dll").writeText("current")
+                    val nonVersionDir = File(tmpNatives, "notes").also { it.mkdirs() }
+                    val staleLooseDll = File(tmpNatives, "webrtc-java-1.0.2.dll").also { it.writeText("stale") }
+                    val unrelatedFile = File(tmpNatives, "readme.txt").also { it.writeText("keep") }
+                    File(tmpNatives, NativeLibraryBootstrap.VERSION_MARKER_NAME).writeText("6.0.5\n")
+
+                    val props = linkedMapOf(NativeLibraryBootstrap.PROP_JAVA_IO_TMPDIR to tmpNatives.path)
+                    val result = NativeLibraryBootstrap.initialize(
+                        installDir = root,
+                        currentVersion = LINKPOINT_PC_VERSION,
+                        getProperty = { props[it] },
+                        setProperty = { k, v -> props[k] = v },
+                        env = emptyMap(),
+                    )
+                    val markerUpdated = File(tmpNatives, NativeLibraryBootstrap.VERSION_MARKER_NAME).readText().trim() ==
+                        LINKPOINT_PC_VERSION
+                    result.tempDirReady &&
+                        result.prunedStaleCount == 3 &&
+                        !staleDir1.exists() &&
+                        !staleDir2.exists() &&
+                        !staleLooseDll.exists() &&
+                        currentDir.isDirectory &&
+                        nonVersionDir.isDirectory &&
+                        unrelatedFile.isFile &&
+                        markerUpdated
+                } finally {
+                    root.deleteRecursively()
+                }
+            },
+        )
+
+        // 4. Never throws even when app-local tmp path is blocked by a regular file.
+        check(
+            "NativeLibraryBootstrap: never throws when tmp directory cannot be created",
+            run {
+                val root = File.createTempFile("nlb-fail-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    File(root, "tmp").writeText("blocker")
+                    val props = LinkedHashMap<String, String>()
+                    val result = NativeLibraryBootstrap.initialize(
+                        installDir = root,
+                        currentVersion = LINKPOINT_PC_VERSION,
+                        getProperty = { props[it] },
+                        setProperty = { k, v -> props[k] = v },
+                        env = emptyMap(),
+                    )
+                    !result.tempDirReady && result.prunedStaleCount == 0
+                } finally {
+                    root.deleteRecursively()
+                }
+            },
+        )
     }
 
     private fun runPass2Checks() {
@@ -36018,15 +36421,25 @@ object SelfTest {
                 description: String,
                 targetFolderId: java.util.UUID?,
                 nextOwnerMask: Int,
+            ): java.util.UUID = uploadedUuid
+            override suspend fun uploadTexture(name: String, imageBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = uploadedUuid
+            override suspend fun uploadMeshModel(name: String, llMeshBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = uploadedUuid
+            override suspend fun uploadSoundAsset(name: String, wavBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = uploadedUuid
+            override suspend fun uploadAnimationAsset(name: String, animBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = uploadedUuid
+            override suspend fun uploadMaterialAsset(name: String, gltfMaterialBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = uploadedUuid
+            override suspend fun uploadScriptAsset(name: String, scriptBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = uploadedUuid
+            override suspend fun uploadNotecardAsset(
+                name: String,
+                notecardBytes: ByteArray,
+                description: String,
+                targetFolderId: java.util.UUID?,
+                nextOwnerMask: Int,
             ): java.util.UUID {
-                if (spec == PcNewFileAgentInventoryProtocol.VERB_NOTECARD) {
-                    uploadCalls++
-                    lastUploadName = name
-                    lastUploadBytes = payloadBytes
-                    lastUploadFolder = targetFolderId
-                    return uploadBehavior()
-                }
-                return uploadedUuid
+                uploadCalls++
+                lastUploadName = name
+                lastUploadBytes = notecardBytes
+                lastUploadFolder = targetFolderId
+                return uploadBehavior()
             }
         }
 
@@ -37174,6 +37587,788 @@ object SelfTest {
         }
     }
 
+    /**
+     * Live local HttpServer tests verifying Second Life / OpenSim HTTP protocol guardrails:
+     * 1. Verbatim `http://` capability URL handling without dropping, filtering, or rewriting.
+     * 2. Explicit bounded manual redirect loop in `PcBoundedHttp` (`301`/`302`/`303`/`307`/`308`,
+     *    `Range` and `Accept` header preservation, method/body preservation on `307`/`308`,
+     *    relative `Location` resolution, cross-origin sensitive header stripping, cross-protocol
+     *    `https://` <-> `http://` redirects, and `MAX_REDIRECTS` hop cap enforcement).
+     * 3. `MeshLodFetcher` does not persistently negative-cache transient download failures
+     *    (HTTP 503/404) while preserving `failure(id)` observability and retrying on subsequent requests.
+     */
+    private fun runHttpRedirectAndMeshRetryChecks() {
+        val serverA = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val serverB = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val portA = serverA.address.port
+        val portB = serverB.address.port
+        val baseA = "http://127.0.0.1:$portA"
+        val baseB = "http://127.0.0.1:$portB"
+
+        var capSeenUri = ""
+        var capSeenAccept: String? = null
+        var capSeenRange: String? = null
+        serverA.createContext("/cap/") { ex ->
+            capSeenUri = ex.requestURI.toString()
+            capSeenAccept = ex.requestHeaders.getFirst("Accept")
+            capSeenRange = ex.requestHeaders.getFirst("Range")
+            val body = "cap-ok".encodeToByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+
+        val lastMethod = java.util.concurrent.atomic.AtomicReference("")
+        val lastBody = java.util.concurrent.atomic.AtomicReference("")
+        val lastAccept = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val lastRange = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val lastAuth = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val lastContentType = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val lastQuery = java.util.concurrent.atomic.AtomicReference<String?>(null)
+
+        serverA.createContext("/target/final") { ex ->
+            lastMethod.set(ex.requestMethod)
+            lastBody.set(ex.requestBody.readBytes().decodeToString())
+            lastAccept.set(ex.requestHeaders.getFirst("Accept"))
+            lastRange.set(ex.requestHeaders.getFirst("Range"))
+            lastAuth.set(ex.requestHeaders.getFirst("Authorization"))
+            lastContentType.set(ex.requestHeaders.getFirst("Content-Type"))
+            lastQuery.set(ex.requestURI.rawQuery)
+            val resp = "${ex.requestMethod}:${lastBody.get()}".encodeToByteArray()
+            ex.sendResponseHeaders(200, resp.size.toLong())
+            ex.responseBody.use { it.write(resp) }
+        }
+
+        fun addRedirect(path: String, code: Int, location: String) {
+            serverA.createContext(path) { ex ->
+                ex.requestBody.readBytes()
+                ex.responseHeaders.add("Location", location)
+                ex.sendResponseHeaders(code, -1)
+                ex.close()
+            }
+        }
+        addRedirect("/r301", 301, "/target/final?from=301")
+        addRedirect("/nested/r302", 302, "../target/final?from=302")
+        addRedirect("/r303", 303, "/target/final?from=303")
+        addRedirect("/r307", 307, "/target/final?from=307")
+        addRedirect("/r308", 308, "/target/final?from=308")
+        addRedirect("/cross-origin", 302, "$baseB/cross-final")
+
+        serverA.createContext("/hop/") { ex ->
+            val n = ex.requestURI.path.substringAfter("/hop/").toIntOrNull() ?: 0
+            if (n < PcBoundedHttp.MAX_REDIRECTS) {
+                ex.responseHeaders.add("Location", "/hop/${n + 1}")
+                ex.sendResponseHeaders(302, -1)
+                ex.close()
+            } else {
+                val resp = "hop-$n".encodeToByteArray()
+                ex.sendResponseHeaders(200, resp.size.toLong())
+                ex.responseBody.use { it.write(resp) }
+            }
+        }
+        serverA.createContext("/hop-over/") { ex ->
+            val n = ex.requestURI.path.substringAfter("/hop-over/").toIntOrNull() ?: 0
+            if (n <= PcBoundedHttp.MAX_REDIRECTS) {
+                ex.responseHeaders.add("Location", "/hop-over/${n + 1}")
+                ex.sendResponseHeaders(302, -1)
+                ex.close()
+            } else {
+                val resp = "too-far".encodeToByteArray()
+                ex.sendResponseHeaders(200, resp.size.toLong())
+                ex.responseBody.use { it.write(resp) }
+            }
+        }
+
+        val crossAccept = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val crossRange = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val crossAuth = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val crossCookie = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val crossProxyAuth = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        serverB.createContext("/cross-final") { ex ->
+            crossAccept.set(ex.requestHeaders.getFirst("Accept"))
+            crossRange.set(ex.requestHeaders.getFirst("Range"))
+            crossAuth.set(ex.requestHeaders.getFirst("Authorization"))
+            crossCookie.set(ex.requestHeaders.getFirst("Cookie"))
+            crossProxyAuth.set(ex.requestHeaders.getFirst("Proxy-Authorization"))
+            val resp = "cross-ok".encodeToByteArray()
+            ex.sendResponseHeaders(200, resp.size.toLong())
+            ex.responseBody.use { it.write(resp) }
+        }
+
+        // Minimal two-LOD LLMesh fixture for live MeshLodFetcher retry tests.
+        class RetryMeshB {
+            val out = java.io.ByteArrayOutputStream()
+            fun raw(vararg b: Int) = apply { b.forEach { out.write(it) } }
+            fun i32(v: Int) = apply { out.write(java.nio.ByteBuffer.allocate(4).putInt(v).array()) }
+            fun key(k: String) = apply { raw('k'.code).i32(k.length); out.write(k.toByteArray()) }
+            fun int(v: Int) = apply { raw('i'.code).i32(v) }
+            fun real(v: Double) = apply { raw('r'.code); out.write(java.nio.ByteBuffer.allocate(8).putDouble(v).array()) }
+            fun bin(b: ByteArray) = apply { raw('b'.code).i32(b.size); out.write(b) }
+            fun map(n: Int) = raw('{'.code).i32(n)
+            fun endMap() = raw('}'.code)
+            fun arr(n: Int) = raw('['.code).i32(n)
+            fun endArr() = raw(']'.code)
+            fun bytes() = out.toByteArray()
+        }
+        fun retryU16s(vararg v: Int): ByteArray {
+            val o = java.io.ByteArrayOutputStream()
+            for (x in v) {
+                o.write(x and 0xFF)
+                o.write(x ushr 8)
+            }
+            return o.toByteArray()
+        }
+        fun retryDeflate(b: ByteArray): ByteArray {
+            val d = java.util.zip.Deflater()
+            d.setInput(b)
+            d.finish()
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(1024)
+            while (!d.finished()) out.write(buf, 0, d.deflate(buf))
+            d.end()
+            return out.toByteArray()
+        }
+        fun retrySubmesh(tris: IntArray): ByteArray {
+            val verts = intArrayOf(0, 0, 0, 65535, 0, 0, 0, 65535, 0, 65535, 65535, 0)
+            return RetryMeshB().arr(1).map(5)
+                .key("Position").bin(retryU16s(*verts))
+                .key("Normal").bin(retryU16s(32768, 32768, 65535, 32768, 32768, 65535, 32768, 32768, 65535, 32768, 32768, 65535))
+                .key("TexCoord0").bin(retryU16s(0, 0, 65535, 0, 0, 65535, 65535, 65535))
+                .key("TriangleList").bin(retryU16s(*tris))
+                .key("PositionDomain").map(2)
+                .key("Min").arr(3).real(-0.5).real(-0.5).real(-0.5).endArr()
+                .key("Max").arr(3).real(0.5).real(0.5).real(0.5).endArr()
+                .endMap().endMap().endArr().bytes()
+        }
+        val highChunk = retryDeflate(retrySubmesh(intArrayOf(0, 1, 2, 1, 3, 2)))
+        val lowChunk = retryDeflate(retrySubmesh(intArrayOf(0, 1, 2)))
+        val validMeshBytes = RetryMeshB().map(2)
+            .key("high_lod").map(2).key("offset").int(0).key("size").int(highChunk.size).endMap()
+            .key("lowest_lod").map(2).key("offset").int(highChunk.size).key("size").int(lowChunk.size).endMap()
+            .endMap().bytes() + highChunk + lowChunk
+
+        val id503 = Uuid.fromString("aaaaaaaa-0000-0000-0000-000000000503")
+        val id404 = Uuid.fromString("aaaaaaaa-0000-0000-0000-000000000404")
+        val meshAttempts = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+        val meshLastAccept = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        serverA.createContext("/GetMesh2") { ex ->
+            meshLastAccept.set(ex.requestHeaders.getFirst("Accept"))
+            val query = ex.requestURI.rawQuery.orEmpty()
+            val meshId = query.substringAfter("mesh_id=", "").substringBefore("&")
+            val attempt = meshAttempts.computeIfAbsent(meshId) { java.util.concurrent.atomic.AtomicInteger(0) }.incrementAndGet()
+            when {
+                meshId == id503.toString() && attempt == 1 -> {
+                    ex.sendResponseHeaders(503, -1)
+                    ex.close()
+                }
+                meshId == id404.toString() && attempt == 1 -> {
+                    ex.sendResponseHeaders(404, -1)
+                    ex.close()
+                }
+                else -> {
+                    ex.sendResponseHeaders(200, validMeshBytes.size.toLong())
+                    ex.responseBody.use { it.write(validMeshBytes) }
+                }
+            }
+        }
+
+        serverA.start()
+        serverB.start()
+        try {
+            val http = PcBoundedHttp()
+            kotlinx.coroutines.runBlocking {
+                // 1. Verbatim http:// capability URL handling.
+                val capPath = "/cap/01234567-89ab-cdef-0123-456789abcdef?auth=tok-1&opaque=yes"
+                val capResp = http.get(
+                    "$baseA$capPath",
+                    headers = mapOf(
+                        "Accept" to "application/vnd.ll.mesh",
+                        "Range" to "bytes=0-63",
+                    ),
+                )
+                check("http protocol: http:// capability URLs are sent verbatim without dropping, filtering, or rewriting",
+                    capResp.ok && capResp.text == "cap-ok" &&
+                        capSeenUri == capPath &&
+                        capSeenAccept == "application/vnd.ll.mesh" &&
+                        capSeenRange == "bytes=0-63")
+
+                // 2a. 301 & 302 GET redirects: relative Location resolution + Range/Accept/same-origin Auth preservation.
+                val r301 = http.get(
+                    "$baseA/r301",
+                    headers = mapOf(
+                        "Accept" to "application/vnd.ll.mesh",
+                        "Range" to "bytes=10-20",
+                        "Authorization" to "Bearer same-origin",
+                    ),
+                )
+                val r301Ok = r301.ok && lastMethod.get() == "GET" && lastQuery.get() == "from=301" &&
+                    lastAccept.get() == "application/vnd.ll.mesh" &&
+                    lastRange.get() == "bytes=10-20" &&
+                    lastAuth.get() == "Bearer same-origin"
+
+                val r302 = http.get(
+                    "$baseA/nested/r302",
+                    headers = mapOf(
+                        "Accept" to "image/x-j2c",
+                        "Range" to "bytes=0-599",
+                    ),
+                )
+                val r302Ok = r302.ok && lastMethod.get() == "GET" && lastQuery.get() == "from=302" &&
+                    lastAccept.get() == "image/x-j2c" &&
+                    lastRange.get() == "bytes=0-599"
+
+                check("http redirect: 301/302 resolve relative Location and preserve Range, Accept, and same-origin headers",
+                    r301Ok && r302Ok)
+
+                // 2b. 307/308 preserve method, body, Content-Type, Range, and Accept.
+                val r307 = http.post(
+                    "$baseA/r307",
+                    body = "payload-307".encodeToByteArray(),
+                    contentType = "application/llsd+xml",
+                    headers = mapOf(
+                        "Accept" to "application/llsd+xml",
+                        "Range" to "bytes=0-127",
+                    ),
+                )
+                val r307Ok = r307.ok && r307.text == "POST:payload-307" &&
+                    lastMethod.get() == "POST" && lastBody.get() == "payload-307" &&
+                    lastContentType.get() == "application/llsd+xml" &&
+                    lastAccept.get() == "application/llsd+xml" &&
+                    lastRange.get() == "bytes=0-127"
+
+                val r308 = http.post(
+                    "$baseA/r308",
+                    body = "payload-308".encodeToByteArray(),
+                    contentType = "application/octet-stream",
+                    headers = mapOf(
+                        "Accept" to "application/vnd.ll.mesh",
+                        "Range" to "bytes=128-255",
+                    ),
+                )
+                val r308Ok = r308.ok && r308.text == "POST:payload-308" &&
+                    lastMethod.get() == "POST" && lastBody.get() == "payload-308" &&
+                    lastContentType.get() == "application/octet-stream" &&
+                    lastAccept.get() == "application/vnd.ll.mesh" &&
+                    lastRange.get() == "bytes=128-255"
+
+                check("http redirect: 307/308 preserve POST method, body, Content-Type, Range, and Accept",
+                    r307Ok && r308Ok)
+
+                // 2c. 301/302/303 switch POST to GET with empty body while preserving Range and Accept.
+                val p301 = http.post(
+                    "$baseA/r301",
+                    body = "drop-me".encodeToByteArray(),
+                    contentType = "text/plain",
+                    headers = mapOf("Accept" to "application/llsd+xml", "Range" to "bytes=0-10"),
+                )
+                val p301Ok = p301.ok && lastMethod.get() == "GET" && lastBody.get().isEmpty() &&
+                    lastAccept.get() == "application/llsd+xml" && lastRange.get() == "bytes=0-10"
+
+                val p303 = http.post(
+                    "$baseA/r303",
+                    body = "drop-303".encodeToByteArray(),
+                    contentType = "text/plain",
+                    headers = mapOf("Accept" to "application/llsd+xml", "Range" to "bytes=1-11"),
+                )
+                val p303Ok = p303.ok && lastMethod.get() == "GET" && lastBody.get().isEmpty() &&
+                    lastAccept.get() == "application/llsd+xml" && lastRange.get() == "bytes=1-11"
+
+                check("http redirect: 301/303 switch POST to bodyless GET while preserving Range and Accept",
+                    p301Ok && p303Ok)
+
+                // 2d. Cross-origin hop strips Authorization/Cookie/Proxy-Authorization while preserving Range/Accept.
+                val crossResp = http.get(
+                    "$baseA/cross-origin",
+                    headers = mapOf(
+                        "Accept" to "application/vnd.ll.mesh",
+                        "Range" to "bytes=0-99",
+                        "Authorization" to "Bearer secret",
+                        "Cookie" to "sid=xyz",
+                        "Proxy-Authorization" to "Basic abc",
+                    ),
+                )
+                check("http redirect: cross-origin hop strips sensitive headers while preserving Range and Accept",
+                    crossResp.ok && crossResp.text == "cross-ok" &&
+                        crossAccept.get() == "application/vnd.ll.mesh" &&
+                        crossRange.get() == "bytes=0-99" &&
+                        crossAuth.get() == null &&
+                        crossCookie.get() == null &&
+                        crossProxyAuth.get() == null)
+
+                // 2e. Redirect hop cap: MAX_REDIRECTS succeeds, MAX_REDIRECTS + 1 throws IOException.
+                val atCap = http.get("$baseA/hop/0")
+                val overCapErr = runCatching { http.get("$baseA/hop-over/0") }.exceptionOrNull()
+                check("http redirect: enforces MAX_REDIRECTS hop cap (10 succeeds, 11 throws IOException)",
+                    atCap.ok && atCap.text == "hop-${PcBoundedHttp.MAX_REDIRECTS}" &&
+                        overCapErr is java.io.IOException &&
+                        overCapErr.message?.contains("Too many HTTP redirects") == true)
+
+                // 2f. Cross-protocol redirects (https:// -> http:// and http:// -> https://) with instanceFollowRedirects = false.
+                val observedUrls = ArrayList<String>()
+                val observedFollowFlags = ArrayList<Boolean>()
+                val observedHeaders = ArrayList<Map<String, String>>()
+                val stubHttp = PcBoundedHttp { targetUrl ->
+                    observedUrls += targetUrl.toString()
+                    object : java.net.HttpURLConnection(targetUrl) {
+                        private val reqProps = LinkedHashMap<String, String>()
+                        private val bodyOut = java.io.ByteArrayOutputStream()
+                        override fun setRequestProperty(key: String?, value: String?) {
+                            if (key != null && value != null) reqProps[key] = value
+                        }
+                        override fun getOutputStream(): java.io.OutputStream = bodyOut
+                        override fun getResponseCode(): Int {
+                            observedFollowFlags += instanceFollowRedirects
+                            observedHeaders += LinkedHashMap(reqProps)
+                            return when (targetUrl.toString()) {
+                                "https://sim.example/cap/1" -> 302
+                                "http://cdn.example/mesh/1" -> 200
+                                else -> 404
+                            }
+                        }
+                        override fun getHeaderField(name: String?): String? = when {
+                            name.equals("Location", ignoreCase = true) && targetUrl.toString() == "https://sim.example/cap/1" ->
+                                "http://cdn.example/mesh/1"
+                            else -> null
+                        }
+                        override fun getContentLengthLong(): Long = if (targetUrl.toString() == "http://cdn.example/mesh/1") 6L else 0L
+                        override fun getInputStream(): java.io.InputStream =
+                            if (targetUrl.toString() == "http://cdn.example/mesh/1") "cdn-ok".encodeToByteArray().inputStream()
+                            else ByteArray(0).inputStream()
+                        override fun disconnect() {}
+                        override fun usingProxy(): Boolean = false
+                        override fun connect() {}
+                    }
+                }
+                val crossProto = stubHttp.get(
+                    "https://sim.example/cap/1",
+                    headers = mapOf(
+                        "Accept" to "application/vnd.ll.mesh",
+                        "Range" to "bytes=0-31",
+                        "Authorization" to "Bearer top-secret",
+                    ),
+                )
+                check("http redirect: allows https:// -> http:// cross-protocol redirect with instanceFollowRedirects=false",
+                    crossProto.ok && crossProto.text == "cdn-ok" &&
+                        observedUrls == listOf("https://sim.example/cap/1", "http://cdn.example/mesh/1") &&
+                        observedFollowFlags == listOf(false, false) &&
+                        observedHeaders.size == 2 &&
+                        observedHeaders[1]["Accept"] == "application/vnd.ll.mesh" &&
+                        observedHeaders[1]["Range"] == "bytes=0-31" &&
+                        "Authorization" !in observedHeaders[1])
+
+                // 3. MeshLodFetcher does NOT persistently negative-cache transient 503/404 failures.
+                val meshScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val fetcher = MeshLodFetcher(http, meshScope, { "$baseA/GetMesh2" })
+
+                    // HTTP 503 on first attempt -> evicted from cache, failure(id) populated -> retry succeeds.
+                    val first503 = fetcher.request(id503)!!.await()
+                    val afterFirst503Failed = first503.isFailure &&
+                        fetcher.peek(id503) == null &&
+                        fetcher.failure(id503) != null &&
+                        fetcher.downloadEntryCount == 0 &&
+                        fetcher.decodedEntryCount == 0
+
+                    val retry503 = fetcher.request(id503)!!.await()
+                    val afterRetry503Ok = retry503.isSuccess &&
+                        retry503.getOrNull()?.lod == "high_lod" &&
+                        fetcher.peek(id503) != null &&
+                        fetcher.failure(id503) == null &&
+                        meshAttempts[id503.toString()]?.get() == 2
+
+                    // Third request serves from cache without hitting server again.
+                    val cached503 = fetcher.request(id503)!!.await()
+                    val cachedHitOk = cached503.isSuccess && meshAttempts[id503.toString()]?.get() == 2
+
+                    // HTTP 404 on first attempt -> evicted from cache, failure(id) populated -> retry succeeds.
+                    val first404 = fetcher.request(id404)!!.await()
+                    val afterFirst404Failed = first404.isFailure &&
+                        fetcher.peek(id404) == null &&
+                        fetcher.failure(id404) != null &&
+                        fetcher.downloadEntryCount == 1 &&
+                        fetcher.decodedEntryCount == 1
+
+                    val retry404 = fetcher.request(id404)!!.await()
+                    val afterRetry404Ok = retry404.isSuccess &&
+                        retry404.getOrNull()?.lod == "high_lod" &&
+                        fetcher.peek(id404) != null &&
+                        fetcher.failure(id404) == null &&
+                        meshAttempts[id404.toString()]?.get() == 2 &&
+                        meshLastAccept.get() == "application/vnd.ll.mesh"
+
+                    check("mesh retry: MeshLodFetcher evicts transient 503/404 failures and retries cleanly on next request",
+                        afterFirst503Failed && afterRetry503Ok && cachedHitOk &&
+                            afterFirst404Failed && afterRetry404Ok)
+                } finally {
+                    meshScope.cancel()
+                }
+            }
+        } finally {
+            serverA.stop(0)
+            serverB.stop(0)
+        }
+    }
+
+    /**
+     * Regression checks for cached HUD layouts, scalar linksetBounds,
+     * 2D layer + per-prim slab AABB culling, high-triangle multi-prim
+     * picking accuracy/timing, and synchronized CPU pick caches.
+     */
+    private fun runHudPickingOptimizationChecks() {
+        fun closeToF(a: Float, b: Float, eps: Float = 1e-4f): Boolean = kotlin.math.abs(a - b) <= eps
+        fun vecClose(a: Vec3, b: Vec3, eps: Float = 1e-3f): Boolean =
+            closeToF(a.x, b.x, eps) && closeToF(a.y, b.y, eps) && closeToF(a.z, b.z, eps)
+
+        // 1. Scalar rotated half-extent linksetBounds matches brute-force 8-corner transform.
+        val qRoot = Quat(0.18f, -0.27f, 0.36f, 0.87344146f)
+        val qChild = Quat(-0.31f, 0.42f, -0.15f, 0.8396428f)
+        val qGrand = Quat(0.25f, 0.25f, 0.5f, 0.7905694f)
+        val rotRoot = SimObject(localId = 8001L, parentId = 0L, position = Vec3(0.1f, -0.2f, 0.15f), rotation = qRoot, scale = Vec3(0.3f, 0.7f, 0.4f))
+        val rotChild = SimObject(localId = 8002L, parentId = 8001L, position = Vec3(-0.05f, 0.6f, -0.35f), rotation = qChild, scale = Vec3(0.2f, 0.45f, 0.8f))
+        val rotGrand = SimObject(localId = 8003L, parentId = 8002L, position = Vec3(0.08f, -0.4f, 0.5f), rotation = qGrand, scale = Vec3(0.15f, 0.35f, 0.25f))
+        val rotMembers = listOf(rotRoot, rotChild, rotGrand)
+        val scalarBounds = Hud.linksetBounds(rotMembers)!!
+        val rotTransforms = Hud.linksetTransforms(rotMembers)
+        var bruteMinX = Float.POSITIVE_INFINITY
+        var bruteMinY = Float.POSITIVE_INFINITY
+        var bruteMinZ = Float.POSITIVE_INFINITY
+        var bruteMaxX = Float.NEGATIVE_INFINITY
+        var bruteMaxY = Float.NEGATIVE_INFINITY
+        var bruteMaxZ = Float.NEGATIVE_INFINITY
+        for (m in rotMembers) {
+            val (pos, rot) = rotTransforms[m.localId]!!
+            val hx = kotlin.math.abs(m.scale.x) * 0.5f
+            val hy = kotlin.math.abs(m.scale.y) * 0.5f
+            val hz = kotlin.math.abs(m.scale.z) * 0.5f
+            var sx = -hx
+            var xi = 0
+            while (xi < 2) {
+                var sy = -hy
+                var yi = 0
+                while (yi < 2) {
+                    var sz = -hz
+                    var zi = 0
+                    while (zi < 2) {
+                        val c = pos + rot.rotate(Vec3(sx, sy, sz))
+                        if (c.x < bruteMinX) bruteMinX = c.x
+                        if (c.x > bruteMaxX) bruteMaxX = c.x
+                        if (c.y < bruteMinY) bruteMinY = c.y
+                        if (c.y > bruteMaxY) bruteMaxY = c.y
+                        if (c.z < bruteMinZ) bruteMinZ = c.z
+                        if (c.z > bruteMaxZ) bruteMaxZ = c.z
+                        sz = hz
+                        zi++
+                    }
+                    sy = hy
+                    yi++
+                }
+                sx = hx
+                xi++
+            }
+        }
+        check("hud perf: scalar linksetBounds matches brute-force 8-corner rotated bounds across multi-level linkset",
+            closeToF(scalarBounds.min.x, bruteMinX, 1e-4f) &&
+                closeToF(scalarBounds.min.y, bruteMinY, 1e-4f) &&
+                closeToF(scalarBounds.min.z, bruteMinZ, 1e-4f) &&
+                closeToF(scalarBounds.max.x, bruteMaxX, 1e-4f) &&
+                closeToF(scalarBounds.max.y, bruteMaxY, 1e-4f) &&
+                closeToF(scalarBounds.max.z, bruteMaxZ, 1e-4f))
+
+        // 2. Build a 16-prim (4x4 grid) high-triangle mesh HUD (20x20 grid = 800 tris/prim = 12,800 tris total).
+        val gridN = 20
+        val vertsPerSide = gridN + 1
+        val densePositions = FloatArray(vertsPerSide * vertsPerSide * 3)
+        val denseNormals = FloatArray(vertsPerSide * vertsPerSide * 3)
+        val denseUvs = FloatArray(vertsPerSide * vertsPerSide * 2)
+        val denseIndices = IntArray(gridN * gridN * 6)
+        var vIdx = 0
+        var r = 0
+        while (r < vertsPerSide) {
+            val vFrac = r.toFloat() / gridN.toFloat()
+            val zCoord = -0.5f + vFrac
+            var c = 0
+            while (c < vertsPerSide) {
+                val uFrac = c.toFloat() / gridN.toFloat()
+                val yCoord = -0.5f + uFrac
+                densePositions[vIdx * 3] = -0.5f
+                densePositions[vIdx * 3 + 1] = yCoord
+                densePositions[vIdx * 3 + 2] = zCoord
+                denseNormals[vIdx * 3] = -1f
+                denseNormals[vIdx * 3 + 1] = 0f
+                denseNormals[vIdx * 3 + 2] = 0f
+                denseUvs[vIdx * 2] = uFrac
+                denseUvs[vIdx * 2 + 1] = vFrac
+                vIdx++
+                c++
+            }
+            r++
+        }
+        var idxPos = 0
+        var gr = 0
+        while (gr < gridN) {
+            var gc = 0
+            while (gc < gridN) {
+                val tl = gr * vertsPerSide + gc
+                val tr = tl + 1
+                val bl = tl + vertsPerSide
+                val br = bl + 1
+                denseIndices[idxPos++] = tl
+                denseIndices[idxPos++] = tr
+                denseIndices[idxPos++] = br
+                denseIndices[idxPos++] = tl
+                denseIndices[idxPos++] = br
+                denseIndices[idxPos++] = bl
+                gc++
+            }
+            gr++
+        }
+        val denseFace = app.linkpoint.core.scene.MeshFace(
+            faceIndex = 3,
+            positions = densePositions,
+            normals = denseNormals,
+            uvs = denseUvs,
+            indices = denseIndices,
+        )
+        val denseFaceList = listOf(denseFace)
+
+        val btnTe = app.linkpoint.core.scene.FaceAppearance(
+            textureId = Uuid.ZERO,
+            color = floatArrayOf(1f, 1f, 1f, 1f),
+            repeatU = 2f,
+            repeatV = 1.5f,
+            glow = 0f,
+            offsetU = 0.1f,
+            offsetV = -0.2f,
+            rotation = 0f,
+        )
+        val gridRootId = 9000L
+        val gridMembers = ArrayList<SimObject>(16)
+        // Root at cell (0, 0), 15 children at remaining cells of 4x4 grid spanning y,z in [-0.75, 0.75].
+        var cellIdx = 0
+        var row = 0
+        while (row < 4) {
+            var col = 0
+            while (col < 4) {
+                val id = gridRootId + cellIdx.toLong()
+                val cy = -0.6f + col * 0.4f
+                val cz = -0.6f + row * 0.4f
+                val obj = if (cellIdx == 0) {
+                    SimObject(
+                        localId = id,
+                        parentId = 0L,
+                        position = Vec3(0f, cy, cz),
+                        scale = Vec3(0.1f, 0.3f, 0.3f),
+                    )
+                } else {
+                    SimObject(
+                        localId = id,
+                        parentId = gridRootId,
+                        position = Vec3(0f, cy - (-0.6f), cz - (-0.6f)),
+                        scale = Vec3(0.1f, 0.3f, 0.3f),
+                        textures = if (row == 2 && col == 1) app.linkpoint.core.scene.TextureEntry(btnTe, mapOf(3 to btnTe)) else null,
+                    )
+                }
+                gridMembers += obj
+                cellIdx++
+                col++
+            }
+            row++
+        }
+        val gridTransforms = Hud.linksetTransforms(gridMembers)
+        val gridBounds = Hud.linksetBounds(gridMembers, gridTransforms)!!
+        val gridAabbs = Hud.linksetPrimAabbs(gridMembers, gridTransforms)
+        val vpW = 1280
+        val vpH = 720
+        val aspect = vpW.toFloat() / vpH.toFloat()
+        val gridFit = Hud.fit(gridBounds, HudLayoutTransform(), AttachmentPoint.HudCenter, aspect)
+        val gridRect = Hud.layerScreenRect(gridBounds, gridFit, vpW, vpH)
+        val gridLayer = HudPicker.HudPickLayer(
+            rootLocalId = gridRootId,
+            point = AttachmentPoint.HudCenter,
+            members = gridMembers,
+            bounds = gridBounds,
+            fit = gridFit,
+            transforms = gridTransforms,
+            hudModel = gridFit.modelMatrix(),
+            screenRect = gridRect,
+            primAabbs = gridAabbs,
+        )
+
+        // 3. Empty viewport click rejects without invoking facesFor on any prim.
+        var missFacesCalls = 0
+        val missHit = HudPicker.pickMulti(
+            layersBackToFront = listOf(gridLayer),
+            viewportW = vpW,
+            viewportH = vpH,
+            touchX = 8,
+            touchY = 8,
+            facesFor = {
+                missFacesCalls++
+                denseFaceList
+            },
+            useScreenRect = true,
+        )
+        var missNoRectFacesCalls = 0
+        val missNoRectHit = HudPicker.pickMulti(
+            layersBackToFront = listOf(gridLayer),
+            viewportW = vpW,
+            viewportH = vpH,
+            touchX = 8,
+            touchY = 8,
+            facesFor = {
+                missNoRectFacesCalls++
+                denseFaceList
+            },
+            useScreenRect = false,
+        )
+        check("hud perf: empty viewport click rejects all layers in O(1) with 0 prim/triangle tests",
+            missHit == null && missFacesCalls == 0 && missNoRectHit == null && missNoRectFacesCalls == 0)
+
+        // 4. Target cell (row=2, col=1 -> cellIdx=9 -> localId=9009): verify AABB culling + exact LSL contract values.
+        val targetId = gridRootId + 9L
+        val targetPos = gridTransforms[targetId]!!.first
+        val targetScreen = gridFit.toScreen(targetPos)
+        val targetPx = (((targetScreen.x / aspect) + 1f) * 0.5f * vpW).toInt()
+        val targetPy = ((1f - targetScreen.y) * 0.5f * vpH).toInt()
+        var hitFacesCalls = 0
+        val gridHit = HudPicker.pickMulti(
+            layersBackToFront = listOf(gridLayer),
+            viewportW = vpW,
+            viewportH = vpH,
+            touchX = targetPx,
+            touchY = targetPy,
+            facesFor = {
+                hitFacesCalls++
+                denseFaceList
+            },
+            useScreenRect = true,
+        )
+        val (expBtnS, expBtnT) = HudPicker.teTransform(0.5f, 0.5f, btnTe)
+        check("hud perf: per-prim slab AABB culls 15 non-intersecting prims and returns exact UV/ST/normal/binormal",
+            gridHit != null &&
+                gridHit.pick.localId == targetId &&
+                gridHit.pick.faceIndex == 3 &&
+                hitFacesCalls == 1 &&
+                closeToF(gridHit.pick.u, 0.5f, 0.03f) &&
+                closeToF(gridHit.pick.v, 0.5f, 0.03f) &&
+                closeToF(gridHit.pick.s, expBtnS, 0.06f) &&
+                closeToF(gridHit.pick.t, expBtnT, 0.06f) &&
+                vecClose(gridHit.pick.normal, Vec3(-1f, 0f, 0f), 0.01f) &&
+                closeToF(gridHit.pick.binormal.length(), 1f, 0.01f),
+            "hit=$gridHit facesCalls=$hitFacesCalls")
+
+        // 5. Timing regression check: 200 misses + 50 high-triangle hits across 12,800-tri multi-prim HUD.
+        val t0Ns = System.nanoTime()
+        var missIter = 0
+        while (missIter < 200) {
+            HudPicker.pickMulti(listOf(gridLayer), vpW, vpH, 8, 8, facesFor = { denseFaceList }, useScreenRect = true)
+            missIter++
+        }
+        var hitIter = 0
+        var lastTimedHit: HudPicker.HudMultiPickResult? = null
+        while (hitIter < 50) {
+            lastTimedHit = HudPicker.pickMulti(listOf(gridLayer), vpW, vpH, targetPx, targetPy, facesFor = { denseFaceList }, useScreenRect = true)
+            hitIter++
+        }
+        val elapsedMs = (System.nanoTime() - t0Ns) / 1_000_000L
+        check("hud perf: 200 empty misses + 50 hits on 16-prim 12,800-triangle HUD complete quickly (< 500 ms)",
+            lastTimedHit != null && lastTimedHit.pick.localId == targetId && elapsedMs < 500L,
+            "elapsedMs=$elapsedMs")
+
+        // 6. SceneRenderer HUD layout caching, invalidation, and synchronized CPU pick caches.
+        val hudRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
+        hudRenderer.hudDisplay.reconcileWornHuds(listOf(gridRootId))
+        hudRenderer.seedHudStateForTest(
+            version = 1L,
+            objs = gridMembers,
+            pointByRoot = mapOf(gridRootId to AttachmentPoint.HudCenter),
+        )
+        val firstLayers = hudRenderer.syncHudLayoutForTest(vpW, vpH)
+        var frameIdx = 0
+        while (frameIdx < 5) {
+            hudRenderer.syncHudLayoutForTest(vpW, vpH)
+            frameIdx++
+        }
+        val buildsAfterSteady = hudRenderer.hudLayoutBuildCount
+        hudRenderer.hudDisplay.setScale(1.25f, gridRootId)
+        hudRenderer.syncHudLayoutForTest(vpW, vpH)
+        val buildsAfterStateRev = hudRenderer.hudLayoutBuildCount
+        hudRenderer.syncHudLayoutForTest(1920, 1080)
+        val buildsAfterResize = hudRenderer.hudLayoutBuildCount
+        hudRenderer.seedHudStateForTest(
+            version = 2L,
+            objs = gridMembers,
+            pointByRoot = mapOf(gridRootId to AttachmentPoint.HudCenter),
+        )
+        hudRenderer.syncHudLayoutForTest(1920, 1080)
+        val buildsAfterItemsVersion = hudRenderer.hudLayoutBuildCount
+        val cachedLayer = firstLayers.firstOrNull()
+        check("hud perf: SceneRenderer caches compiled HUD layers across steady frames and rebuilds on revision/viewport/itemsVersion change",
+            buildsAfterSteady == 1 &&
+                buildsAfterStateRev == 2 &&
+                buildsAfterResize == 3 &&
+                buildsAfterItemsVersion == 4 &&
+                cachedLayer != null &&
+                cachedLayer.transforms != null &&
+                cachedLayer.hudModel != null &&
+                cachedLayer.screenRect != null &&
+                cachedLayer.primAabbs != null &&
+                cachedLayer.primAabbs.size == 16,
+            "builds=[$buildsAfterSteady,$buildsAfterStateRev,$buildsAfterResize,$buildsAfterItemsVersion]")
+
+        // 7. Synchronized bounded CPU PrimVolume cache in cpuFacesForPick + concurrent safety.
+        val paramPrimA = SimObject(localId = 9501L, parentId = 0L, scale = Vec3(0.5f, 0.5f, 0.5f))
+        val paramPrimB = SimObject(
+            localId = 9502L,
+            parentId = 0L,
+            scale = Vec3(0.5f, 0.5f, 0.5f),
+            params = PrimParams(pathCurve = 0x20, profileCurve = 0x00),
+        )
+        val facesA1 = hudRenderer.cpuFacesForPick(paramPrimA, 0f)
+        val facesA2 = hudRenderer.cpuFacesForPick(paramPrimA, 0f)
+        val facesB1 = hudRenderer.cpuFacesForPick(paramPrimB, 0f)
+        check("hud perf: cpuFacesForPick caches parametric PrimVolume faces by PrimParams",
+            facesA1 != null && facesA1.isNotEmpty() && facesA1 === facesA2 && facesB1 != null && facesB1 !== facesA1)
+
+        val concurrentError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val writerDone = java.util.concurrent.atomic.AtomicBoolean(false)
+        val writerThread = Thread {
+            try {
+                var iter = 3L
+                while (iter < 60L) {
+                    hudRenderer.seedHudStateForTest(
+                        version = iter,
+                        objs = gridMembers,
+                        pointByRoot = mapOf(gridRootId to AttachmentPoint.HudCenter),
+                    )
+                    hudRenderer.syncHudLayoutForTest(vpW, vpH)
+                    hudRenderer.cpuFacesForPick(paramPrimA, 0f)
+                    hudRenderer.cpuFacesForPick(paramPrimB, 0f)
+                    iter++
+                }
+            } catch (t: Throwable) {
+                concurrentError.compareAndSet(null, t)
+            } finally {
+                writerDone.set(true)
+            }
+        }
+        writerThread.start()
+        try {
+            var reads = 0
+            while (!writerDone.get() || reads < 40) {
+                hudRenderer.cpuFacesForPick(paramPrimA, 0f)
+                hudRenderer.cpuFacesForPick(paramPrimB, 0f)
+                reads++
+                if (reads > 500) break
+            }
+        } catch (t: Throwable) {
+            concurrentError.compareAndSet(null, t)
+        }
+        writerThread.join(5000L)
+        check("hud perf: concurrent renderThread HUD layout updates and EDT cpuFacesForPick reads throw no exceptions",
+            concurrentError.get() == null,
+            "error=${concurrentError.get()}")
+    }
+
     private fun runRenderOptimizationChecks() {
         // 1. GpuTextureStore records, returns, and evicts hasAlpha alongside width;
         //    resident GPU textures stay usable with 0 fetcher calls after pixel release.
@@ -37428,6 +38623,343 @@ object SelfTest {
                 !texRenderer.shouldRefreshStats(1499L) &&
                 texRenderer.shouldRefreshStats(1500L),
         )
+    }
+
+    /**
+     * Verifies PcAssetCachingHttp content-addressed capability caching,
+     * MeshLodFetcher disk cache hits, PcBackgroundAssetCacheEngine startup/shutdown
+     * lifecycle, PcCacheSettingsSection/overview bucket telemetry, and
+     * PcMipTexturePrefetcher mip bounds & isolation from TextureFetcher's 2-slot gate.
+     */
+    private fun runAssetCacheWiringSelftests() {
+        val root = java.nio.file.Files.createTempDirectory("pc-asset-cache-wiring").toFile()
+        try {
+            // 1. PcAssetCachingHttp: tex_, sculpt_, sound_ keys, cap URL rotation, bypasses, and cap enforcement.
+            kotlinx.coroutines.runBlocking {
+                val manager = PcAssetCacheManager(
+                    rootDir = File(root, "cache-http"),
+                    totalLimitBytes = 64L * 1024L * 1024L,
+                    freeSpaceProvider = { 2L * 1024L * 1024L * 1024L },
+                )
+                var upstreamGets = 0
+                var nextStatus = 200
+                var nextBody = "asset-payload-bytes".encodeToByteArray()
+                val upstream = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        get(url, headers, timeoutMs, PcBoundedHttp.DEFAULT_MAX_RESPONSE_BYTES)
+
+                    override suspend fun get(
+                        url: String,
+                        headers: Map<String, String>,
+                        timeoutMs: Int,
+                        maxResponseBytes: Int,
+                    ): HttpResponse {
+                        upstreamGets++
+                        return HttpResponse(nextStatus, nextBody)
+                    }
+
+                    override suspend fun post(
+                        url: String,
+                        body: ByteArray,
+                        contentType: String,
+                        headers: Map<String, String>,
+                        timeoutMs: Int,
+                    ): HttpResponse = HttpResponse(200, ByteArray(0))
+                }
+
+                val texHttp = PcAssetCachingHttp(upstream, manager.textures, PcAssetCachingHttp.AssetKind.TEXTURE)
+                val sculptHttp = PcAssetCachingHttp(upstream, manager.meshesAssets, PcAssetCachingHttp.AssetKind.SCULPT)
+                val soundHttp = PcAssetCachingHttp(upstream, manager.sounds, PcAssetCachingHttp.AssetKind.SOUND)
+
+                val texId = "11111111-2222-3333-4444-555555555555"
+                val sculptId = "22222222-3333-4444-5555-666666666666"
+                val soundId = "33333333-4444-5555-6666-777777777777"
+
+                nextBody = "j2k-texture-bytes".encodeToByteArray()
+                val t1 = texHttp.get("https://sim-a.example/cap/aaa-111/?texture_id=$texId")
+                val t2 = texHttp.get("https://sim-b.example/cap/bbb-222/?texture_id=${texId.uppercase()}")
+                val texOk = t1.ok && t2.ok && t2.body.contentEquals(nextBody) && upstreamGets == 1 &&
+                    manager.textures.contains("tex_$texId")
+
+                nextBody = "j2k-sculpt-bytes".encodeToByteArray()
+                val sc1 = sculptHttp.get("https://sim-a.example/cap/aaa-111/?texture_id=$sculptId")
+                val sc2 = sculptHttp.get("https://sim-c.example/caps/ccc-333/?texture_id=$sculptId")
+                val sculptOk = sc1.ok && sc2.ok && sc2.body.contentEquals(nextBody) && upstreamGets == 2 &&
+                    manager.meshesAssets.contains("sculpt_$sculptId")
+
+                nextBody = "OggS-sound-bytes".encodeToByteArray()
+                val so1 = soundHttp.get("https://sim-a.example/cap/aaa-111/?sound_id=$soundId")
+                val so2 = soundHttp.get("https://sim-d.example/cap/ddd-444/?sound_id=$soundId")
+                val soundOk = so1.ok && so2.ok && so2.body.contentEquals(nextBody) && upstreamGets == 3 &&
+                    manager.sounds.contains("sound_$soundId")
+
+                check(
+                    "asset cache http: caches GetTexture (tex_/sculpt_) and ViewerAsset (sound_) across rotating cap URLs",
+                    texOk && sculptOk && soundOk,
+                )
+
+                // Bypasses: non-asset /cap/ paths, sensitive headers, Range, 206, 404, empty body, and PcCachingHttp unchanged.
+                val bypassTexId = "44444444-5555-6666-7777-888888888888"
+                nextStatus = 200
+                nextBody = "secret-cap-payload".encodeToByteArray()
+                texHttp.get("https://sim-a.example/cap/aaa/eventqueue?texture_id=$bypassTexId")
+                texHttp.get("https://sim-a.example/cap/aaa/inventory")
+                texHttp.get(
+                    "https://sim-a.example/cap/aaa/?texture_id=$bypassTexId",
+                    mapOf("Authorization" to "Bearer secret"),
+                )
+                texHttp.get(
+                    "https://sim-a.example/cap/aaa/?texture_id=$bypassTexId",
+                    mapOf("Cookie" to "sid=secret"),
+                )
+                texHttp.get(
+                    "https://sim-a.example/cap/aaa/?texture_id=$bypassTexId",
+                    mapOf("Range" to "bytes=0-1023"),
+                )
+                nextStatus = 206
+                texHttp.get("https://sim-a.example/cap/aaa/?texture_id=$bypassTexId")
+                nextStatus = 404
+                texHttp.get("https://sim-a.example/cap/aaa/?texture_id=$bypassTexId")
+                nextStatus = 200
+                nextBody = ByteArray(0)
+                texHttp.get("https://sim-a.example/cap/aaa/?texture_id=$bypassTexId")
+
+                val bypassOk = !manager.textures.contains("tex_$bypassTexId") &&
+                    upstreamGets == 11 &&
+                    PcCachingHttp.isBypassedUrl("https://sim-a.example/cap/aaa/?texture_id=$texId") &&
+                    PcCachingHttp.isBypassedUrl("https://sim-a.example/caps/aaa/?sound_id=$soundId")
+                check(
+                    "asset cache http: bypasses non-asset /cap/, sensitive headers, Range/206/404/empty, leaving PcCachingHttp.isBypassedUrl intact",
+                    bypassOk,
+                )
+
+                // Cached hit cap enforcement: throws IOException if cached payload exceeds maxResponseBytes.
+                val capThrown = runCatching {
+                    texHttp.get("https://sim-a.example/cap/aaa/?texture_id=$texId", emptyMap(), 5_000, 4)
+                }.exceptionOrNull() is java.io.IOException
+                check("asset cache http: enforces maxResponseBytes cap on cached hits", capThrown)
+
+                // Overview telemetry for textures, meshes_assets, and sounds.
+                val overview = manager.overview()
+                val texRow = overview.buckets.first { it.bucket == PcCacheBucket.TEXTURES }
+                val meshRow = overview.buckets.first { it.bucket == PcCacheBucket.MESHES_ASSETS }
+                val soundRow = overview.buckets.first { it.bucket == PcCacheBucket.SOUNDS }
+                val overviewOk = texRow.entryCount > 0 && texRow.bytesUsed > 0L && texRow.hits > 0L && texRow.misses > 0L &&
+                    meshRow.entryCount > 0 && meshRow.bytesUsed > 0L && meshRow.hits > 0L && meshRow.misses > 0L &&
+                    soundRow.entryCount > 0 && soundRow.bytesUsed > 0L && soundRow.hits > 0L && soundRow.misses > 0L
+                check(
+                    "asset cache overview: textures, meshes_assets, and sounds report non-zero entries, bytes, hits, and misses",
+                    overviewOk,
+                )
+            }
+
+            // 2. MeshLodFetcher: second fetch hits cacheManager.meshesAssets under mesh_<uuid> without upstream Http.get.
+            kotlinx.coroutines.runBlocking {
+                val manager = PcAssetCacheManager(
+                    rootDir = File(root, "mesh-disk"),
+                    totalLimitBytes = 32L * 1024L * 1024L,
+                    freeSpaceProvider = { 2L * 1024L * 1024L * 1024L },
+                )
+                val meshAsset = "synthetic-llmesh-payload-bytes".encodeToByteArray()
+                var meshGets = 0
+                val meshHttp = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        get(url, headers, timeoutMs, PcBoundedHttp.DEFAULT_MAX_RESPONSE_BYTES)
+
+                    override suspend fun get(
+                        url: String,
+                        headers: Map<String, String>,
+                        timeoutMs: Int,
+                        maxResponseBytes: Int,
+                    ): HttpResponse {
+                        if (url.contains("mesh_id=")) {
+                            meshGets++
+                            return HttpResponse(200, meshAsset)
+                        }
+                        return HttpResponse(404, ByteArray(0))
+                    }
+
+                    override suspend fun post(
+                        url: String,
+                        body: ByteArray,
+                        contentType: String,
+                        headers: Map<String, String>,
+                        timeoutMs: Int,
+                    ): HttpResponse = HttpResponse(404, ByteArray(0))
+                }
+                val meshId = Uuid(0x1111L, 0x2222L)
+                val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val f1 = MeshLodFetcher(
+                        http = meshHttp,
+                        scope = scope1,
+                        capability = { "https://sim-a.example/cap/111/GetMesh2" },
+                        diskCache = manager.meshesAssets,
+                    )
+                    f1.request(meshId, "high_lod")?.await()
+                    val f2 = MeshLodFetcher(
+                        http = meshHttp,
+                        scope = scope1,
+                        capability = { "https://sim-b.example/cap/222/GetMesh2" },
+                        diskCache = manager.meshesAssets,
+                    )
+                    f2.request(meshId, "high_lod")?.await()
+                    val stats = manager.meshesAssets.statsSnapshot()
+                    check(
+                        "mesh disk cache: second MeshLodFetcher serves mesh_<uuid> from meshes_assets without calling Http.get",
+                        meshGets == 1 &&
+                            f1.downloadBytes == meshAsset.size.toLong() &&
+                            f2.downloadBytes == meshAsset.size.toLong() &&
+                            manager.meshesAssets.contains(MeshLodFetcher.meshCacheKey(meshId)) &&
+                            stats.hits >= 1L && stats.misses >= 1L && stats.entryCount == 1,
+                    )
+                } finally {
+                    scope1.cancel()
+                }
+            }
+
+            // 3. PcBackgroundAssetCacheEngine startup after scan + flush-before-stop shutdown lifecycle.
+            run {
+                val manager = PcAssetCacheManager(
+                    rootDir = File(root, "bg-lifecycle"),
+                    totalLimitBytes = 32L * 1024L * 1024L,
+                    freeSpaceProvider = { 2L * 1024L * 1024L * 1024L },
+                    deferInitialScan = true,
+                )
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                val engine = PcBackgroundAssetCacheEngine(
+                    cacheManager = manager,
+                    scope = scope,
+                    sweepIntervalMs = 60_000L,
+                )
+                try {
+                    startBackgroundCacheEngineAfterScan(manager, engine)
+                    val startedOk = engine.telemetry.value.running && manager.textures.backgroundWriter != null
+                    val payload = "write-behind-texture-data".encodeToByteArray()
+                    val putOk = manager.textures.put("tex_55555555-6666-7777-8888-999999999999", payload)
+                    shutdownBackgroundCacheEngine(engine)
+                    val stoppedOk = !engine.telemetry.value.running &&
+                        manager.textures.backgroundWriter == null &&
+                        engine.telemetry.value.completedWrites >= 1L &&
+                        manager.textures.entryCount == 1 &&
+                        manager.textures.get("tex_55555555-6666-7777-8888-999999999999")?.contentEquals(payload) == true
+                    check(
+                        "background cache lifecycle: startBackgroundCacheEngineAfterScan starts engine and shutdownBackgroundCacheEngine flushes writes before stop",
+                        startedOk && putOk && stoppedOk,
+                    )
+                } finally {
+                    scope.cancel()
+                }
+            }
+
+            // 4. PcMipTexturePrefetcher: honors 32/64/128 px mip bounds and isolates predictive fetches from TextureFetcher's 2-slot gate.
+            kotlinx.coroutines.runBlocking {
+                fun fakeJ2kHeader(width: Int, height: Int): ByteArray {
+                    val b = ByteArray(48)
+                    b[0] = 0xFF.toByte(); b[1] = 0x4F.toByte() // SOC
+                    b[2] = 0xFF.toByte(); b[3] = 0x51.toByte() // SIZ
+                    // xsiz at offset 8, ysiz at offset 12, xo=0 at 16, yo=0 at 20
+                    b[8] = (width ushr 24).toByte(); b[9] = (width ushr 16).toByte()
+                    b[10] = (width ushr 8).toByte(); b[11] = width.toByte()
+                    b[12] = (height ushr 24).toByte(); b[13] = (height ushr 16).toByte()
+                    b[14] = (height ushr 8).toByte(); b[15] = height.toByte()
+                    return b
+                }
+                val header512 = fakeJ2kHeader(512, 512)
+                val mipBoundsOk = PcMipTexturePrefetcher.normalizeTargetMaxDimension(16) == 32 &&
+                    PcMipTexturePrefetcher.normalizeTargetMaxDimension(32) == 32 &&
+                    PcMipTexturePrefetcher.normalizeTargetMaxDimension(64) == 64 &&
+                    PcMipTexturePrefetcher.normalizeTargetMaxDimension(128) == 128 &&
+                    PcMipTexturePrefetcher.normalizeTargetMaxDimension(512) == 128 &&
+                    PcMipTexturePrefetcher.discardForMaxDimension(header512, 32) == 4 &&
+                    PcMipTexturePrefetcher.discardForMaxDimension(header512, 64) == 3 &&
+                    PcMipTexturePrefetcher.discardForMaxDimension(header512, 128) == 2
+                check("mip prefetcher: normalizes mip targets to 32/64/128 px and computes exact J2K discard levels", mipBoundsOk)
+
+                // Concurrency isolation: a blocked predictive preload must never block visible TextureFetcher requests.
+                val predStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val releasePred = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val vis1Done = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val vis2Done = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val predId = Uuid(0xAAAAL, 0x0001L)
+                val vis1Id = Uuid(0xBBBBL, 0x0001L)
+                val vis2Id = Uuid(0xBBBBL, 0x0002L)
+
+                val manager = PcAssetCacheManager(
+                    rootDir = File(root, "mip-isolation"),
+                    totalLimitBytes = 16L * 1024L * 1024L,
+                    freeSpaceProvider = { 2L * 1024L * 1024L * 1024L },
+                )
+                val gatedHttp = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        get(url, headers, timeoutMs, PcBoundedHttp.DEFAULT_MAX_RESPONSE_BYTES)
+
+                    override suspend fun get(
+                        url: String,
+                        headers: Map<String, String>,
+                        timeoutMs: Int,
+                        maxResponseBytes: Int,
+                    ): HttpResponse = when {
+                        url.contains(predId.toString()) -> {
+                            predStarted.complete(Unit)
+                            releasePred.await()
+                            HttpResponse(200, header512)
+                        }
+                        url.contains(vis1Id.toString()) -> {
+                            vis1Done.complete(Unit)
+                            HttpResponse(404, ByteArray(0))
+                        }
+                        url.contains(vis2Id.toString()) -> {
+                            vis2Done.complete(Unit)
+                            HttpResponse(404, ByteArray(0))
+                        }
+                        else -> HttpResponse(404, ByteArray(0))
+                    }
+
+                    override suspend fun post(
+                        url: String,
+                        body: ByteArray,
+                        contentType: String,
+                        headers: Map<String, String>,
+                        timeoutMs: Int,
+                    ): HttpResponse = HttpResponse(405, ByteArray(0))
+                }
+                val texCachingHttp = PcAssetCachingHttp(gatedHttp, manager.textures, PcAssetCachingHttp.AssetKind.TEXTURE)
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                try {
+                    val visibleFetcher = app.linkpoint.core.image.TextureFetcher(texCachingHttp, scope, { "https://sim.test/cap/tex" })
+                    val mipPrefetcher = PcMipTexturePrefetcher(texCachingHttp, scope, { "https://sim.test/cap/tex" })
+                    val queuedPred = mipPrefetcher.requestMip(predId, 64)
+                    kotlinx.coroutines.withTimeout(3_000L) { predStarted.await() }
+                    val vis1Queued = visibleFetcher.request(vis1Id)
+                    val vis2Queued = visibleFetcher.request(vis2Id)
+                    val visCompletedWhilePredBlocked = kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+                        vis1Done.await()
+                        vis2Done.await()
+                        true
+                    } == true
+                    releasePred.complete(Unit)
+                    // Wait briefly for predictive HTTP write to land in textures bucket.
+                    var warmedDisk = false
+                    var tries = 0
+                    while (tries < 60 && !warmedDisk) {
+                        warmedDisk = manager.textures.contains("tex_${predId.toString().lowercase()}")
+                        if (!warmedDisk) kotlinx.coroutines.delay(25L)
+                        tries++
+                    }
+                    mipPrefetcher.clear()
+                    check(
+                        "mip prefetcher: visible TextureFetcher requests never wait on blocked predictive preloads and preload warms textures bucket",
+                        queuedPred && vis1Queued && vis2Queued && visCompletedWhilePredBlocked &&
+                            mipPrefetcher.trackedCount == 0 && warmedDisk,
+                    )
+                } finally {
+                    scope.cancel()
+                }
+            }
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     /**
