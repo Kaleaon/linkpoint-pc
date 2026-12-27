@@ -10123,7 +10123,7 @@ object SelfTest {
                         requestProfile = {
                             recordOverlap()
                             try {
-                                kotlinx.coroutines.delay(100)
+                                kotlinx.coroutines.delay(150)
                                 profFull
                             } finally {
                                 active.decrementAndGet()
@@ -10132,7 +10132,7 @@ object SelfTest {
                         requestPicks = {
                             recordOverlap()
                             try {
-                                kotlinx.coroutines.delay(100)
+                                kotlinx.coroutines.delay(150)
                                 listOf(pick)
                             } finally {
                                 active.decrementAndGet()
@@ -10141,7 +10141,7 @@ object SelfTest {
                         requestNotes = {
                             recordOverlap()
                             try {
-                                kotlinx.coroutines.delay(100)
+                                kotlinx.coroutines.delay(150)
                                 "met at the fair"
                             } finally {
                                 active.decrementAndGet()
@@ -11317,6 +11317,8 @@ object SelfTest {
                 !LANGUAGE_HONEST_LINE.contains("stays in English"))
         runI18nCatalogAndLiveBindingChecks()
         runSpendGuardrailsChecks()
+        runGridSearchAndPlacesHubChecks()
+        runAvatarHealthChecks()
         runPcAisClipboardLinksThumbnailsChecks()
         runAssetCacheWiringSelftests()
         runRenderOptimizationChecks()
@@ -19753,9 +19755,9 @@ object SelfTest {
             .endMap().bytes()
         return header + high + low
     }
-    fun lodHttp(asset: ByteArray, gets: IntArray, status: Int = 200): Http = object : Http {
+    fun lodHttp(asset: ByteArray, gets: java.util.concurrent.atomic.AtomicInteger, status: Int = 200): Http = object : Http {
         override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
-            if (url.contains("mesh_id=")) { synchronized(gets) { gets[0]++ }; return HttpResponse(status, asset) }
+            if (url.contains("mesh_id=")) { gets.incrementAndGet(); return HttpResponse(status, asset) }
             return HttpResponse(404, ByteArray(0))
         }
         override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
@@ -19763,31 +19765,31 @@ object SelfTest {
     }
     val lodId = Uuid(0L, 42L)
     run {
-        val gets = intArrayOf(0)
+        val gets = java.util.concurrent.atomic.AtomicInteger(0)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             val f = MeshLodFetcher(lodHttp(lodTwoLodAsset(), gets), scope, { "http://sim.test/GetMesh2" })
             val d = kotlinx.coroutines.runBlocking { f.request(lodId)!!.await().getOrThrow() }
             check("lod fetcher: request decodes highest by default, one download",
                 d.lod == "high_lod" && d.faces.single().indices.size / 3 == 2 &&
-                    f.peek(lodId) === d && gets[0] == 1)
+                    f.peek(lodId) === d && gets.get() == 1)
             val immediateLow = f.peek(lodId, "lowest_lod")
             check("lod fetcher: peek on uncached LOD of downloaded asset returns null without blocking",
-                immediateLow == null && gets[0] == 1)
+                immediateLow == null && gets.get() == 1)
             val low = kotlinx.coroutines.runBlocking { f.request(lodId, "lowest_lod")!!.await().getOrThrow() }
             check("lod fetcher: request decodes the requested LOD asynchronously from the same download",
                 low.lod == "lowest_lod" &&
                     low.faces.single().indices.size / 3 == 1 &&
-                    f.peek(lodId, "lowest_lod") === low && gets[0] == 1)
+                    f.peek(lodId, "lowest_lod") === low && gets.get() == 1)
             val fallback = kotlinx.coroutines.runBlocking { f.request(lodId, "medium_lod")!!.await().getOrThrow() }
             check("lod fetcher: a missing LOD falls back to the highest available",
-                fallback.lod == "high_lod" && f.peek(lodId, "medium_lod") === fallback && gets[0] == 1)
+                fallback.lod == "high_lod" && f.peek(lodId, "medium_lod") === fallback && gets.get() == 1)
         } finally { scope.cancel() }
     }
     run {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            val f = MeshLodFetcher(lodHttp(lodTwoLodAsset(), intArrayOf(0)), scope, { "http://sim.test/GetMesh2" })
+            val f = MeshLodFetcher(lodHttp(lodTwoLodAsset(), java.util.concurrent.atomic.AtomicInteger(0)), scope, { "http://sim.test/GetMesh2" })
             check("lod fetcher: peek before any request is null",
                 f.peek(lodId) == null && f.peek(lodId, "lowest_lod") == null)
         } finally { scope.cancel() }
@@ -19795,7 +19797,7 @@ object SelfTest {
     run {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            val f = MeshLodFetcher(lodHttp(ByteArray(0), intArrayOf(0), 404), scope, { "http://sim.test/GetMesh2" })
+            val f = MeshLodFetcher(lodHttp(ByteArray(0), java.util.concurrent.atomic.AtomicInteger(0), 404), scope, { "http://sim.test/GetMesh2" })
             val failed = kotlinx.coroutines.runBlocking { f.request(lodId)!!.await().isFailure }
             check("lod fetcher: failed download reports failure",
                 failed && f.peek(lodId) == null && f.failure(lodId) != null)
@@ -19807,7 +19809,7 @@ object SelfTest {
         val transitions = 1000
         val asset = lodTwoLodAsset()
         val ids = Array(transitions) { i -> Uuid(1L, i.toLong() + 1L) }
-        val gets = intArrayOf(0)
+        val gets = java.util.concurrent.atomic.AtomicInteger(0)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             val f = MeshLodFetcher(lodHttp(asset, gets), scope, { "http://sim.test/GetMesh2" })
@@ -19845,7 +19847,7 @@ object SelfTest {
                 syncDecoded == transitions &&
                     asyncImmediateHits == 0 &&
                     asyncDecoded == transitions &&
-                    gets[0] == transitions)
+                    gets.get() == transitions)
         } finally { scope.cancel() }
     }
     runBoundedGeometryCacheChecks()
@@ -20356,9 +20358,9 @@ object SelfTest {
     }
 
     /** A recording stub Http for the bug-report checks: answers [status] to every POST and keeps the bodies. */
-    private class StubBugReportHttp(var status: Int = 200) : Http {
-        val posts = ArrayList<Pair<String, ByteArray>>()
-        var throwOnPost: Boolean = false
+    private class StubBugReportHttp(@Volatile var status: Int = 200) : Http {
+        val posts: MutableList<Pair<String, ByteArray>> = java.util.concurrent.CopyOnWriteArrayList()
+        @Volatile var throwOnPost: Boolean = false
 
         override suspend fun get(
             url: String, headers: Map<String, String>, timeoutMs: Int,
@@ -25435,7 +25437,7 @@ object SelfTest {
                     "3010", "3020", "3030", "3040",
                     "4020", "4030", "5010", "5020", "5030", "5040",
                 )
-                model.REGISTRY.size == 42 &&
+                model.REGISTRY.size == 43 &&
                     model.REGISTRY.filter { it.code != null }
                         .map { it.code!! }.sorted() == codes.sorted() &&
                     model.REGISTRY.filter { it.bridgeExtra }.all { it.code == null } &&
@@ -26657,6 +26659,7 @@ object SelfTest {
                 val tmp = java.nio.file.Files.createTempFile("linkpoint-layout-debounce-", ".properties").toFile()
                 val saveCount = java.util.concurrent.atomic.AtomicInteger(0)
                 val saver = PcDockedLayoutSaver(
+                    debounceMs = 60_000L,
                     save = { st ->
                         saveCount.incrementAndGet()
                         PcDockedSessionWindow.saveLayoutState(st, tmp)
@@ -26939,11 +26942,11 @@ object SelfTest {
                 noticesPanelLines(listOf("Group A — Hello")).let {
                     it.first() == "NOTICES · 2040" && it.any { s -> s.contains("Hello") }
                 })
-        o4("registry resolution: asset_upload/chat_logs/ao_client/quick_prefs/snapshot/body_shape/animation_explorer/gestures/recent_people/calendar are registered (42 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
+        o4("registry resolution: asset_upload/chat_logs/ao_client/quick_prefs/snapshot/body_shape/animation_explorer/gestures/avatar_health/recent_people/calendar are registered (43 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
             run {
                 val m = app.linkpoint.pc.layout.LpLayoutModel
-                m.REGISTRY.size == 42 && m.def("asset_upload") != null &&
-                    listOf("chat_logs", "ao_client", "quick_prefs", "snapshot", "body_shape", "animation_explorer", "gestures", "recent_people", "calendar").all { id ->
+                m.REGISTRY.size == 43 && m.def("asset_upload") != null &&
+                    listOf("chat_logs", "ao_client", "quick_prefs", "snapshot", "body_shape", "animation_explorer", "gestures", "avatar_health", "recent_people", "calendar").all { id ->
                         val d = m.def(id)
                         d != null && d.bridgeExtra && d.code == null &&
                             d.defaultSlot == app.linkpoint.pc.layout.LpDockSlot.FLOATING &&
@@ -32263,10 +32266,11 @@ object SelfTest {
             "parcel", "outfits", "offline_grid", "grid_console",
         )
         sc("shared panel catalog completeness, AO placement under Avatar, and viewer-mode gating",
-            allCatalog.size == 43 &&
+            allCatalog.size == 44 &&
                 allCatalog.map { it.id }.distinct().size == allCatalog.size &&
                 LpLayoutModel.catalogEntry("animation_override")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("ao_client")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                LpLayoutModel.catalogEntry("avatar_health")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("body_shape")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("animation_explorer")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("gestures")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
@@ -32275,10 +32279,10 @@ object SelfTest {
                 LpLayoutModel.catalogEntry("chat_logs")?.category == app.linkpoint.pc.layout.LpPanelCategory.COMMUNICATION &&
                 LpLayoutModel.catalogEntry("snapshot")?.category == app.linkpoint.pc.layout.LpPanelCategory.WORLD &&
                 o4Ids.all { LpLayoutModel.catalogEntry(it) != null } &&
-                extCatalog.size == 43 &&
-                listOf("chat.im", "friends", "groups", "snapshot", "recent_people", "calendar").all { id -> simplifiedCatalog.any { it.id == id } } &&
+                extCatalog.size == 44 &&
+                listOf("chat.im", "friends", "groups", "snapshot", "avatar_health", "recent_people", "calendar").all { id -> simplifiedCatalog.any { it.id == id } } &&
                 simplifiedCatalog.none { it.id in SIMPLIFIED_HIDDEN_PANEL_IDS } &&
-                simplifiedCatalog.size == 43 - SIMPLIFIED_HIDDEN_PANEL_IDS.size)
+                simplifiedCatalog.size == 44 - SIMPLIFIED_HIDDEN_PANEL_IDS.size)
 
         // S-2: PcCategorizedTabs enforces SCROLL_TAB_LAYOUT on outer tabs and all 6 sub-panes,
         // and selects panels/categories cleanly.
@@ -32301,7 +32305,7 @@ object SelfTest {
                     }
                 val selectedAo = catTabs.selectPanel("ao_client") &&
                     outer.getTitleAt(outer.selectedIndex) == "Avatar"
-                outerScroll && sixCats && allSubScroll && selectedTp && selectedAo && catTabs.panelCount() == 43
+                outerScroll && sixCats && allSubScroll && selectedTp && selectedAo && catTabs.panelCount() == 44
             })
 
         // S-3: Docked window supports Chat Logs (open/dock/float/close), SCROLL_TAB_LAYOUT on
@@ -38617,6 +38621,734 @@ object SelfTest {
         } finally {
             tmpRoot.deleteRecursively()
         }
+    }
+
+    /**
+     * Grid Search & Places Hub parity verification:
+     * - Directory filter encoding & maturity clamping
+     * - Wire codecs for DirPlaces/DirLand/DirGroups/DirClassified/ParcelInfo/EventInfo/JoinGroup/SetStartLocation
+     * - InspectorWaitRegistry 8s timeout + supersede cancellation + own-wait cleanup
+     * - PcPlacesLogic landmark sanitization, Library/Trash/COF guards, Favorites link resolution,
+     *   hierarchical landmark folder tree, Today/Yesterday/Earlier history bucketing, Destinations URL policy
+     * - PcDestinationsGuidePane per-grid WebView2 storage binding & localized empty fallback
+     * - SearchPanel 6-tab layout & maturity gating, PcTeleportPanel 4-tab layout & Set Home state
+     */
+    private fun runGridSearchAndPlacesHubChecks() {
+        // 1. Account maturity clamping & directory filter flag encoding
+        val gOnly = PcDirectoryFilters.encodeMaturityFlags(
+            includePg = true,
+            includeModerate = true,
+            includeAdult = true,
+            limit = AccountMaturityLimit.GENERAL,
+        )
+        check("grid-search: GENERAL account clamps Mature and Adult flags",
+            gOnly == app.linkpoint.core.names.DirFindFlags.INCLUDE_PG &&
+                (gOnly and app.linkpoint.core.names.DirFindFlags.INCLUDE_MATURE) == 0 &&
+                (gOnly and app.linkpoint.core.names.DirFindFlags.INCLUDE_ADULT) == 0)
+
+        val mLimit = PcDirectoryFilters.encodeMaturityFlags(
+            includePg = true,
+            includeModerate = true,
+            includeAdult = true,
+            limit = AccountMaturityLimit.MODERATE,
+        )
+        check("grid-search: MODERATE account allows PG+Mature and clamps Adult",
+            mLimit == (app.linkpoint.core.names.DirFindFlags.INCLUDE_PG or app.linkpoint.core.names.DirFindFlags.INCLUDE_MATURE) &&
+                (mLimit and app.linkpoint.core.names.DirFindFlags.INCLUDE_ADULT) == 0)
+
+        val aLimit = PcDirectoryFilters.encodeMaturityFlags(
+            includePg = true,
+            includeModerate = true,
+            includeAdult = true,
+            limit = AccountMaturityLimit.ADULT,
+        )
+        check("grid-search: ADULT account allows PG+Mature+Adult",
+            aLimit == (app.linkpoint.core.names.DirFindFlags.INCLUDE_PG or
+                app.linkpoint.core.names.DirFindFlags.INCLUDE_MATURE or
+                app.linkpoint.core.names.DirFindFlags.INCLUDE_ADULT))
+
+        val landFlags = PcDirectoryFilters.encodeLandFlags(
+            includePg = true,
+            includeModerate = true,
+            includeAdult = false,
+            limit = AccountMaturityLimit.ADULT,
+            sortOrder = LandSortOrder.PRICE,
+            ascending = true,
+            maxPrice = 5000,
+            minArea = 1024,
+        )
+        check("grid-search: DirLand flags encode price/area limits and sort bits",
+            (landFlags and app.linkpoint.core.names.DirFindFlags.LIMIT_BY_PRICE) != 0 &&
+                (landFlags and app.linkpoint.core.names.DirFindFlags.LIMIT_BY_AREA) != 0 &&
+                (landFlags and app.linkpoint.core.names.DirFindFlags.PRICES_SORT) != 0 &&
+                (landFlags and app.linkpoint.core.names.DirFindFlags.SORT_ASC) != 0)
+
+        check("grid-search: event day token encoding matches SL DirEventsQuery format",
+            PcDirectoryFilters.encodeEventDayToken(EventDateMode.UPCOMING, 0) == "u" &&
+                PcDirectoryFilters.encodeEventDayToken(EventDateMode.BY_DATE, 0) == "0" &&
+                PcDirectoryFilters.encodeEventDayToken(EventDateMode.BY_DATE, 3) == "3")
+
+        // 2. Wire codec round-trips
+        val agentId = Uuid.parse("11111111-2222-3333-4444-555555555555")!!
+        val sessionId = Uuid.parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")!!
+        val queryId = Uuid.parse("12345678-1234-5678-1234-567812345678")!!
+        val parcelId = Uuid.parse("99999999-8888-7777-6666-555555555555")!!
+        val groupId = Uuid.parse("77777777-6666-5555-4444-333333333333")!!
+        val classifiedId = Uuid.parse("66666666-5555-4444-3333-222222222222")!!
+
+        val setHomePkt = PcDirectoryCodec.encodeSetStartLocationRequest(agentId, sessionId)
+        check("places: SetStartLocationRequest uses Low 324 with AgentData + StartLocationData",
+            setHomePkt.id == PcDirectoryWireIds.SET_START_LOCATION_REQUEST &&
+                setHomePkt.reliable &&
+                setHomePkt.body.size >= 60)
+
+        val joinGroupPkt = PcDirectoryCodec.encodeJoinGroupRequest(agentId, sessionId, groupId)
+        val agentUpdatePkt = PcDirectoryCodec.encodeAgentDataUpdateRequest(agentId, sessionId)
+        check("grid-search: JoinGroupRequest (Low 343) and AgentDataUpdateRequest (Low 386) encode cleanly",
+            joinGroupPkt.id == PcDirectoryWireIds.JOIN_GROUP_REQUEST &&
+                agentUpdatePkt.id == PcDirectoryWireIds.AGENT_DATA_UPDATE_REQUEST)
+
+        // Decode synthetic DirLandReply
+        val landReplyBody = WireWriter().apply {
+            uuid(agentId)
+            uuid(queryId)
+            u8(1)
+            uuid(parcelId)
+            str1("Waterfront Homestead")
+            u8(0) // auction = false
+            u8(1) // forSale = true
+            s32(4500) // price
+            s32(2048) // area
+        }.toByteArray()
+        val (decodedLandQid, decodedLandHits) = PcDirectoryCodec.decodeDirLandReply(landReplyBody)
+        check("grid-search: decodeDirLandReply parses parcel, name, price, area, forSale",
+            decodedLandQid == queryId &&
+                decodedLandHits.size == 1 &&
+                decodedLandHits[0].parcelId == parcelId &&
+                decodedLandHits[0].name == "Waterfront Homestead" &&
+                decodedLandHits[0].salePrice == 4500 &&
+                decodedLandHits[0].actualArea == 2048 &&
+                decodedLandHits[0].forSale && !decodedLandHits[0].auction)
+
+        // Decode synthetic DirGroupsReply
+        val groupsReplyBody = WireWriter().apply {
+            uuid(agentId)
+            uuid(queryId)
+            u8(1)
+            uuid(groupId)
+            str1("Builders Brewery")
+            s32(18200)
+            f32(99.5f)
+        }.toByteArray()
+        val (decodedGroupQid, decodedGroups) = PcDirectoryCodec.decodeDirGroupsReply(groupsReplyBody)
+        check("grid-search: decodeDirGroupsReply parses groupId, name, members",
+            decodedGroupQid == queryId &&
+                decodedGroups.size == 1 &&
+                decodedGroups[0].groupId == groupId &&
+                decodedGroups[0].name == "Builders Brewery" &&
+                decodedGroups[0].members == 18200)
+
+        // Decode synthetic DirClassifiedReply
+        val classifiedReplyBody = WireWriter().apply {
+            uuid(agentId)
+            uuid(queryId)
+            u8(1)
+            uuid(classifiedId)
+            str1("Skyline Loft Rentals")
+            u8(0x02) // mature flag
+            u32(1_700_000_000L)
+            u32(1_700_604_800L)
+            s32(250)
+        }.toByteArray()
+        val (decodedClassQid, decodedClassifieds) = PcDirectoryCodec.decodeDirClassifiedReply(classifiedReplyBody)
+        check("grid-search: decodeDirClassifiedReply parses classifiedId, name, priceForListing",
+            decodedClassQid == queryId &&
+                decodedClassifieds.size == 1 &&
+                decodedClassifieds[0].classifiedId == classifiedId &&
+                decodedClassifieds[0].name == "Skyline Loft Rentals" &&
+                decodedClassifieds[0].priceForListing == 250)
+
+        // Decode synthetic ParcelInfoReply
+        val parcelReplyBody = WireWriter().apply {
+            uuid(agentId)
+            uuid(parcelId)
+            uuid(agentId)
+            str1("Ahern Plaza")
+            str1("Welcome hub in Ahern")
+            s32(4096)
+            s32(1024)
+            u8(0)
+            f32(256000f + 128f)
+            f32(256000f + 128f)
+            f32(24f)
+            str1("Ahern")
+            uuid(Uuid.ZERO)
+            f32(1234.5f)
+            s32(0)
+            s32(0)
+        }.toByteArray()
+        val parcelDetail = PcDirectoryCodec.decodeParcelInfoReply(parcelReplyBody)
+        val parcelTp = parcelDetail.toTeleportLocation()
+        check("grid-search: decodeParcelInfoReply parses simName, area, dwell, and teleport target",
+            parcelDetail.parcelId == parcelId &&
+                parcelDetail.name == "Ahern Plaza" &&
+                parcelDetail.simName == "Ahern" &&
+                parcelDetail.actualArea == 4096 &&
+                parcelTp != null && parcelTp.region == "Ahern" && parcelTp.x == 128 && parcelTp.y == 128)
+
+        // Decode synthetic EventInfoReply
+        val eventReplyBody = WireWriter().apply {
+            uuid(agentId)
+            u32(4242L)
+            str1("DJ Resident")
+            str1("Sunset Jazz Live")
+            str1("Live Music")
+            str2("Smooth jazz by the water")
+            str1("05/12 18:00 SLT")
+            u32(1_700_000_000L)
+            u32(60L)
+            u32(1L)
+            u32(50L)
+            str1("Ahern")
+            f64(256000.0 + 64.0)
+            f64(256000.0 + 192.0)
+            f64(30.0)
+            u32(0L)
+        }.toByteArray()
+        val eventDetail = PcDirectoryCodec.decodeEventInfoReply(eventReplyBody)
+        val eventTp = eventDetail.toTeleportLocation()
+        check("grid-search: decodeEventInfoReply parses event metadata, cover charge, and teleport target",
+            eventDetail.eventId == 4242L &&
+                eventDetail.name == "Sunset Jazz Live" &&
+                eventDetail.coverCharge && eventDetail.coverAmount == 50L &&
+                eventTp != null && eventTp.region == "Ahern" && eventTp.x == 64 && eventTp.y == 192)
+
+        // Decode synthetic JoinGroupReply
+        val joinReplyBody = WireWriter().apply {
+            uuid(agentId)
+            uuid(groupId)
+            u8(1)
+        }.toByteArray()
+        val (joinedGid, joinedOk) = PcDirectoryCodec.decodeJoinGroupReply(joinReplyBody)
+        check("grid-search: decodeJoinGroupReply decodes groupId and success bit",
+            joinedGid == groupId && joinedOk)
+
+        // 3. InspectorWaitRegistry timeout constant, supersede cancellation, and own-wait cleanup
+        check("grid-search: inspector wait timeout matches WinUI policy (8000 ms)",
+            PcDirectoryWireIds.INSPECTOR_WAIT_TIMEOUT_MS == 8_000L)
+        val waitReg = InspectorWaitRegistry<String, Int>(timeoutMs = 8_000L)
+        val w1 = waitReg.register("parcel:1")
+        val w2 = waitReg.register("parcel:1")
+        check("grid-search: InspectorWaitRegistry supersedes previous wait for same key",
+            w1.isCancelled && !w2.isCancelled && waitReg.pendingCount() == 1)
+        check("grid-search: InspectorWaitRegistry cleanup does not remove a newer waiter",
+            !waitReg.cleanup("parcel:1", w1) && waitReg.pendingCount() == 1)
+        check("grid-search: InspectorWaitRegistry completes active waiter and clears map",
+            waitReg.complete("parcel:1", 77) && w2.isCompleted && waitReg.pendingCount() == 0)
+        val w3 = waitReg.register("event:2")
+        waitReg.cancelAll()
+        check("grid-search: InspectorWaitRegistry cancelAll cancels pending waiters",
+            w3.isCancelled && waitReg.pendingCount() == 0)
+
+        // 4. PcPlacesLogic: sanitization, Library/Trash/COF guards, Favorites link resolution, folder tree
+        check("places: sanitizeLandmarkName strips control chars and clamps to 63 chars",
+            PcPlacesLogic.sanitizeLandmarkName("  Hello\u0007\nWorld  ") == "Hello World" &&
+                PcPlacesLogic.sanitizeLandmarkName("A".repeat(100)).length == 63)
+        check("places: sanitizeLandmarkDescription strips control chars and clamps to 127 chars",
+            PcPlacesLogic.sanitizeLandmarkDescription("Desc\t\u0000Line") == "Desc Line" &&
+                PcPlacesLogic.sanitizeLandmarkDescription("B".repeat(200)).length == 127)
+
+        val rootId = Uuid.parse("00000001-0000-0000-0000-000000000001")!!
+        val lmRootId = Uuid.parse("00000001-0000-0000-0000-000000000002")!!
+        val lmSubId = Uuid.parse("00000001-0000-0000-0000-000000000003")!!
+        val favId = Uuid.parse("00000001-0000-0000-0000-000000000004")!!
+        val trashId = Uuid.parse("00000001-0000-0000-0000-000000000005")!!
+        val cofId = Uuid.parse("00000001-0000-0000-0000-000000000006")!!
+        val libRootId = Uuid.parse("00000001-0000-0000-0000-000000000007")!!
+        val libSubId = Uuid.parse("00000001-0000-0000-0000-000000000008")!!
+
+        val targetLmId = Uuid.parse("00000002-0000-0000-0000-000000000001")!!
+        val targetLmAsset = Uuid.parse("00000002-0000-0000-0000-000000000002")!!
+        val favLinkId = Uuid.parse("00000002-0000-0000-0000-000000000003")!!
+        val libLmId = Uuid.parse("00000002-0000-0000-0000-000000000004")!!
+
+        val targetLmItem = InventoryItem(
+            id = targetLmId,
+            parentId = lmSubId,
+            name = "Jazz Lounge",
+            description = "Great music in Ahern",
+            assetId = targetLmAsset,
+            assetType = 3,
+            invType = 3,
+        )
+        val favLinkItem = InventoryItem(
+            id = favLinkId,
+            parentId = favId,
+            name = "Jazz Lounge (Link)",
+            description = "",
+            assetId = targetLmId, // link points to targetLmId
+            assetType = 24,
+            invType = 3,
+        )
+        val libLmItem = InventoryItem(
+            id = libLmId,
+            parentId = libSubId,
+            name = "Welcome Island",
+            description = "Library starter landmark",
+            assetId = Uuid.parse("00000002-0000-0000-0000-000000000005")!!,
+            assetType = 3,
+            invType = 3,
+        )
+        val testInv = app.linkpoint.core.model.InventoryState(
+            rootId = rootId,
+            folders = mapOf(
+                rootId to InventoryFolder(rootId, null, "My Inventory", 8, 1),
+                lmRootId to InventoryFolder(lmRootId, rootId, "Landmarks", 3, 1),
+                lmSubId to InventoryFolder(lmSubId, lmRootId, "Clubs", -1, 1),
+                favId to InventoryFolder(favId, rootId, "Favorites", 23, 1),
+                trashId to InventoryFolder(trashId, rootId, "Trash", 14, 1),
+                cofId to InventoryFolder(cofId, rootId, "Current Outfit", 46, 1),
+                libRootId to InventoryFolder(libRootId, null, "Library", 8, 1),
+                libSubId to InventoryFolder(libSubId, libRootId, "Landmarks", 3, 1),
+            ),
+            items = mapOf(
+                lmSubId to listOf(targetLmItem),
+                favId to listOf(favLinkItem),
+                libSubId to listOf(libLmItem),
+            ),
+        )
+
+        check("places: Library folder and item are detected as read-only",
+            PcPlacesLogic.isLibraryFolder(testInv, libSubId, libRootId) &&
+                !PcPlacesLogic.isLibraryFolder(testInv, lmSubId, libRootId) &&
+                PcPlacesLogic.isLibraryItem(testInv, libLmItem, libRootId) &&
+                !PcPlacesLogic.isLibraryItem(testInv, targetLmItem, libRootId))
+
+        check("places: Save Landmark blocks Library, Trash, and Current Outfit folders",
+            PcPlacesLogic.isBlockedLandmarkSaveFolder(testInv, libSubId, libRootId) &&
+                PcPlacesLogic.isBlockedLandmarkSaveFolder(testInv, trashId, libRootId) &&
+                PcPlacesLogic.isBlockedLandmarkSaveFolder(testInv, cofId, libRootId) &&
+                !PcPlacesLogic.isBlockedLandmarkSaveFolder(testInv, lmSubId, libRootId))
+
+        val resolvedFav = PcPlacesLogic.resolveFavoriteLandmarkTarget(testInv, favLinkItem)
+        check("places: Favorites link item (assetType == 24) resolves to target landmark item",
+            resolvedFav.id == targetLmId && resolvedFav.assetId == targetLmAsset)
+
+        val fullTree = PcPlacesLogic.buildLandmarkFolderTree(testInv, "", libRootId)
+        val filteredTree = PcPlacesLogic.buildLandmarkFolderTree(testInv, "Jazz", libRootId)
+        check("places: hierarchical landmark tree includes writable folders and filters by query",
+            fullTree.isNotEmpty() && filteredTree.isNotEmpty())
+
+        // 5. History date bucketing (Today, Yesterday, Earlier)
+        val zone = java.time.ZoneId.of("UTC")
+        val nowMs = java.time.ZonedDateTime.of(2026, 5, 10, 14, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val todayMs = java.time.ZonedDateTime.of(2026, 5, 10, 9, 30, 0, 0, zone).toInstant().toEpochMilli()
+        val yesterdayMs = java.time.ZonedDateTime.of(2026, 5, 9, 20, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val earlierMs = java.time.ZonedDateTime.of(2026, 5, 1, 12, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val historyItems = listOf(
+            TeleportLocation("EarlierSim", 100, 100, 25, timestampMs = earlierMs),
+            TeleportLocation("YesterdaySim", 128, 128, 25, timestampMs = yesterdayMs),
+            TeleportLocation("TodaySim", 64, 64, 25, timestampMs = todayMs),
+        )
+        val buckets = PcPlacesLogic.bucketTeleportHistory(historyItems, nowMs = nowMs, zoneId = zone)
+        check("places: history entries group into Today, Yesterday, and Earlier buckets",
+            buckets.size == 3 &&
+                buckets[0].bucket == PcPlacesLogic.HistoryBucket.TODAY &&
+                buckets[0].entries.first().region == "TodaySim" &&
+                buckets[1].bucket == PcPlacesLogic.HistoryBucket.YESTERDAY &&
+                buckets[1].entries.first().region == "YesterdaySim" &&
+                buckets[2].bucket == PcPlacesLogic.HistoryBucket.EARLIER &&
+                buckets[2].entries.first().region == "EarlierSim")
+
+        // 6. Destinations Guide URL policy & per-grid WebView2 storage binding
+        check("places: Destinations URL resolves Second Life default and custom grid login key",
+            PcPlacesLogic.destinationsUrlForGrid("agni") == "https://secondlife.com/destinations" &&
+                PcPlacesLogic.destinationsUrlForGrid("custom", mapOf("destination_guide_url" to "https://grid.example.org/dest")) ==
+                "https://grid.example.org/dest" &&
+                PcPlacesLogic.destinationsUrlForGrid("custom", emptyMap()) == null)
+
+        check("places: Destinations navigation restricts to HTTPS or SLurl/Hop and blocks HTTP/file/javascript",
+            PcPlacesLogic.validateDestinationNavigationUrl("https://secondlife.com/destinations") is PcPlacesLogic.DestinationNavigationTarget.HttpsUrl &&
+                PcPlacesLogic.validateDestinationNavigationUrl("secondlife://Ahern/128/128/25") is PcPlacesLogic.DestinationNavigationTarget.Slurl &&
+                PcPlacesLogic.validateDestinationNavigationUrl("hop://grid.example.org/Hub/64/64/25") is PcPlacesLogic.DestinationNavigationTarget.Slurl &&
+                PcPlacesLogic.validateDestinationNavigationUrl("http://insecure.example.org") is PcPlacesLogic.DestinationNavigationTarget.Blocked &&
+                PcPlacesLogic.validateDestinationNavigationUrl("javascript:alert(1)") is PcPlacesLogic.DestinationNavigationTarget.Blocked)
+
+        val tmpWebRoot = File(System.getProperty("java.io.tmpdir"), "lp-dest-webview-test-${System.nanoTime()}").toPath()
+        try {
+            val storageMgr = PcGridWebViewStorageManager(tmpWebRoot)
+            var routedSlurl: String? = null
+            val unconfiguredPane = PcDestinationsGuidePane(
+                gridKey = "custom_no_dest",
+                gridLabel = "Custom Grid",
+                initialUrl = null,
+                storageManager = storageMgr,
+                onSlurlTeleport = { raw ->
+                    routedSlurl = raw
+                    TeleportResolution.Unavailable("offline test")
+                },
+            )
+            check("places: Destinations pane binds per-grid storage profile and shows localized fallback when unconfigured",
+                unconfiguredPane.boundProfileName == storageMgr.profileName("custom_no_dest") &&
+                    unconfiguredPane.boundProfileDir.startsWith(tmpWebRoot) &&
+                    unconfiguredPane.bodyLabelForTest.text == PcStrings.shell(
+                        "shell_grid_splash_no_destinations_guide_url_is",
+                        "Custom Grid",
+                    ))
+
+            val slurlNav = unconfiguredPane.navigateTo("secondlife://Ahern/128/128/25")
+            check("places: Destinations pane routes SLurl links to teleport handler",
+                slurlNav is PcPlacesLogic.DestinationNavigationTarget.Slurl &&
+                    routedSlurl == "secondlife://Ahern/128/128/25")
+            unconfiguredPane.stop()
+        } finally {
+            tmpWebRoot.toFile().deleteRecursively()
+        }
+
+        // 7. SearchPanel 6-tab structure & maturity toggle gating
+        val dummyScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val dummySession = ViewerSession(
+                http = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        HttpResponse(503, ByteArray(0))
+                    override suspend fun post(
+                        url: String,
+                        body: ByteArray,
+                        contentType: String,
+                        headers: Map<String, String>,
+                        timeoutMs: Int,
+                    ): HttpResponse = HttpResponse(503, ByteArray(0))
+                },
+                scope = dummyScope,
+            )
+            val searchPanelGeneral = SearchPanel(
+                session = dummySession,
+                accountMaturityLimit = AccountMaturityLimit.GENERAL,
+            )
+            check("grid-search: SearchPanel renders all 6 desktop tabs and gates Moderate/Adult toggles for GENERAL account",
+                searchPanelGeneral.tabCountForTest == 6 &&
+                    searchPanelGeneral.tabTitlesForTest == listOf(
+                        PcStrings.desktop("Places"),
+                        PcStrings.desktop("Land Sales"),
+                        PcStrings.desktop("Events"),
+                        PcStrings.desktop("Groups"),
+                        PcStrings.desktop("People"),
+                        PcStrings.desktop("Classifieds"),
+                    ) &&
+                    !searchPanelGeneral.moderateCheckEnabledForTest &&
+                    !searchPanelGeneral.adultCheckEnabledForTest)
+            searchPanelGeneral.stop()
+        } finally {
+            dummyScope.cancel()
+        }
+
+        // 8. PcTeleportPanel 4-tab layout & Set Home enablement when connected vs disconnected
+        var setHomeInvoked = 0
+        var connectedFlag = true
+        val navCoord = TeleportNavigationCoordinator(
+            isConnected = { connectedFlag },
+            currentLocationProvider = { TeleportLocation("Ahern", 128, 128, 25) },
+            dispatchTeleport = { _, _, _, _, cb -> cb(Result.success(Unit)) },
+            dispatchTeleportHome = { cb -> cb(Result.success(Unit)) },
+            setHomeHandler = { setHomeInvoked++ },
+        )
+        val placesPanel = PcTeleportPanel(
+            coordinator = navCoord,
+            currentRegion = { "Ahern" },
+            gridKey = "agni",
+        )
+        check("places: PcTeleportPanel exposes 4 tabs (Favorites, Landmarks, History, Destinations)",
+            placesPanel.tabCountForTest == 4)
+        check("places: Set Home button is enabled when setHomeHandler is wired and connected",
+            navCoord.canSetHome && placesPanel.setHomeButtonForTest.isEnabled)
+        placesPanel.setHomeButtonForTest.doClick()
+        check("places: clicking Set Home dispatches setHomeHandler", setHomeInvoked == 1)
+
+        connectedFlag = false
+        placesPanel.setConnected(false)
+        javax.swing.SwingUtilities.invokeAndWait {}
+        check("places: Set Home button disables and coordinator refuses setHome when disconnected",
+            !placesPanel.setHomeButtonForTest.isEnabled && !navCoord.setHome())
+        placesPanel.stop()
+    }
+
+    /**
+     * Dockable Avatar Health panel, coordinator workflows, LLSD script resource
+     * parsing, offline degradation, and menu / command palette / Outfits shortcuts.
+     */
+    private fun runAvatarHealthChecks() {
+        // 1. Panel registration under AVATAR for both Basic and Extended modes, docked & floating
+        val def = app.linkpoint.pc.layout.LpLayoutModel.def("avatar_health")
+        val catEntry = app.linkpoint.pc.layout.LpLayoutModel.catalogEntry("avatar_health")
+        check(
+            "avatar_health: registered under AVATAR in Basic and Extended modes with docked & floating slots",
+            def != null &&
+                def.canFloat &&
+                app.linkpoint.pc.layout.LpDockSlot.LEFT in def.allowedSlots &&
+                app.linkpoint.pc.layout.LpDockSlot.RIGHT in def.allowedSlots &&
+                app.linkpoint.pc.layout.LpDockSlot.FLOATING in def.allowedSlots &&
+                catEntry != null &&
+                catEntry.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                catEntry.isVisibleInMode(extendedMode = false) &&
+                catEntry.isVisibleInMode(extendedMode = true) &&
+                PcMoreHubRouting.tabTitleFor("avatar_health") == "Avatar Health",
+        )
+
+        // 2. AttachmentResources LLSD parser (valid payload + empty/malformed fallback)
+        val sampleId = Uuid.parse("11111111-2222-3333-4444-555555555555")!!
+        val validXml = """
+            <llsd><map>
+              <key>attachments</key>
+              <array>
+                <map>
+                  <key>location</key><string>Chest</string>
+                  <key>objects</key>
+                  <array>
+                    <map>
+                      <key>id</key><uuid>$sampleId</uuid>
+                      <key>name</key><string>Mesh Jacket</string>
+                      <key>scripts</key><integer>3</integer>
+                      <key>resources</key>
+                      <map>
+                        <key>memory</key><integer>196608</integer>
+                        <key>urls</key><integer>2</integer>
+                      </map>
+                    </map>
+                  </array>
+                </map>
+              </array>
+            </map></llsd>
+        """.trimIndent()
+        val parsed = parseAttachmentResourcesLlsd(validXml)
+        val parsedOk = parsed is PcAttachmentResourcesState.Loaded &&
+            parsed.rows.size == 1 &&
+            parsed.rows[0].name == "Mesh Jacket" &&
+            parsed.rows[0].attachPointLabel == "Chest" &&
+            parsed.rows[0].scriptCount == 3 &&
+            parsed.rows[0].memoryKb == 192 &&
+            parsed.rows[0].urlCount == 2 &&
+            parsed.totalScripts == 3 &&
+            parsed.totalMemoryKb == 192 &&
+            parsed.totalUrls == 2
+        check("avatar_health: parseAttachmentResourcesLlsd parses scripts, memory KB, and URLs", parsedOk)
+        check(
+            "avatar_health: parseAttachmentResourcesLlsd degrades cleanly on blank or malformed XML",
+            parseAttachmentResourcesLlsd("") is PcAttachmentResourcesState.Unavailable &&
+                parseAttachmentResourcesLlsd("<not-valid") is PcAttachmentResourcesState.Unavailable,
+        )
+
+        // 3. Coordinator workflows, Full Avatar Reset sequencing, detach, and logging
+        val callLog = ArrayList<String>()
+        val loggedMessages = ArrayList<String>()
+        val att1 = PcSelfAttachmentRow(
+            objectId = sampleId,
+            itemId = Uuid.parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+            objectLocalId = 42L,
+            name = "Heavy Wings",
+            attachPointLabel = "Spine",
+            complexityWeight = 62_000,
+        )
+        val att2 = PcSelfAttachmentRow(
+            objectId = Uuid.parse("22222222-3333-4444-5555-666666666666")!!,
+            itemId = null,
+            objectLocalId = 77L,
+            name = "HUD Radar",
+            attachPointLabel = "Top Right",
+            complexityWeight = 4_500,
+            isHud = true,
+        )
+        val mutableAttachments = mutableListOf(att1, att2)
+        var animCount = 3
+        var controlCount = 2
+        val fakeGateway = object : PcAvatarHealthGateway {
+            override fun snapshot(): PcAvatarHealthSnapshot = PcAvatarHealthSnapshot(
+                isConnected = true,
+                activeAnimationCount = animCount,
+                animatingObjectCount = if (animCount > 0) 2 else 0,
+                capturedControlCount = controlCount,
+                grantedScriptObjectCount = if (controlCount > 0) 2 else 0,
+                selfComplexity = mutableAttachments.sumOf { it.complexityWeight.toLong() },
+                complexityCeiling = 50_000,
+                attachments = mutableAttachments.toList(),
+                scriptResources = parsed,
+            )
+
+            override fun stopAnimations(): PcAvatarHealthActionResult {
+                callLog += "stop_animations"
+                animCount = 0
+                return PcAvatarHealthActionResult("stop_animations", true, summary = "Stopped animations.")
+            }
+
+            override fun stopAndRevokePermissions(): PcAvatarHealthActionResult {
+                callLog += "stop_and_revoke"
+                animCount = 0
+                controlCount = 0
+                return PcAvatarHealthActionResult("stop_and_revoke", true, summary = "Stopped & revoked.")
+            }
+
+            override fun releaseControls(): PcAvatarHealthActionResult {
+                callLog += "release_controls"
+                controlCount = 0
+                return PcAvatarHealthActionResult("release_controls", true, summary = "Released controls.")
+            }
+
+            override fun resetSkeletonAndUndeform(): PcAvatarHealthActionResult {
+                callLog += "reset_skeleton"
+                return PcAvatarHealthActionResult("reset_skeleton", true, summary = "Skeleton reset.")
+            }
+
+            override suspend fun refreshAttachments(): PcAvatarHealthActionResult {
+                callLog += "refresh_attachments"
+                return PcAvatarHealthActionResult("refresh_attachments", true, summary = "Attachments refreshed.")
+            }
+
+            override fun forceAppearanceRebake(): PcAvatarHealthActionResult {
+                callLog += "force_rebake"
+                return PcAvatarHealthActionResult("force_rebake", true, summary = "Rebake triggered.")
+            }
+
+            override fun detachAttachment(row: PcSelfAttachmentRow): PcAvatarHealthActionResult {
+                callLog += "detach:${row.name}"
+                mutableAttachments.removeAll { it.objectId == row.objectId }
+                return PcAvatarHealthActionResult("detach_attachment", true, summary = "Detached ${row.name}.")
+            }
+
+            override suspend fun fetchAttachmentResources(): PcAttachmentResourcesState {
+                callLog += "fetch_resources"
+                return parsed
+            }
+        }
+        val coordinator = PcAvatarHealthCoordinator(fakeGateway) { msg -> loggedMessages += msg }
+        val snapBefore = coordinator.snapshot()
+        check(
+            "avatar_health: snapshot computes over-ceiling badge and attachment count",
+            snapBefore.isOverCeiling &&
+                snapBefore.selfComplexity == 66_500L &&
+                snapBefore.complexityBadgeText().contains("Over limit") &&
+                snapBefore.attachments.size == 2,
+        )
+
+        val fullResetRes = kotlinx.coroutines.runBlocking { coordinator.fullAvatarReset() }
+        check(
+            "avatar_health: fullAvatarReset runs stop_and_revoke -> reset_skeleton -> refresh_attachments -> force_rebake in sequence",
+            fullResetRes.succeeded &&
+                callLog == listOf("stop_and_revoke", "reset_skeleton", "refresh_attachments", "force_rebake") &&
+                coordinator.snapshot().activeAnimationCount == 0 &&
+                coordinator.snapshot().capturedControlCount == 0 &&
+                loggedMessages.any { it.contains("full_avatar_reset") },
+        )
+
+        val detachRes = coordinator.detachAttachment(att1)
+        check(
+            "avatar_health: detachAttachment removes attachment and updates complexity immediately",
+            detachRes.succeeded &&
+                coordinator.snapshot().attachments.size == 1 &&
+                coordinator.snapshot().selfComplexity == 4_500L &&
+                !coordinator.snapshot().isOverCeiling,
+        )
+
+        // 4. Offline degradation safety: SessionAvatarHealthGateway never crashes when disconnected
+        val offlineSession = ViewerSession(
+            http = PcBoundedHttp(),
+            scope = CoroutineScope(Dispatchers.Default),
+        )
+        val offlineGateway = SessionAvatarHealthGateway(
+            session = offlineSession,
+            scope = CoroutineScope(Dispatchers.Default),
+            fallbackCeilingProvider = { 80_000 },
+        )
+        val offlineCoord = PcAvatarHealthCoordinator(offlineGateway) {}
+        val offlineSnap = offlineCoord.snapshot()
+        val offlineSkel = offlineCoord.resetSkeletonAndUndeform()
+        val offlineRefresh = kotlinx.coroutines.runBlocking { offlineCoord.refreshAttachments() }
+        val offlineRes = kotlinx.coroutines.runBlocking { offlineCoord.refreshScriptResources() }
+        check(
+            "avatar_health: offline skeleton reset succeeds and missing caps degrade cleanly without crashing",
+            !offlineSnap.isConnected &&
+                offlineSkel.succeeded &&
+                !offlineRefresh.succeeded &&
+                offlineRefresh.degraded &&
+                offlineRes is PcAttachmentResourcesState.Unavailable,
+        )
+
+        // 5. Swing panel construction, sortable tables, navigation callbacks, and menu / command palette shortcuts
+        var openedAnimExplorer = false
+        var openedExperiences = false
+        var lastStatus = ""
+        val panel = PcAvatarHealthPanel(
+            coordinator = coordinator,
+            onOpenAnimationExplorer = { openedAnimExplorer = true },
+            onOpenExperiences = { openedExperiences = true },
+            onStatus = { lastStatus = it },
+        )
+        try {
+            panel.openAnimationExplorerButton.doClick()
+            panel.openExperiencesButton.doClick()
+            panel.stopAnimationsButton.doClick()
+            check(
+                "avatar_health: PcAvatarHealthPanel builds sortable tables, wires navigation, and updates status banner",
+                panel.complexityTable.autoCreateRowSorter &&
+                    panel.scriptResourcesTable.autoCreateRowSorter &&
+                    panel.complexityTable.rowCount == 1 &&
+                    panel.scriptResourcesTable.rowCount == 1 &&
+                    openedAnimExplorer &&
+                    openedExperiences &&
+                    lastStatus.isNotBlank() &&
+                    panel.statusBanner.text == lastStatus,
+            )
+        } finally {
+            panel.stop()
+        }
+
+        // 6. Command Palette direct recovery commands & Session menu shortcuts
+        val paletteCmds = listOf(
+            app.linkpoint.pc.layout.swing.PcCommandPaletteCommand(
+                id = "avatar_health.full_reset",
+                title = "Avatar Health: Full Avatar Reset",
+                categoryLabel = "Avatar Recovery",
+                keywords = "reset undeform rebake",
+            ),
+            app.linkpoint.pc.layout.swing.PcCommandPaletteCommand(
+                id = "avatar_health.stop_revoke",
+                title = "Avatar Health: Stop & Revoke Permissions",
+                categoryLabel = "Avatar Recovery",
+                keywords = "stop revoke controls",
+            ),
+        )
+        val matches = app.linkpoint.pc.layout.swing.PcCommandPaletteModel.filterEntries("avatar health", false, paletteCmds)
+        var menuOpenedHealth = false
+        var menuStopRevoke = false
+        var menuFullReset = false
+        val menuActions = app.linkpoint.pc.layout.swing.PcSessionShellActions(
+            onOpenCommandPalette = {}, onSelectPanel = {}, onSelectCategory = {},
+            onToggleZen = {}, onOpenPayments = {}, onRefreshBalance = {},
+            onTeleportHome = {}, onOpenDirector = {}, onOpenDiagnostics = {},
+            onSendBugReport = {}, onCheckUpdates = {}, onShowAbout = {},
+            onLogout = {}, onExit = {}, onToggleConfirmExit = {},
+            onOpenAvatarHealth = { menuOpenedHealth = true },
+            onStopAndRevokePermissions = { menuStopRevoke = true },
+            onFullAvatarReset = { menuFullReset = true },
+        )
+        val mb = app.linkpoint.pc.layout.swing.PcSessionMenuBar(
+            initialExtendedMode = false,
+            dockedMode = true,
+            initialConfirmExit = true,
+            actions = menuActions,
+        )
+        val sessionMenu = mb.menuBar.getMenu(0)
+        val sessionItems = (0 until sessionMenu.itemCount).mapNotNull { sessionMenu.getItem(it) }
+        sessionItems.firstOrNull { it.text.contains("Avatar Health") }?.doClick()
+        sessionItems.firstOrNull { it.text.contains("Stop & Revoke") }?.doClick()
+        sessionItems.firstOrNull { it.text.contains("Full Avatar Reset") }?.doClick()
+        check(
+            "avatar_health: Command Palette and Session menu expose Avatar Health and direct recovery commands",
+            matches.any { it is app.linkpoint.pc.layout.swing.PcCommandPaletteEntry.Panel && it.entry.id == "avatar_health" } &&
+                matches.any { it is app.linkpoint.pc.layout.swing.PcCommandPaletteEntry.Command && it.command.id == "avatar_health.full_reset" } &&
+                menuOpenedHealth &&
+                menuStopRevoke &&
+                menuFullReset,
+        )
     }
 
     /**

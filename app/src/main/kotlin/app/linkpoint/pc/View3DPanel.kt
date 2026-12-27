@@ -869,6 +869,17 @@ class View3DPanel(
     private val snapshotChipButton = JButton(PcStrings.desktop("Snapshot"))
     var onSnapshotClick: (() -> Unit)? = null
 
+    /** Avatar Health emergency recovery shortcut in the 3D viewport toolbar. */
+    private val avatarHealthChipButton = PcAccessibleControls.accessibleActionButton(
+        text = PcStrings.desktop(PcWorldAvatarHealthShortcut.LABEL),
+        accessibleDescription = PcStrings.desktop("Open Avatar Health panel for self-recovery and attachment diagnostics"),
+    ) {
+        onAvatarHealthClick?.invoke()
+    }.apply {
+        name = PcWorldAvatarHealthShortcut.CHIP_ID
+    }
+    var onAvatarHealthClick: (() -> Unit)? = null
+
     private class PendingSnapshotRequest(
         val includeHud: Boolean,
         val onResult: (Result<PcCapturedSnapshot>) -> Unit,
@@ -1378,6 +1389,8 @@ class View3DPanel(
         snapshotChipButton.toolTipText = PcStrings.desktop("Take Snapshot (Ctrl+Shift+S)")
         snapshotChipButton.addActionListener { onSnapshotClick?.invoke() }
         toolbar.add(snapshotChipButton)
+        avatarHealthChipButton.toolTipText = PcStrings.desktop("Open Avatar Health (recovery, complexity, script resources)")
+        toolbar.add(avatarHealthChipButton)
         // Mirror cycle 347, W7: the Cam toggle expands/collapses the
         // camera cluster strip below the toolbar.
         camToggleButton.addActionListener { toggleCamCluster() }

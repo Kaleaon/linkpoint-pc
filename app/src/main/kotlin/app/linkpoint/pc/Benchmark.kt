@@ -63,6 +63,7 @@ object Benchmark {
         }
 
         val jvmStartupMs = ManagementFactory.getRuntimeMXBean().uptime.toDouble()
+        AppDataPaths.configure(args)
         var peakHeapBytes = currentHeapBytes()
 
         val warmup = 12
@@ -331,6 +332,38 @@ object Benchmark {
             append("    </geometry>\n")
             append("  </library_geometries>\n")
             append("</COLLADA>\n")
+        }
+    }
+
+    private class BenchLruCache<K, V>(
+        private val maxEntries: Int,
+        private val onEvict: (V) -> Unit,
+    ) {
+        private val map = LinkedHashMap<K, V>(minOf(maxEntries, 64), 0.75f, true)
+
+        operator fun get(key: K): V? = map[key]
+
+        fun getOrPut(key: K, defaultValue: () -> V): V {
+            map[key]?.let { return it }
+            val value = defaultValue()
+            val previous = map.put(key, value)
+            if (previous != null && previous !== value) {
+                onEvict(previous)
+            }
+            while (map.size > maxEntries) {
+                val it = map.entries.iterator()
+                val eldest = it.next().value
+                it.remove()
+                onEvict(eldest)
+            }
+            return value
+        }
+
+        fun destroy() {
+            for (v in map.values) {
+                onEvict(v)
+            }
+            map.clear()
         }
     }
 
