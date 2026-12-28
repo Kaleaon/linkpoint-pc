@@ -11323,6 +11323,7 @@ object SelfTest {
                 "Visible labels update immediately when you click Apply." &&
                 !LANGUAGE_HONEST_LINE.contains("stays in English"))
         runI18nCatalogAndLiveBindingChecks()
+        runChatProductivityOutboxQuickReplyTranslationChecks()
         runAutomationHubAndRestartBannerChecks()
         runEepStudioAndPresetsChecks()
         runSpendGuardrailsChecks()
@@ -38183,6 +38184,420 @@ object SelfTest {
             PcLocale.removeListener(listener)
             PcStrings.setLanguage(prevLang, "en-US")
         }
+    }
+
+    /**
+     * Headless verification for Firestorm Auto-Replace, DPAPI-encrypted Offline Outbox,
+     * Quick-Reply Toast Overlay + RLVa masking, Bounded HTTPS Chat Translation, and
+     * Live Transcript Search (Ctrl+F).
+     */
+    private fun runChatProductivityOutboxQuickReplyTranslationChecks() {
+        // 1. AppConfig round-trip for new chat productivity & translation fields
+        val newCfg = AppConfig(
+            autoReplaceEnabled = false,
+            translationEnabled = true,
+            translationEndpointUrl = "https://translate.example.test/translate",
+            translationTargetLanguage = "ja",
+            translationAutoLocal = true,
+        )
+        val roundTrippedCfg = AppConfig.fromProperties(newCfg.toProperties())
+        check(
+            "chat-prod: AppConfig persists autoReplaceEnabled & translation fields",
+            !roundTrippedCfg.autoReplaceEnabled &&
+                roundTrippedCfg.translationEnabled &&
+                roundTrippedCfg.translationEndpointUrl == "https://translate.example.test/translate" &&
+                roundTrippedCfg.translationTargetLanguage == "ja" &&
+                roundTrippedCfg.translationAutoLocal,
+        )
+
+        // 2. Firestorm Auto-Replace engine, priority, command precedence, Undo + suppression, LLSD XML
+        val prioLists = listOf(
+            PcAutoReplaceList(
+                name = "HighPriority",
+                entries = linkedMapOf("omw" to "on my way now"),
+            ),
+            PcAutoReplaceList(
+                name = "LowPriority",
+                entries = linkedMapOf(
+                    "omw" to "should be shadowed",
+                    "brb" to "be right back",
+                ),
+            ),
+        )
+        val wbEdit = PcChatAutoReplaceEngine.tryLiveReplace(
+            previousText = "omw",
+            currentText = "omw ",
+            cursorPosition = 4,
+            lists = prioLists,
+            isLocalChat = true,
+        )
+        check(
+            "auto-replace: higher priority list wins at word boundary",
+            wbEdit != null && wbEdit.text == "on my way now " && wbEdit.originalKeyword == "omw",
+            "edit=$wbEdit",
+        )
+        val sendExpanded = PcChatAutoReplaceEngine.expandFinalWordOnSend(
+            text = "hey brb",
+            lists = prioLists,
+            isLocalChat = false,
+            commandLineEnabled = false,
+        )
+        check("auto-replace: expandFinalWordOnSend expands final token", sendExpanded == "hey be right back", "got=$sendExpanded")
+        val luaPreserved = PcChatAutoReplaceEngine.expandFinalWordOnSend(
+            text = "/lua omw",
+            lists = prioLists,
+            isLocalChat = true,
+            macroPrefix = "/lua",
+        )
+        check("auto-replace: /lua macro lines are never modified", luaPreserved == "/lua omw", "got=$luaPreserved")
+        val chanPreserved = PcChatAutoReplaceEngine.expandFinalWordOnSend(
+            text = "/2 omw",
+            lists = prioLists,
+            isLocalChat = true,
+        )
+        check("auto-replace: /N channel prefix preserved while body expands", chanPreserved == "/2 on my way now", "got=$chanPreserved")
+        val meExpanded = PcChatAutoReplaceEngine.expandFinalWordOnSend(
+            text = "/me brb",
+            lists = prioLists,
+            isLocalChat = true,
+        )
+        check("auto-replace: /me prefix preserved while body expands", meExpanded == "/me be right back", "got=$meExpanded")
+        val cmdLinePreserved = PcChatAutoReplaceEngine.expandFinalWordOnSend(
+            text = "dd omw",
+            lists = prioLists,
+            isLocalChat = true,
+            commandLineEnabled = true,
+            isViewerCommandInput = { it.startsWith("dd ") },
+        )
+        check("auto-replace: CmdLine input is never modified", cmdLinePreserved == "dd omw", "got=$cmdLinePreserved")
+
+        val composerState = PcAutoReplaceComposerState()
+        composerState.onTextChanged("omw", 3, enabled = true, lists = prioLists, isLocalChat = false)
+        val liveEdit = composerState.onTextChanged(
+            currentText = "omw ",
+            cursorPosition = 4,
+            enabled = true,
+            lists = prioLists,
+            isLocalChat = false,
+        )
+        check("auto-replace: composer state records live edit", liveEdit?.text == "on my way now ")
+        val undone = composerState.undoLastEdit("on my way now ")
+        check("auto-replace: undo reverts expansion", undone?.originalText == "omw ")
+        val afterUndo = composerState.expandOnSend(
+            text = "omw",
+            enabled = true,
+            lists = prioLists,
+            isLocalChat = false,
+        )
+        check("auto-replace: suppressed keyword after undo does not re-expand on send", afterUndo == "omw", "got=$afterUndo")
+
+        val xml = PcAutoReplaceLlsdCodec.exportToXml(prioLists)
+        val importRes = PcAutoReplaceLlsdCodec.importFromXml(xml)
+        val parsedLists = (importRes as? PcAutoReplaceImportResult.Success)?.lists
+        check(
+            "auto-replace: LLSD autoreplace.xml export/import round-trips lists and priority",
+            parsedLists != null &&
+                parsedLists.size == 2 &&
+                parsedLists[0].name == "HighPriority" &&
+                parsedLists[1].entries["brb"] == "be right back",
+        )
+
+        // 3. DPAPI-encrypted Offline Outbox (fail-closed, isolation, sequential sync)
+        val tmpDir = java.nio.file.Files.createTempDirectory("linkpoint-pc-outbox-test").toFile()
+        try {
+            val unavailableCipher = object : PcCredentialCipher {
+                override val isAvailable: Boolean = false
+                override fun protect(plaintext: ByteArray): ByteArray = ByteArray(0)
+                override fun unprotect(ciphertext: ByteArray): ByteArray = ByteArray(0)
+            }
+            val failClosedStore = PcOfflineOutboxStore(rootDir = tmpDir, cipher = unavailableCipher)
+            val aliceScope = PcOfflineOutboxStore.canonicalScope("agni", "Alice Resident")
+            val bobScope = PcOfflineOutboxStore.canonicalScope("agni", "Bob Resident")
+            val peerId = Uuid.parse("11111111-2222-3333-4444-555555555555")!!
+            val outfitId = Uuid.parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")!!
+            val denied = failClosedStore.enqueueImReply(aliceScope, peerId, "Peer", "Secret offline IM")
+            check(
+                "outbox: fails closed when DPAPI cipher is unavailable and writes no plaintext",
+                denied is PcOfflineOutboxResult.Error &&
+                    denied.code == PcOfflineOutboxError.ENCRYPTION_UNAVAILABLE &&
+                    (tmpDir.listFiles()?.isEmpty() == true),
+            )
+
+            // Reversible XOR test cipher (never writes plaintext to disk)
+            val testCipher = object : PcCredentialCipher {
+                override val isAvailable: Boolean = true
+                override fun protect(plaintext: ByteArray): ByteArray = ByteArray(plaintext.size) { i ->
+                    (plaintext[i].toInt() xor 0x5A).toByte()
+                }
+                override fun unprotect(ciphertext: ByteArray): ByteArray = ByteArray(ciphertext.size) { i ->
+                    (ciphertext[i].toInt() xor 0x5A).toByte()
+                }
+            }
+            val encStore = PcOfflineOutboxStore(rootDir = tmpDir, cipher = testCipher)
+            val imQueued = encStore.enqueueImReply(aliceScope, peerId, "Peer One", "See you on reconnect!")
+            val ncQueued = encStore.enqueueNotecardDraft(aliceScope, "Build Notes", "Offline draft", "Line 1\nLine 2")
+            val outfitQueued = encStore.enqueueDeferredOutfitEquip(aliceScope, outfitId, "Casual Outfit", replace = true)
+            val bobQueued = encStore.enqueueImReply(bobScope, peerId, "Peer Two", "Bob private msg")
+            check(
+                "outbox: encrypted enqueue succeeds for IM, notecard, and outfit",
+                imQueued is PcOfflineOutboxResult.Ok &&
+                    ncQueued is PcOfflineOutboxResult.Ok &&
+                    outfitQueued is PcOfflineOutboxResult.Ok &&
+                    bobQueued is PcOfflineOutboxResult.Ok,
+            )
+            val diskBytes = tmpDir.walkTopDown().filter { it.isFile }.joinToString("\n") { it.readText(Charsets.UTF_8) }
+            check(
+                "outbox: encrypted file on disk never contains plaintext message body",
+                !diskBytes.contains("See you on reconnect!") && !diskBytes.contains("Build Notes"),
+            )
+            val aliceItems = encStore.loadItems(aliceScope)
+            val bobItems = encStore.loadItems(bobScope)
+            check("outbox: per-account isolation keeps Alice (3) and Bob (1) separate", aliceItems.size == 3 && bobItems.size == 1)
+
+            val executed = mutableListOf<String>()
+            var activeGatewayScope = bobScope
+            val fakeGateway = object : PcOfflineOutboxSyncGateway {
+                override fun isConnected(): Boolean = true
+                override fun currentAccountScope(): String = activeGatewayScope
+                override suspend fun sendInstantMessage(peerId: Uuid, messageBody: String, peerDisplayName: String) {
+                    executed += "im:$messageBody"
+                }
+                override suspend fun createNotecard(title: String, description: String, bodyText: String): Result<Uuid> {
+                    executed += "nc:$title"
+                    return Result.failure(IllegalStateException("Simulated cap timeout"))
+                }
+                override suspend fun wearOutfitFolder(folderId: Uuid, replace: Boolean): Result<String> {
+                    executed += "outfit:$folderId"
+                    return Result.success("Equipped")
+                }
+            }
+            val syncCoord = PcOfflineOutboxSyncCoordinator(encStore, fakeGateway)
+            val crossAccountReport = kotlinx.coroutines.runBlocking {
+                syncCoord.syncApproved(accountScope = aliceScope, approvedIds = aliceItems.map { it.id }.toSet())
+            }
+            check(
+                "outbox: cross-account flush is blocked",
+                crossAccountReport.skippedCount == 3 && executed.isEmpty(),
+            )
+            activeGatewayScope = aliceScope
+            val approvedTwo = setOf(aliceItems[0].id, aliceItems[1].id)
+            val report = kotlinx.coroutines.runBlocking {
+                syncCoord.syncApproved(
+                    accountScope = aliceScope,
+                    approvedIds = approvedTwo,
+                )
+            }
+            val remainingAlice = encStore.loadItems(aliceScope)
+            check(
+                "outbox: sequential sync removes succeeded item, marks failed item FAILED, keeps unapproved PENDING",
+                report.succeededCount == 1 &&
+                    report.failedCount == 1 &&
+                    remainingAlice.size == 2 &&
+                    remainingAlice.any { it.id == aliceItems[1].id && it.status == PcOfflineOutboxItemStatus.FAILED } &&
+                    remainingAlice.any { it.id == aliceItems[2].id && it.status == PcOfflineOutboxItemStatus.PENDING },
+                "report=$report remaining=$remainingAlice",
+            )
+            check("outbox: PcOfflineHubTab includes OUTBOX", PcOfflineHubTab.OUTBOX in PcOfflineHubTab.entries)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+
+        // 4. Quick-Reply Toast State Machine + Overlay + RLVa Name Masking
+        val qrMachine = PcQuickReplyToastStateMachine(maxVisible = 2, defaultTtlMs = 5_000L, unfocusGraceMs = 2_000L)
+        val p1 = Uuid.parse("11111111-1111-1111-1111-111111111111")!!
+        val p2 = Uuid.parse("22222222-2222-2222-2222-222222222222")!!
+        val p3 = Uuid.parse("33333333-3333-3333-3333-333333333333")!!
+        val ev1 = PcAlertEvent(PcAlertCategory.IM, "Alice", "Hello", PcAlertTarget.Im(p1), timestampMs = 1_000L, coalesceKey = "im:$p1")
+        val ev1b = PcAlertEvent(PcAlertCategory.IM, "Alice", "Are you there?", PcAlertTarget.Im(p1), timestampMs = 2_000L, coalesceKey = "im:$p1")
+        val ev2 = PcAlertEvent(PcAlertCategory.IM, "Bob", "Hey", PcAlertTarget.Im(p2), timestampMs = 2_000L, coalesceKey = "im:$p2")
+        val ev3 = PcAlertEvent(PcAlertCategory.IM, "Carol", "Ping", PcAlertTarget.Im(p3), timestampMs = 20_500L, coalesceKey = "im:$p3")
+
+        val r1 = qrMachine.offer(ev1, nowMs = 1_000L)
+        qrMachine.setDraft("im:$p1", "Typing reply")
+        val r1b = qrMachine.offer(ev1b, nowMs = 2_000L)
+        val r1bItem = r1b.item
+        check(
+            "quick-reply: coalescing updates count and preserves active draft",
+            r1.item != null &&
+                r1b.coalesced &&
+                r1bItem != null &&
+                r1bItem.messageCount == 2 &&
+                r1bItem.draft == "Typing reply" &&
+                qrMachine.size() == 1,
+        )
+        qrMachine.offer(ev2, nowMs = 2_000L)
+        qrMachine.setReplyFocused("im:$p2", focused = true, nowMs = 2_500L)
+        val expiredWhileProtected = qrMachine.pruneExpired(nowMs = 20_000L)
+        check("quick-reply: focused and drafted toasts are protected from expiry", expiredWhileProtected.isEmpty() && qrMachine.size() == 2)
+        val dropped = qrMachine.offer(ev3, nowMs = 20_500L)
+        check("quick-reply: incoming toast dropped when all visible toasts are protected", dropped.droppedForProtectedCap && qrMachine.size() == 2)
+
+        // RLVa @shownames masking in PcAlertCoordinator
+        val rlvaCoordinator = PcAlertCoordinator()
+        val selfId = Uuid.parse("99999999-9999-9999-9999-999999999999")!!
+        val groupId = Uuid.parse("77777777-7777-7777-7777-777777777777")!!
+        rlvaCoordinator.onChatSnapshot(
+            entries = emptyList(),
+            selfId = selfId,
+            knownGroupIds = setOf(groupId),
+            groupNames = mapOf(groupId to "Builders"),
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = PcAlertPrefs(),
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = true,
+            nowMs = 100L,
+            canShowNames = false,
+        )
+        val maskedResult = rlvaCoordinator.onChatSnapshot(
+            entries = listOf(
+                ChatEntry(
+                    id = 1L,
+                    fromId = p1,
+                    fromName = "Secret Resident",
+                    text = "Hi there",
+                    kind = ChatKind.IM,
+                    outgoing = false,
+                    sessionId = Messages.imSessionId(selfId, p1),
+                    timestampMs = 200L,
+                ),
+                ChatEntry(
+                    id = 2L,
+                    fromId = p2,
+                    fromName = "Hidden Member",
+                    text = "Group hello",
+                    kind = ChatKind.IM,
+                    outgoing = false,
+                    sessionId = groupId,
+                    timestampMs = 201L,
+                ),
+            ),
+            selfId = selfId,
+            knownGroupIds = setOf(groupId),
+            groupNames = mapOf(groupId to "Builders"),
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = PcAlertPrefs(),
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = true,
+            nowMs = 200L,
+            canShowNames = false,
+        )
+        val maskedIm = maskedResult.map { it.event }.firstOrNull { it.category == PcAlertCategory.IM }
+        val maskedGroup = maskedResult.map { it.event }.firstOrNull { it.category == PcAlertCategory.GROUP }
+        check(
+            "quick-reply: RLVa canShowNames=false masks IM title and group sender while keeping raw UUID targets",
+            maskedIm != null &&
+                maskedIm.title == "A resident" &&
+                (maskedIm.target as? PcAlertTarget.Im)?.partnerId == p1 &&
+                maskedGroup != null &&
+                maskedGroup.body.startsWith("A resident:") &&
+                (maskedGroup.target as? PcAlertTarget.Group)?.groupId == groupId,
+            "im=$maskedIm group=$maskedGroup",
+        )
+
+        val overlay = PcAlertToastOverlay(
+            onToastClick = {},
+            autoDismissMs = 60_000,
+            onQuickReply = { _, _ -> true },
+        )
+        check("quick-reply: overlay passes clicks through when empty", !overlay.contains(10, 10))
+        overlay.showToast(ev1)
+        overlay.showToast(ev1b)
+        check("quick-reply: overlay coalesces duplicate conversation toasts in place", overlay.activeToastCount() == 1)
+        overlay.dispose()
+        check("quick-reply: overlay dispose clears active toasts", overlay.activeToastCount() == 0)
+
+        // 5. Bounded HTTPS Chat Translation (59 languages, HTTPS validation, LRU cache, disconnect clear)
+        check("translation: 59 supported languages catalogued", PcSupportedTranslationLanguages.all.size == 59, "size=${PcSupportedTranslationLanguages.all.size}")
+        check(
+            "translation: BCP-47 normalization maps regional and legacy tags",
+            PcSupportedTranslationLanguages.normalizeCode("es-MX") == "es" &&
+                PcSupportedTranslationLanguages.normalizeCode("iw") == "he" &&
+                PcSupportedTranslationLanguages.normalizeCode("fil") == "tl" &&
+                PcSupportedTranslationLanguages.normalizeCode("nb-NO") == "no",
+        )
+        var httpCalls = 0
+        val fakeHttp = object : Http {
+            override suspend fun get(
+                url: String,
+                headers: Map<String, String>,
+                timeoutMs: Int,
+            ): HttpResponse = HttpResponse(404, ByteArray(0))
+
+            override suspend fun post(
+                url: String,
+                body: ByteArray,
+                contentType: String,
+                headers: Map<String, String>,
+                timeoutMs: Int,
+            ): HttpResponse {
+                httpCalls++
+                val json = """{"translatedText":"Hello world","detectedLanguage":{"language":"es"}}"""
+                return HttpResponse(200, json.toByteArray(Charsets.UTF_8))
+            }
+        }
+        var endpointUrl = "http://insecure.example/translate"
+        val translationEngine = PcHttpChatTranslationEngine(
+            http = fakeHttp,
+            configProvider = {
+                PcChatTranslationConfig(
+                    enabled = true,
+                    endpointUrl = endpointUrl,
+                    targetLanguage = "en",
+                )
+            },
+            apiKeyProvider = { null },
+        )
+        val insecureRes = kotlinx.coroutines.runBlocking { translationEngine.translate("Hola mundo", "en") }
+        check("translation: rejects plaintext http:// endpoint", insecureRes is PcTranslationResult.Error)
+        endpointUrl = "https://translate.example.test/translate"
+        val urlSkip = kotlinx.coroutines.runBlocking { translationEngine.translate("https://example.com", "en") }
+        check("translation: skips URL-only non-lexical text", urlSkip is PcTranslationResult.Skipped)
+        val sameLangSkip = kotlinx.coroutines.runBlocking { translationEngine.translate("Hello", "en", sourceLanguageHint = "en-US") }
+        check("translation: skips same-language hint", sameLangSkip is PcTranslationResult.Skipped)
+        val firstRes = kotlinx.coroutines.runBlocking { translationEngine.translate("Hola mundo", "en") }
+        val secondRes = kotlinx.coroutines.runBlocking { translationEngine.translate("Hola mundo", "en") }
+        check(
+            "translation: HTTPS translation succeeds and caches in memory",
+            firstRes is PcTranslationResult.Translated &&
+                firstRes.translatedText == "Hello world" &&
+                !firstRes.fromCache &&
+                secondRes is PcTranslationResult.Translated &&
+                secondRes.fromCache &&
+                httpCalls == 1 &&
+                translationEngine.cacheSize() == 1,
+        )
+        translationEngine.clearCache()
+        check("translation: clearCache empties LRU cache on disconnect", translationEngine.cacheSize() == 0)
+
+        // 6. Live Transcript Search (Ctrl+F)
+        val sampleTranscript = "[12:00] Alice: Check [regex](.*)+? here\n[12:01] Bob: alice said hello"
+        val searchState = PcTranscriptSearchState()
+        searchState.update(sampleTranscript, "alice")
+        check(
+            "transcript-search: case-insensitive search matches sender and body",
+            searchState.matches.size == 2 && searchState.counterText() == "1 / 2",
+        )
+        val nextMatch = searchState.nextMatch()
+        check("transcript-search: next advances to 2 / 2", nextMatch != null && searchState.counterText() == "2 / 2")
+        val wrapped = searchState.nextMatch()
+        check("transcript-search: next wraps to 1 / 2", wrapped != null && searchState.counterText() == "1 / 2")
+        val prevWrapped = searchState.prevMatch()
+        check("transcript-search: previous wraps back to 2 / 2", prevWrapped != null && searchState.counterText() == "2 / 2")
+        val literalRegexMatches = PcTranscriptSearchEngine.findDocumentMatches(sampleTranscript, "[regex](.*)+?")
+        check("transcript-search: treats regex metacharacters as literal text", literalRegexMatches.size == 1)
+
+        val testPane = javax.swing.JTextPane().apply { text = sampleTranscript }
+        val findBar = PcTranscriptFindBar(testPane)
+        findBar.openAndFocus()
+        findBar.queryField.text = "alice"
+        findBar.refreshIfVisible()
+        check("transcript-search: PcTranscriptFindBar highlights matches and updates counter", findBar.searchState.matches.size == 2)
+        findBar.closeBar()
+        check("transcript-search: PcTranscriptFindBar hides and clears on close", !findBar.isVisible)
     }
 
     /**

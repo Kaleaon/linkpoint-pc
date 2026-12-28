@@ -31,6 +31,8 @@ class PcOfflineCompanionHubPanel(
     private val configProvider: () -> AppConfig = { AppConfig.load() },
     private val onConnectAndTeleport: ((PcOfflineConnectHandoffRequest) -> Unit)? = null,
     private val onStatus: (String) -> Unit = {},
+    private val outboxStore: PcOfflineOutboxStore = PcOfflineOutboxStore.shared,
+    private val onSyncOutbox: ((accountScope: String, approvedIds: Set<String>, onDone: (PcOfflineOutboxSyncReport) -> Unit) -> Unit)? = null,
 ) : JPanel(BorderLayout(0, 6)) {
 
     private var accounts: List<PcOfflineAccountKey> = emptyList()
@@ -72,6 +74,13 @@ class PcOfflineCompanionHubPanel(
         lineWrap = true
         wrapStyleWord = true
     }
+
+    // Outbox tab
+    private val outboxTabPanel = PcOfflineOutboxTabPanel(
+        store = outboxStore,
+        onSyncApproved = onSyncOutbox,
+        onStatus = onStatus,
+    )
 
     private val tabs = JTabbedPane()
 
@@ -156,6 +165,7 @@ class PcOfflineCompanionHubPanel(
         outfitsTab.add(outLeft, BorderLayout.WEST)
         outfitsTab.add(JScrollPane(outfitDetailArea), BorderLayout.CENTER)
         tabs.addTab(PcStrings.desktop("Outfits"), outfitsTab)
+        tabs.addTab(PcStrings.desktop("Outbox"), outboxTabPanel)
 
         add(tabs, BorderLayout.CENTER)
 
@@ -201,6 +211,7 @@ class PcOfflineCompanionHubPanel(
             chatLogArea.text = ""
             landmarksModel.clear()
             outfitsModel.clear()
+            outboxTabPanel.setAccount(null)
             connectTeleportButton.isEnabled = false
             return
         }
@@ -232,6 +243,9 @@ class PcOfflineCompanionHubPanel(
         for (o in snap.outfits) outfitsModel.addElement(o)
         if (outfitsModel.size() > 0) outfitsList.selectedIndex = 0
         updateOutfitDetail()
+
+        // Sync Outbox tab with selected account
+        outboxTabPanel.setAccount(account, snap.outfits)
     }
 
     private fun renderChatLogs() {

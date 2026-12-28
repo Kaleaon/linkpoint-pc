@@ -81,6 +81,11 @@ data class AppConfig(
     val alertToastsEnabled: Boolean = true,
     val alertSoundsEnabled: Boolean = true,
     val alertTaskbarFlashEnabled: Boolean = true,
+    val autoReplaceEnabled: Boolean = true,
+    val translationEnabled: Boolean = false,
+    val translationEndpointUrl: String = "",
+    val translationTargetLanguage: String = "en",
+    val translationAutoLocal: Boolean = false,
     val musicVolume: Int = AudioMixerState.DEFAULT_CHANNEL_VOLUME,
     val musicMuted: Boolean = false,
     val mediaVolume: Int = AudioMixerState.DEFAULT_CHANNEL_VOLUME,
@@ -625,6 +630,11 @@ data class AppConfig(
         p.setProperty("alert_toasts_enabled", alertToastsEnabled.toString())
         p.setProperty("alert_sounds_enabled", alertSoundsEnabled.toString())
         p.setProperty("alert_taskbar_flash_enabled", alertTaskbarFlashEnabled.toString())
+        p.setProperty("auto_replace_enabled", autoReplaceEnabled.toString())
+        p.setProperty("translation_enabled", translationEnabled.toString())
+        p.setProperty("translation_endpoint_url", translationEndpointUrl)
+        p.setProperty("translation_target_language", translationTargetLanguage)
+        p.setProperty("translation_auto_local", translationAutoLocal.toString())
         p.setProperty("audio.music.volume", musicVolume.coerceIn(0, 100).toString())
         p.setProperty("audio.music.muted", musicMuted.toString())
         p.setProperty("audio.media.volume", mediaVolume.coerceIn(0, 100).toString())
@@ -791,6 +801,12 @@ data class AppConfig(
             alertToastsEnabled = p.getProperty("alert_toasts_enabled", "true") != "false",
             alertSoundsEnabled = p.getProperty("alert_sounds_enabled", "true") != "false",
             alertTaskbarFlashEnabled = p.getProperty("alert_taskbar_flash_enabled", "true") != "false",
+            autoReplaceEnabled = p.getProperty("auto_replace_enabled", "true") != "false",
+            translationEnabled = p.getProperty("translation_enabled", "false") == "true",
+            translationEndpointUrl = p.getProperty("translation_endpoint_url", "") ?: "",
+            translationTargetLanguage = p.getProperty("translation_target_language", "en")
+                ?.takeIf { it.isNotBlank() } ?: "en",
+            translationAutoLocal = p.getProperty("translation_auto_local", "false") == "true",
             musicVolume = p.getProperty("audio.music.volume", AudioMixerState.DEFAULT_CHANNEL_VOLUME.toString())
                 ?.toIntOrNull()?.coerceIn(0, 100) ?: AudioMixerState.DEFAULT_CHANNEL_VOLUME,
             musicMuted = p.getProperty("audio.music.muted", "false") == "true",

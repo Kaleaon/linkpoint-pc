@@ -139,6 +139,7 @@ object ChatLinkController {
         onTeleport: (ChatSlurlLink) -> Unit,
         onSetWaypoint: (ChatSlurlLink) -> Unit,
         onCopySlurl: (ChatSlurlLink) -> Unit,
+        onExtraContextMenu: ((JPopupMenu, MouseEvent) -> Unit)? = null,
     ) {
         val listener = object : MouseAdapter() {
             private var hoveringLink = false
@@ -183,21 +184,29 @@ object ChatLinkController {
             }
 
             private fun showContextMenu(e: MouseEvent) {
-                val link = linkAtPoint(pane, e.point) ?: return
+                val link = linkAtPoint(pane, e.point)
                 val menu = JPopupMenu()
-                val teleportItem = JMenuItem(PcStrings.desktopFmt("Teleport to {0}…", link.destination.toDisplayLabel()))
-                teleportItem.addActionListener {
-                    confirmAndTeleport(parentComponent ?: pane, link, onTeleport)
+                if (link != null) {
+                    val teleportItem = JMenuItem(PcStrings.desktopFmt("Teleport to {0}…", link.destination.toDisplayLabel()))
+                    teleportItem.addActionListener {
+                        confirmAndTeleport(parentComponent ?: pane, link, onTeleport)
+                    }
+                    val waypointItem = JMenuItem(PcStrings.desktop("Set Minimap Waypoint"))
+                    waypointItem.addActionListener { onSetWaypoint(link) }
+                    val copyItem = JMenuItem(PcStrings.desktop("Copy SLurl"))
+                    copyItem.addActionListener { onCopySlurl(link) }
+                    menu.add(teleportItem)
+                    menu.add(waypointItem)
+                    menu.addSeparator()
+                    menu.add(copyItem)
                 }
-                val waypointItem = JMenuItem(PcStrings.desktop("Set Minimap Waypoint"))
-                waypointItem.addActionListener { onSetWaypoint(link) }
-                val copyItem = JMenuItem(PcStrings.desktop("Copy SLurl"))
-                copyItem.addActionListener { onCopySlurl(link) }
-                menu.add(teleportItem)
-                menu.add(waypointItem)
-                menu.addSeparator()
-                menu.add(copyItem)
-                menu.show(pane, e.x, e.y)
+                if (onExtraContextMenu != null) {
+                    if (menu.componentCount > 0) menu.addSeparator()
+                    onExtraContextMenu(menu, e)
+                }
+                if (menu.componentCount > 0) {
+                    menu.show(pane, e.x, e.y)
+                }
             }
         }
         pane.addMouseListener(listener)
