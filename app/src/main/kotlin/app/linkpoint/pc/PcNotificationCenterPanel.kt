@@ -150,10 +150,18 @@ class PcNotificationCenterPanel(
     private val coordinator: PcNotificationCenterCoordinator,
     private val parentFrame: Component? = null,
     private val onStatus: (String) -> Unit = {},
+    private val evacuationHost: PcRegionRestartEvacuationHost? = null,
 ) : JPanel(BorderLayout(0, 6)) {
 
     private var activeTab: PcNotificationFilterTab = PcNotificationFilterTab.ALL
     private var syncingDnd = false
+    val restartCard: PcRegionRestartNotificationCard? = evacuationHost?.let { host ->
+        PcRegionRestartNotificationCard(
+            coordinator = coordinator,
+            evacuationHost = host,
+            onStatus = onStatus,
+        )
+    }
 
     private val headerBadgeLabel = JLabel(PcStrings.desktop("Notification Center")).apply {
         font = font.deriveFont(Font.BOLD, 13f)
@@ -218,7 +226,10 @@ class PcNotificationCenterPanel(
                 refreshView()
             }
         }
-        topBar.add(filterRow, BorderLayout.SOUTH)
+        topBar.add(filterRow, BorderLayout.CENTER)
+        restartCard?.let { card ->
+            topBar.add(card, BorderLayout.SOUTH)
+        }
         add(topBar, BorderLayout.NORTH)
 
         recordList.cellRenderer = object : DefaultListCellRenderer() {
@@ -316,6 +327,7 @@ class PcNotificationCenterPanel(
     }
 
     fun stop() {
+        restartCard?.stop()
         coordinator.removeListener(listener)
     }
 

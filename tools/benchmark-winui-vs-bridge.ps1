@@ -82,7 +82,7 @@ function Measure-ClientRun {
     }
 }
 
-function Summarize-Runs {
+function Get-RunSummary {
     param([array]$Runs)
     $startup = ($Runs | Measure-Object -Property coldStartupMs -Average).Average
     $ws = ($Runs | Measure-Object -Property workingSetMiB -Average).Average
@@ -98,14 +98,14 @@ $winuiRuns = @()
 $bridgeRuns = @()
 
 for ($i = 1; $i -le $Iterations; $i++) {
-    Write-Host "Iteration $i/$Iterations — LinkpointWinUI.exe"
+    Write-Host "Iteration $i/$Iterations - LinkpointWinUI.exe"
     $winuiRuns += Measure-ClientRun -Label "LinkpointWinUI" -ExePath $WinUiExe -RunIndex $i -HoldSeconds $SampleSeconds
-    Write-Host "Iteration $i/$Iterations — LinkpointPC.exe"
+    Write-Host "Iteration $i/$Iterations - LinkpointPC.exe"
     $bridgeRuns += Measure-ClientRun -Label "LinkpointPC" -ExePath $BridgeExe -RunIndex $i -HoldSeconds $SampleSeconds
 }
 
-$winuiSummary = Summarize-Runs -Runs $winuiRuns
-$bridgeSummary = Summarize-Runs -Runs $bridgeRuns
+$winuiSummary = Get-RunSummary -Runs $winuiRuns
+$bridgeSummary = Get-RunSummary -Runs $bridgeRuns
 
 $gatePassed = (
     $winuiSummary.avgColdStartupMs -le $bridgeSummary.avgColdStartupMs -and

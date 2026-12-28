@@ -70,11 +70,26 @@ interface PcQuickPrefsHost {
 class PcQuickPrefsPanel(
     private val host: PcQuickPrefsHost,
     private val onStatus: (String) -> Unit = {},
+    private val quickRoutinesHost: PcQuickRoutinesStripHost? = null,
 ) : JPanel(BorderLayout()) {
 
     private var refreshing = false
     private var activeCameraPreset = PcQuickCameraPreset.REAR
     private var activeSkyPreset = PcQuickSkyPreset.REGION
+    private val quickRoutinesButtonsRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
+    private val quickRoutinesStatusLabel = JLabel("")
+    private val quickRoutinesCancelBtn = JButton(PcStrings.desktop("Cancel")).apply {
+        isVisible = false
+        addActionListener { quickRoutinesHost?.cancelActiveRoutine() }
+    }
+    private val quickRoutinesKillBtn = JButton(PcStrings.desktop("Kill Switch")).apply {
+        toolTipText = PcStrings.desktop("Immediately halt running routines and block automatic rules")
+        addActionListener { quickRoutinesHost?.toggleKillSwitch() }
+    }
+    private val quickRoutinesListener: () -> Unit = {
+        val update = { refreshQuickRoutinesStrip() }
+        if (SwingUtilities.isEventDispatchThread()) update() else SwingUtilities.invokeLater(update)
+    }
 
     // Presence chips (Android testTags quick_prefs_presence_<status>).
     private val presenceButtons = PcPresenceStatus.entries.associateWith { status ->
@@ -306,6 +321,19 @@ class PcQuickPrefsPanel(
 
     init {
         val body = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
+        if (quickRoutinesHost != null) {
+            body.add(section(PcStrings.desktop("Quick Routines")))
+            body.add(quickRoutinesButtonsRow)
+            val statusRow = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2)).apply {
+                add(quickRoutinesStatusLabel)
+                add(quickRoutinesCancelBtn)
+                add(quickRoutinesKillBtn)
+            }
+            body.add(statusRow)
+            body.add(JSeparator())
+            quickRoutinesHost.addStateListener(quickRoutinesListener)
+            refreshQuickRoutinesStrip()
+        }
         // Live desktop controls first for instant access (Graphics, Camera, Presence, Movement).
         body.add(section("Graphics & Performance"))
         body.add(sliderRow("Draw Distance", drawSlider, drawValueLabel))
@@ -433,6 +461,48 @@ class PcQuickPrefsPanel(
 
     private fun sliderRow(label: String, slider: JSlider, valueLabel: JLabel): JPanel =
         PcAccessibleControls.accessibleFormRow(label, slider, valueLabel)
+
+    fun stop() {
+        quickRoutinesHost?.removeStateListener(quickRoutinesListener)
+    }
+
+    private fun refreshQuickRoutinesStrip() {
+        val rHost = quickRoutinesHost ?: return
+        val killed = rHost.isKillSwitchEngaged()
+        val st = rHost.currentStatus()
+        val isRunning = st is QuickRoutineStatus.Running
+        quickRoutinesButtonsRow.removeAll()
+        for (routine in rHost.allRoutines()) {
+            val btn = JButton(routine.name).apply {
+                isEnabled = !killed && !isRunning
+                toolTipText = routine.summary
+                addActionListener { rHost.startRoutine(routine) }
+            }
+            quickRoutinesButtonsRow.add(btn)
+        }
+        quickRoutinesCancelBtn.isVisible = isRunning
+        quickRoutinesKillBtn.text = if (killed) {
+            PcStrings.desktop("Clear Kill Switch")
+        } else {
+            PcStrings.desktop("Kill Switch")
+        }
+        quickRoutinesStatusLabel.text = when {
+            killed -> PcStrings.desktop("Kill Switch active — routines paused.")
+            st is QuickRoutineStatus.Running -> PcStrings.desktopFmt(
+                "Running {0} ({1}/{2}): {3}",
+                st.routineName,
+                st.stepIndex,
+                st.totalSteps,
+                st.stepLabel,
+            )
+            st is QuickRoutineStatus.Completed -> st.summary
+            st is QuickRoutineStatus.Cancelled -> PcStrings.desktopFmt("Cancelled: {0}", st.reason)
+            st is QuickRoutineStatus.Failed -> PcStrings.desktopFmt("Failed: {0}", st.errorMessage)
+            else -> ""
+        }
+        quickRoutinesButtonsRow.revalidate()
+        quickRoutinesButtonsRow.repaint()
+    }
 
     /**
      * Re-read the host into every control (login load, or after a
