@@ -169,12 +169,13 @@ class PcCategorizedTabs(
     }
 }
 
-/** One direct executable command surfaced in the Ctrl+K Command Palette. */
+/** One direct executable command surfaced in the Ctrl+K Command Palette (e.g. Avatar Recovery, Quick Routines). */
 data class PcCommandPaletteCommand(
     val id: String,
     val title: String,
     val categoryLabel: String,
     val keywords: String = "",
+    val onInvoke: (() -> Unit)? = null,
 )
 
 /** Unified item shown in [PcCommandPaletteDialog]: either a panel launch or a direct command. */
@@ -249,7 +250,8 @@ object PcCommandPaletteModel {
 
 /**
  * Modal searchable command palette (bound to Ctrl+K) that filters mode-visible
- * panels and direct recovery commands by title/category and executes on Enter.
+ * panels and direct commands (such as Avatar Recovery actions and Quick Routines)
+ * by title/category and focuses or executes the chosen item on Enter.
  */
 class PcCommandPaletteDialog(
     owner: Window?,
@@ -318,7 +320,14 @@ class PcCommandPaletteDialog(
                 dispose()
                 when (chosen) {
                     is PcCommandPaletteEntry.Panel -> onSelect(chosen.entry)
-                    is PcCommandPaletteEntry.Command -> onCommand(chosen.command)
+                    is PcCommandPaletteEntry.Command -> {
+                        val invoke = chosen.command.onInvoke
+                        if (invoke != null) {
+                            invoke()
+                        } else {
+                            onCommand(chosen.command)
+                        }
+                    }
                 }
             }
         }

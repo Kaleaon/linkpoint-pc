@@ -11324,6 +11324,7 @@ object SelfTest {
                 !LANGUAGE_HONEST_LINE.contains("stays in English"))
         runI18nCatalogAndLiveBindingChecks()
         runChatProductivityOutboxQuickReplyTranslationChecks()
+        runAutomationHubAndRestartBannerChecks()
         runEepStudioAndPresetsChecks()
         runSpendGuardrailsChecks()
         runGridSearchAndPlacesHubChecks()
@@ -40214,6 +40215,630 @@ object SelfTest {
             PcMoreScreen.CALENDAR.panelId == "calendar" &&
                 PcMoreHubRouting.tabTitleFor("calendar") == "Calendar" &&
                 PcMoreHubRouting.tabTitleFor("recent_people") == "Recent People")
+    }
+
+    /**
+     * Desktop Automation Hub (Quick Routines, Automation Rules, storage codec,
+     * kill switch) and persistent Region Restart Banner / Notification Center
+     * parser + evacuation checks.
+     */
+    private fun runAutomationHubAndRestartBannerChecks() {
+        // 1. Step support contract: 8 safe steps enabled, 3 unsupported steps disabled with tooltips.
+        val supportedKinds = listOf(
+            AutomationStepKind.OUTFIT,
+            AutomationStepKind.AO_SET,
+            AutomationStepKind.LANDMARK,
+            AutomationStepKind.PRESENCE,
+            AutomationStepKind.CAMERA,
+            AutomationStepKind.GRAPHICS,
+            AutomationStepKind.STOP_MOVEMENT,
+            AutomationStepKind.AVATAR_POSE,
+        )
+        val unsupportedKinds = listOf(
+            AutomationStepKind.EEP_ENVIRONMENT,
+            AutomationStepKind.WEATHER,
+            AutomationStepKind.CINEMATIC_LOOK,
+        )
+        check(
+            "automation: 8 safe routine step kinds supported on desktop",
+            supportedKinds.all { PcAutomationStepSupport.isSupported(it) },
+        )
+        check(
+            "automation: EEP/Weather/Cinematic step kinds disabled with honest tooltip reasons",
+            unsupportedKinds.all {
+                !PcAutomationStepSupport.isSupported(it) &&
+                    !PcAutomationStepSupport.unsupportedReason(it).isNullOrBlank()
+            },
+        )
+
+        // 2. AutomationStorageCodec v1 JSON round-trip + fail-closed stripping of destructive tools.
+        val goodStep = AutomationStepBuilders.presenceStep("away")
+        val badStepRez = QuickRoutineStep("Rez cube", "rez_prim", kotlinx.serialization.json.buildJsonObject {})
+        val badStepRename = QuickRoutineStep("Rename", "rename_object", kotlinx.serialization.json.buildJsonObject {})
+        val badStepUnknown = QuickRoutineStep("Unknown", "nonexistent_tool", kotlinx.serialization.json.buildJsonObject {})
+        val mixedRoutine = QuickRoutine(
+            id = "custom_mixed",
+            name = "Mixed Routine",
+            summary = "Has safe and unsafe steps",
+            icon = QuickRoutineIcon.AUTO_AWESOME,
+            steps = listOf(goodStep, badStepRez, badStepRename, badStepUnknown),
+            isBuiltIn = false,
+        )
+        val encodedRoutines = AutomationStorageCodec.encodeCustomRoutines(listOf(mixedRoutine))
+        val decodedRoutines = AutomationStorageCodec.decodeCustomRoutines(encodedRoutines)
+        check(
+            "automation codec: strips rez_prim, rename_object, and unknown tools fail-closed",
+            decodedRoutines.size == 1 &&
+                decodedRoutines[0].steps.size == 1 &&
+                decodedRoutines[0].steps[0].toolName == AutomationStepKind.PRESENCE.toolName,
+            "decoded=${decodedRoutines.firstOrNull()?.steps?.map { it.toolName }}",
+        )
+
+        // Verify raw hand-crafted JSON containing destructive tools is also stripped on decode.
+        val hostileJson = """{"schemaVersion":1,"routines":[{"id":"evil","name":"Evil","summary":"","icon":"AUTO_AWESOME","steps":[{"label":"Rez","toolName":"rez_prim","arguments":{}},{"label":"Rename","toolName":"rename_object","arguments":{}}]}]}"""
+        check(
+            "automation codec: drops routine whose only steps are destructive/forbidden",
+            AutomationStorageCodec.decodeCustomRoutines(hostileJson).isEmpty(),
+        )
+
+        val sampleRule = AutomationRule(
+            id = "rule_custom_1",
+            name = "Quiet Club",
+            routineId = BuiltInRoutines.PHOTO_STUDIO.id,
+            triggerType = AutomationTriggerType.REGION_ENTER,
+            matchValue = "Ahern",
+            enabled = true,
+            debounceMs = 2_000L,
+            cooldownMs = 30_000L,
+            gridScope = "secondlife",
+        )
+        val encodedRules = AutomationStorageCodec.encodeRules(listOf(sampleRule))
+        val decodedRules = AutomationStorageCodec.decodeRules(encodedRules)
+        check(
+            "automation codec: v1 rules JSON round-trips cleanly",
+            decodedRules != null && decodedRules.size == 1 &&
+                decodedRules[0].id == sampleRule.id &&
+                decodedRules[0].triggerType == AutomationTriggerType.REGION_ENTER &&
+                decodedRules[0].matchValue == "Ahern" &&
+                decodedRules[0].gridScope == "secondlife",
+        )
+
+        // AtomicFiles persistence via PcAutomationStore
+        val tmpDir = java.nio.file.Files.createTempDirectory("lp-auto-store").toFile()
+        try {
+            val seededRules = PcAutomationStore.loadRules("agni", "tester", tmpDir)
+            check(
+                "automation store: seeds starter rules on first load",
+                seededRules == DefaultAutomationRules.STARTER_RULES,
+            )
+            PcAutomationStore.saveCustomRoutines(decodedRoutines, "agni", "tester", tmpDir)
+            PcAutomationStore.saveRules(listOf(sampleRule), "agni", "tester", tmpDir)
+            val reloadedRoutines = PcAutomationStore.loadCustomRoutines("agni", "tester", tmpDir)
+            val reloadedRules = PcAutomationStore.loadRules("agni", "tester", tmpDir)
+            check(
+                "automation store: AtomicFiles round-trip for custom routines and rules",
+                reloadedRoutines.size == 1 &&
+                    reloadedRoutines[0].id == "custom_mixed" &&
+                    reloadedRules.size == 1 &&
+                    reloadedRules[0].id == sampleRule.id,
+            )
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+
+        // 3. QuickRoutineRunner: ordered execution, single-flight, Cancel, and Emergency Kill Switch.
+        val executedTools = java.util.Collections.synchronizedList(mutableListOf<String>())
+        var stepDelayMs = 0L
+        val fakeExecutor = object : PcAutomationStepExecutor {
+            override suspend fun executeStep(step: QuickRoutineStep): PcAutomationToolResult {
+                if (stepDelayMs > 0L) kotlinx.coroutines.delay(stepDelayMs)
+                executedTools.add(step.toolName)
+                return PcAutomationToolResult(text = "ok:${step.toolName}", isError = false)
+            }
+        }
+        val policy = PcAutomationPolicyController()
+        val testScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+        )
+        try {
+            val runner = QuickRoutineRunner(policy = policy, executor = fakeExecutor)
+            val twoStepRoutine = QuickRoutine(
+                id = "test_two_step",
+                name = "Two Step",
+                summary = "Runs presence then camera",
+                icon = QuickRoutineIcon.AUTO_AWESOME,
+                steps = listOf(
+                    AutomationStepBuilders.presenceStep("busy"),
+                    AutomationStepBuilders.cameraStep("rear"),
+                ),
+                isBuiltIn = false,
+            )
+            kotlinx.coroutines.runBlocking {
+                val finalStatus = runner.run(twoStepRoutine)
+                check(
+                    "routine runner: executes steps in order and completes",
+                    finalStatus is QuickRoutineStatus.Completed &&
+                        executedTools == listOf(
+                            AutomationStepKind.PRESENCE.toolName,
+                            AutomationStepKind.CAMERA.toolName,
+                        ),
+                    "status=$finalStatus tools=$executedTools",
+                )
+
+                // Single-flight rejection & Cancel
+                stepDelayMs = 250L
+                executedTools.clear()
+                val firstStart = runner.startWithResult(twoStepRoutine, testScope)
+                val secondStart = runner.startWithResult(twoStepRoutine, testScope)
+                check(
+                    "routine runner: enforces single-flight while routine is active",
+                    firstStart == QuickRoutineStartResult.STARTED &&
+                        secondStart == QuickRoutineStartResult.ALREADY_RUNNING,
+                    "first=$firstStart second=$secondStart",
+                )
+                runner.stop("User cancelled test")
+                val deadline = System.currentTimeMillis() + 2_000L
+                while (runner.status.value is QuickRoutineStatus.Running && System.currentTimeMillis() < deadline) {
+                    kotlinx.coroutines.delay(15L)
+                }
+                check(
+                    "routine runner: stop transitions status to Cancelled",
+                    runner.status.value is QuickRoutineStatus.Cancelled,
+                    "status=${runner.status.value}",
+                )
+
+                // Emergency Kill Switch blocks new runs
+                policy.engageKillSwitch()
+                val blockedStart = runner.startWithResult(twoStepRoutine, testScope)
+                check(
+                    "routine runner: Emergency Kill Switch blocks new routine launches",
+                    blockedStart == QuickRoutineStartResult.BLOCKED_BY_KILL_SWITCH,
+                    "blocked=$blockedStart",
+                )
+                policy.clearKillSwitch()
+                stepDelayMs = 0L
+            }
+
+            // 4. AutomationRuleEngine: REGION_ENTER, PARCEL_ENTER, BATTERY_SAVER, APP_BACKGROUND,
+            //    debounce revert cancellation, cooldown, and teleport-loop blocking.
+            var fakeNow = 100_000L
+            executedTools.clear()
+            val teleportRoutine = QuickRoutine(
+                id = "tp_routine",
+                name = "Teleport Routine",
+                summary = "Teleports to landmark",
+                icon = QuickRoutineIcon.PLACE,
+                steps = listOf(AutomationStepBuilders.landmarkStep("Home Base")),
+                isBuiltIn = false,
+            )
+            val safeRoutine = QuickRoutine(
+                id = "safe_routine",
+                name = "Safe Routine",
+                summary = "Sets away",
+                icon = QuickRoutineIcon.DARK_MODE,
+                steps = listOf(AutomationStepBuilders.presenceStep("away")),
+                isBuiltIn = false,
+            )
+            val allTestRoutines = BuiltInRoutines.ALL + listOf(teleportRoutine, safeRoutine)
+            var currentRules: List<AutomationRule> = emptyList()
+            val ruleEngine = AutomationRuleEngine(
+                runner = runner,
+                policy = policy,
+                scope = testScope,
+                rulesProvider = { currentRules },
+                routinesProvider = { allTestRoutines },
+                clockMs = { fakeNow },
+            )
+            val regionRule = AutomationRule(
+                id = "r_region",
+                name = "Enter Ahern",
+                routineId = safeRoutine.id,
+                triggerType = AutomationTriggerType.REGION_ENTER,
+                matchValue = "Ahern",
+                enabled = true,
+                debounceMs = 0L,
+                cooldownMs = 60_000L,
+            )
+            val parcelRule = AutomationRule(
+                id = "r_parcel",
+                name = "Enter Lounge",
+                routineId = safeRoutine.id,
+                triggerType = AutomationTriggerType.PARCEL_ENTER,
+                matchValue = "Lounge",
+                enabled = true,
+                debounceMs = 0L,
+                cooldownMs = 60_000L,
+            )
+            val batteryRule = AutomationRule(
+                id = "r_battery",
+                name = "Battery Saver",
+                routineId = safeRoutine.id,
+                triggerType = AutomationTriggerType.BATTERY_SAVER,
+                enabled = true,
+                debounceMs = 0L,
+                cooldownMs = 60_000L,
+            )
+            val bgRule = AutomationRule(
+                id = "r_bg",
+                name = "Window Background",
+                routineId = safeRoutine.id,
+                triggerType = AutomationTriggerType.APP_BACKGROUND,
+                enabled = true,
+                debounceMs = 0L,
+                cooldownMs = 60_000L,
+            )
+            val tpLoopRule = AutomationRule(
+                id = "r_tp_loop",
+                name = "Blocked Teleport Loop",
+                routineId = teleportRoutine.id,
+                triggerType = AutomationTriggerType.REGION_ENTER,
+                matchValue = "Ahern",
+                enabled = true,
+                debounceMs = 0L,
+                cooldownMs = 5_000L,
+            )
+            currentRules = listOf(regionRule, parcelRule, batteryRule, bgRule, tpLoopRule)
+
+            // Initial baseline snapshot (never fires rules)
+            val baseSnap = AutomationContextSnapshot(
+                regionName = "Sandbox",
+                parcelName = "Entry",
+                gridScope = "agni",
+                batterySaverActive = false,
+                thermalThrottlingActive = false,
+                appInForeground = true,
+            )
+            ruleEngine.onContextChanged(baseSnap)
+
+            kotlinx.coroutines.runBlocking {
+                // Trigger REGION_ENTER -> safeRoutine fires, tpLoopRule is blocked!
+                fakeNow += 5_000L
+                ruleEngine.onContextChanged(baseSnap.copy(regionName = "Ahern"))
+                kotlinx.coroutines.delay(120L)
+                check(
+                    "rule engine: REGION_ENTER fires safe routine and blocks teleport-loop routine",
+                    executedTools.contains(AutomationStepKind.PRESENCE.toolName) &&
+                        !executedTools.contains(AutomationStepKind.LANDMARK.toolName),
+                    "tools=$executedTools",
+                )
+
+                // Rapid re-entry within cooldown must not fire again
+                val countBeforeCooldown = executedTools.size
+                fakeNow += 5_000L
+                ruleEngine.onContextChanged(baseSnap.copy(regionName = "Other"))
+                fakeNow += 5_000L
+                ruleEngine.onContextChanged(baseSnap.copy(regionName = "Ahern"))
+                kotlinx.coroutines.delay(80L)
+                check(
+                    "rule engine: cooldown suppresses rapid REGION_ENTER re-trigger",
+                    executedTools.size == countBeforeCooldown,
+                    "before=$countBeforeCooldown after=${executedTools.size}",
+                )
+
+                // PARCEL_ENTER trigger
+                val beforeParcel = executedTools.size
+                fakeNow += 5_000L
+                ruleEngine.onContextChanged(baseSnap.copy(regionName = "Ahern", parcelName = "VIP Lounge"))
+                kotlinx.coroutines.delay(120L)
+                check(
+                    "rule engine: PARCEL_ENTER triggers matching rule",
+                    executedTools.size > beforeParcel,
+                )
+
+                // BATTERY_SAVER trigger
+                val beforeBattery = executedTools.size
+                fakeNow += 5_000L
+                ruleEngine.onContextChanged(baseSnap.copy(regionName = "Ahern", parcelName = "VIP Lounge", batterySaverActive = true))
+                kotlinx.coroutines.delay(120L)
+                check(
+                    "rule engine: BATTERY_SAVER edge triggers matching rule",
+                    executedTools.size > beforeBattery,
+                )
+
+                // APP_BACKGROUND trigger
+                val beforeBg = executedTools.size
+                fakeNow += 5_000L
+                ruleEngine.onContextChanged(baseSnap.copy(regionName = "Ahern", parcelName = "VIP Lounge", batterySaverActive = true, appInForeground = false))
+                kotlinx.coroutines.delay(120L)
+                check(
+                    "rule engine: APP_BACKGROUND edge triggers matching rule",
+                    executedTools.size > beforeBg,
+                )
+
+                // Debounce revert cancellation
+                val debouncedRule = AutomationRule(
+                    id = "r_debounce",
+                    name = "Debounced Bg",
+                    routineId = safeRoutine.id,
+                    triggerType = AutomationTriggerType.APP_BACKGROUND,
+                    enabled = true,
+                    debounceMs = 1_000L,
+                    cooldownMs = 5_000L,
+                )
+                currentRules = listOf(debouncedRule)
+                val fgSnap = baseSnap.copy(appInForeground = true)
+                ruleEngine.onContextChanged(fgSnap)
+                val beforeDebounce = executedTools.size
+                fakeNow += 5_000L
+                ruleEngine.onContextChanged(fgSnap.copy(appInForeground = false))
+                kotlinx.coroutines.delay(150L)
+                // Revert before 1s debounce completes
+                ruleEngine.onContextChanged(fgSnap.copy(appInForeground = true))
+                kotlinx.coroutines.delay(1_100L)
+                check(
+                    "rule engine: reverting context before debounce cancels pending trigger",
+                    executedTools.size == beforeDebounce,
+                    "before=$beforeDebounce after=${executedTools.size}",
+                )
+            }
+
+            // 5. RegionRestartAlertParser + PcNotificationCenterCoordinator + evacuation deduplication.
+            val nowMs = 1_700_000_000_000L
+            val parsed5m = RegionRestartAlertParser.parse(
+                message = "This region will be restarting in 5 minutes.",
+                currentRegionName = "Ahern",
+            )
+            check(
+                "restart parser: parses 5-minute countdown alert into Restarting",
+                parsed5m is RegionRestartAlertResult.Restarting &&
+                    parsed5m.regionName == "Ahern" &&
+                    parsed5m.remainingSeconds == 300L,
+                "parsed=$parsed5m",
+            )
+            val sampleRestartState = RegionRestartState(
+                regionName = "Ahern",
+                restartAtMs = nowMs + 300_000L,
+                rawMessage = "This region will be restarting in 5 minutes.",
+                notificationId = "n1",
+                updatedAtMs = nowMs,
+            )
+            check(
+                "restart state: formats tabular MM:SS countdown cleanly",
+                sampleRestartState.remainingSeconds(nowMs) == 300L &&
+                    RegionRestartAlertParser.formatCountdown(sampleRestartState.remainingSeconds(nowMs) ?: 0L) == "05:00",
+            )
+            val parsedCancel = RegionRestartAlertParser.parse(
+                message = "Region restart has been cancelled.",
+                currentRegionName = "Ahern",
+            )
+            check(
+                "restart parser: classifies cancellation notice",
+                parsedCancel is RegionRestartAlertResult.Cancelled,
+            )
+
+            // Wire AlertMessage (134) & EventQueue AlertMessage through coordinator
+            var coordClock = nowMs
+            val notifCoord = PcNotificationCenterCoordinator(clock = { coordClock })
+            val alertText = "Region Ahern is going to restart in 2 minutes."
+            val alertBytes = alertText.toByteArray(Charsets.UTF_8)
+            val wirePayload = ByteArray(1 + alertBytes.size + 1 + 1).also { buf ->
+                buf[0] = (alertBytes.size + 1).toByte()
+                System.arraycopy(alertBytes, 0, buf, 1, alertBytes.size)
+                buf[1 + alertBytes.size] = 0 // NUL terminator
+                buf[2 + alertBytes.size] = 0 // 0 AlertInfo blocks
+            }
+            val wireResult = notifCoord.handleWireAlertMessage(wirePayload, currentRegionName = "Ahern")
+            check(
+                "restart coordinator: wire AlertMessage 134 sets activeRegionRestart",
+                wireResult is RegionRestartAlertResult.Restarting &&
+                    notifCoord.activeRegionRestart?.regionName == "Ahern" &&
+                    notifCoord.activeRegionRestart?.remainingSeconds(nowMs) == 120L &&
+                    !notifCoord.restartBannerDismissed,
+            )
+            notifCoord.dismissRestartBanner()
+            check(
+                "restart coordinator: dismissing banner retains activeRegionRestart for Notification Center",
+                notifCoord.restartBannerDismissed && notifCoord.activeRegionRestart != null,
+            )
+            coordClock = nowMs + 1_000L
+            notifCoord.handleEventQueueAlert(
+                eventName = "AlertMessage",
+                body = mapOf("message" to "Region restart has been cancelled."),
+                currentRegionName = "Ahern",
+            )
+            check(
+                "restart coordinator: EventQueue cancellation clears activeRegionRestart",
+                notifCoord.activeRegionRestart == null,
+            )
+            coordClock = nowMs + 2_000L
+            notifCoord.recordSimulatorAlert(
+                message = "This region will be restarting in 90 seconds.",
+                currentRegionName = "Ahern",
+            )
+            check(
+                "restart coordinator: recordSimulatorAlert sets 90s restart and region change clears it",
+                notifCoord.activeRegionRestart?.remainingSeconds(nowMs + 2_000L) == 90L &&
+                    run {
+                        notifCoord.onRegionChanged("Morris")
+                        notifCoord.activeRegionRestart == null
+                    },
+            )
+
+            // Evacuation destination deduplication (favorites prioritized over landmarks)
+            val fav1 = TeleportLocation("Morris", 128, 128, 30)
+            val favDup = TeleportLocation("Morris", 128, 128, 30)
+            val lmDup = InventoryItem(
+                id = Uuid.fromString("00000000-0000-0000-0000-000000000101"),
+                parentId = Uuid.ZERO,
+                name = fav1.toDisplayLabel(),
+                assetType = 3,
+                invType = 3,
+                description = "",
+                assetId = Uuid.fromString("00000000-0000-0000-0000-000000000201"),
+            )
+            val lmUnique = InventoryItem(
+                id = Uuid.fromString("00000000-0000-0000-0000-000000000102"),
+                parentId = Uuid.ZERO,
+                name = "Safe Harbor",
+                assetType = 3,
+                invType = 3,
+                description = "",
+                assetId = Uuid.fromString("00000000-0000-0000-0000-000000000202"),
+            )
+            val evacOptions = buildPcRestartEvacuationOptions(listOf(fav1, favDup), listOf(lmDup, lmUnique))
+            check(
+                "restart evacuation: deduplicates favorites and landmarks while keeping favorites first",
+                evacOptions.size == 2 &&
+                    evacOptions[0] is PcRestartEvacuationDestination.FavoriteLocation &&
+                    evacOptions[1] is PcRestartEvacuationDestination.SavedLandmark &&
+                    evacOptions[1].label == "Safe Harbor",
+                "options=$evacOptions",
+            )
+
+            // 6. Headless Swing checks (PcAutomationHubPanel, PcQuickPrefsPanel routine strip,
+            //    PcCommandPaletteModel routine actions, PcRegionRestartBanner, PcNotificationCenterPanel).
+            val dummyHttp = object : Http {
+                override suspend fun post(
+                    url: String,
+                    body: ByteArray,
+                    contentType: String,
+                    headers: Map<String, String>,
+                    timeoutMs: Int,
+                ): HttpResponse = HttpResponse(200, ByteArray(0))
+                override suspend fun get(
+                    url: String,
+                    headers: Map<String, String>,
+                    timeoutMs: Int,
+                ): HttpResponse = HttpResponse(200, ByteArray(0))
+            }
+            val dummySession = ViewerSession(dummyHttp, testScope)
+            val macroConsole = MacroConsolePanel(dummySession, testScope) {}
+            val hubPanel = PcAutomationHubPanel(
+                runner = runner,
+                policy = policy,
+                ruleEngine = ruleEngine,
+                macroConsole = macroConsole,
+                scope = testScope,
+                initialCustomRoutines = emptyList(),
+                initialRules = DefaultAutomationRules.STARTER_RULES,
+                onSaveCustomRoutines = {},
+                onSaveRules = {},
+            )
+            check(
+                "automation hub ui: mounts Quick Routines, Automation Rules, and Macro Console tabs",
+                hubPanel.tabs.tabCount == 3 &&
+                    hubPanel.allRoutines().size == BuiltInRoutines.ALL.size,
+            )
+
+            // Command palette includes routine launch actions
+            val routineCommands = hubPanel.allRoutines().map { r ->
+                app.linkpoint.pc.layout.swing.PcCommandPaletteCommand(
+                    id = "routine:${r.id}",
+                    title = "Run Routine: ${r.name}",
+                    categoryLabel = r.summary,
+                    keywords = "routine automation quick ${r.name}",
+                    onInvoke = {},
+                )
+            }
+            val paletteHits = app.linkpoint.pc.layout.swing.PcCommandPaletteModel.filterEntries(
+                query = BuiltInRoutines.PHOTO_STUDIO.name,
+                extendedMode = false,
+                commands = routineCommands,
+            )
+            check(
+                "command palette: surfaces Quick Routine launch actions on search",
+                paletteHits.any {
+                    it is app.linkpoint.pc.layout.swing.PcCommandPaletteEntry.Command &&
+                        it.command.id == "routine:${BuiltInRoutines.PHOTO_STUDIO.id}"
+                },
+            )
+
+            // Quick Prefs compact Quick Routines strip
+            val fakeQuickPrefsHost = object : PcQuickPrefsHost {
+                override val presenceStatus: PcPresenceStatus = PcPresenceStatus.ONLINE
+                override fun setPresenceStatus(status: PcPresenceStatus) {}
+                override val movementStyle: PcMovementControlStyle = PcMovementControlStyle.DPAD
+                override fun setMovementControlStyle(style: PcMovementControlStyle) {}
+                override val joystickMode: PcJoystickHorizontalMode = PcJoystickHorizontalMode.STRAFE
+                override fun setJoystickHorizontalMode(mode: PcJoystickHorizontalMode) {}
+                override fun applyCameraPreset(preset: PcQuickCameraPreset) {}
+                override fun resetCamera() {}
+                override val drawDistanceMeters: Int = 128
+                override fun setDrawDistanceMeters(meters: Int) {}
+                override val renderVolumeLodFactor: Float = 2.0f
+                override fun setRenderVolumeLodFactor(factor: Float) {}
+                override val maxAvatarComplexity: Int = 200_000
+                override fun setMaxAvatarComplexity(arc: Int) {}
+                override val glowOn: Boolean = true
+                override fun setGlowOn(on: Boolean) {}
+                override val batterySaverEnabled: Boolean = false
+                override fun setBatterySaverEnabled(on: Boolean) {}
+                override val disableCameraConstraints: Boolean = false
+                override fun setDisableCameraConstraints(disabled: Boolean) {}
+            }
+            val quickPrefsPanel = PcQuickPrefsPanel(
+                host = fakeQuickPrefsHost,
+                onStatus = {},
+                quickRoutinesHost = hubPanel,
+            )
+
+            // Restart Banner & Notification Center mirrored card
+            var evacuatedTo: PcRestartEvacuationDestination? = null
+            var homeCalled = false
+            val fakeEvacHost = object : PcRegionRestartEvacuationHost {
+                override fun evacuationDestinations(): List<PcRestartEvacuationDestination> = evacOptions
+                override fun evacuateTo(destination: PcRestartEvacuationDestination) { evacuatedTo = destination }
+                override fun teleportHome() { homeCalled = true }
+            }
+            val bannerCoord = PcNotificationCenterCoordinator(clock = { nowMs })
+            val banner = PcRegionRestartBanner(
+                coordinator = bannerCoord,
+                evacuationHost = fakeEvacHost,
+                clockMs = { nowMs },
+            )
+            val notifUi = PcNotificationCenterPanel(
+                coordinator = bannerCoord,
+                parentFrame = null,
+                evacuationHost = fakeEvacHost,
+            )
+            val restartCard = notifUi.restartCard
+            check(
+                "restart banner ui: hidden initially when no restart is active",
+                !banner.isVisible && restartCard != null && !restartCard.isVisible,
+            )
+            javax.swing.SwingUtilities.invokeAndWait {
+                bannerCoord.recordSimulatorAlert(
+                    message = "This region will be restarting in 3 minutes.",
+                    currentRegionName = "Ahern",
+                )
+            }
+            check(
+                "restart banner ui: shows amber banner + mirrored notification card with tabular countdown",
+                banner.isVisible &&
+                    restartCard?.isVisible == true &&
+                    banner.countdownLabel.text == "03:00" &&
+                    banner.countdownLabel.font.family.equals(java.awt.Font.MONOSPACED, ignoreCase = true) &&
+                    banner.destinationModel.size == 2,
+                "bannerVis=${banner.isVisible} cardVis=${restartCard?.isVisible} cd=${banner.countdownLabel.text} dests=${banner.destinationModel.size}",
+            )
+            javax.swing.SwingUtilities.invokeAndWait {
+                banner.evacuateButton.doClick()
+                banner.teleportHomeButton.doClick()
+                banner.dismissButton.doClick()
+            }
+            check(
+                "restart banner ui: Evacuate and Teleport Home dispatch; Dismiss hides banner while card stays active",
+                evacuatedTo == evacOptions[0] &&
+                    homeCalled &&
+                    !banner.isVisible &&
+                    restartCard?.isVisible == true,
+            )
+            javax.swing.SwingUtilities.invokeAndWait {
+                bannerCoord.clearRegionRestart()
+            }
+            check(
+                "restart banner ui: clearing restart hides both banner and notification card",
+                !banner.isVisible && restartCard?.isVisible == false,
+            )
+
+            // Stop all Swing timers & coroutine collectors cleanly so selftest exits promptly
+            banner.stop()
+            notifUi.stop()
+            quickPrefsPanel.stop()
+            hubPanel.stop()
+        } finally {
+            testScope.cancel()
+        }
     }
 
     /**
